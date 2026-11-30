@@ -437,20 +437,26 @@ struct ExampleModel: SpeechRecognitionModel {
 
     func makeExecutor() -> any SpeechRecognitionExecutor { ExampleExecutor() }
 
+    var weightsInstalled: Bool { FileManager.default.fileExists(atPath: weights.path) }
+
+    func availability() async -> SpeechRecognitionAvailability {
+        weightsInstalled ? .ready : .missingAssets
+    }
+
     func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        FileManager.default.fileExists(atPath: weights.path) ? .ready : .missingAssets
+        weightsInstalled ? .ready : .missingAssets
     }
 
     func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
-        FileManager.default.fileExists(atPath: weights.path) ? .installed : .supported
+        weightsInstalled ? .installed : .supported
     }
 
     func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
         async throws -> AssetInstallationRequest?
     {
-        guard !FileManager.default.fileExists(atPath: weights.path) else { return nil }
+        guard !weightsInstalled else { return nil }
         let weights = weights
         let progress = Progress(totalUnitCount: 1)
         return AssetInstallationRequest(progress: progress) {
@@ -506,10 +512,24 @@ let transcriber = SpeechTranscriber(model: ExampleModel(), reportingOptions: [.v
 so the executor applies them when its input reaches them.
 
 `availability(for:)` tells the analyzer whether it can start a request,
-`assetStatus(for:)` tells `AssetInventory` how complete the request's assets are,
-and `assetInstallationRequest(supporting:)` installs the assets that are missing.
-Version 0.3.0 removes `availability()` and `assetInstallationRequest()`.
-A provider that implements only those methods will still compile,
+and `assetStatus(for:)` tells `AssetInventory` how complete the request's assets are.
+`assetInstallationRequest(supporting:)` returns a request for the missing assets
+without downloading them;
+the request's `downloadAndInstall()` method does the work.
+
+In version 0.2.0, the analyzer also calls `availability()`.
+When `availability(for:)` reports `.missingAssets`
+and `availability()` reports `.ready`,
+analysis starts without the missing assets,
+because they might only improve the request.
+`availability()` returns `.ready` by default,
+so a provider that cannot run without an asset
+reports it as missing from both methods, as this example does.
+
+Version 0.3.0 removes `availability()` and `assetInstallationRequest()`,
+and `availability(for:)` alone decides whether analysis starts.
+It reports `.missingAssets` only for assets that the request cannot run without.
+A provider that implements only the removed methods will still compile,
 but nothing will call them, so its assets will never install.
 Until then, a provider can keep its old methods and call them from the new ones.
 
