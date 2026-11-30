@@ -360,6 +360,27 @@ private struct RequestAvailabilityDiarizationModel: SpeakerDiarizationModel {
     }
 }
 
+/// A diarization provider whose asset status differs from its availability.
+private struct AssetStatusDiarizationModel: SpeakerDiarizationModel {
+    let modelID = "test/asset-status-diarization"
+    let capabilities = SpeakerDiarizationCapabilities(maximumSpeakerCount: 2)
+
+    func makeExecutor() -> any SpeakerDiarizationExecutor { IdleDiarizationExecutor() }
+    func availability(for request: SpeakerDiarizationRequest) async
+        -> SpeechRecognitionAvailability
+    {
+        .ready
+    }
+    func assetStatus(for request: SpeakerDiarizationRequest) async -> AssetInventory.Status {
+        .supported
+    }
+}
+
+@Test func inventoryUsesDiarizerAssetStatus() async {
+    let diarizer = SpeakerDiarizer(model: AssetStatusDiarizationModel())
+    #expect(await AssetInventory.status(forModules: [diarizer]) == .supported)
+}
+
 @Test func defaultAssetStatusMapsAvailability() async {
     for (availability, _, status) in availabilityCases {
         let model: any SpeechRecognitionModel = RequestAvailabilityModel(state: availability)

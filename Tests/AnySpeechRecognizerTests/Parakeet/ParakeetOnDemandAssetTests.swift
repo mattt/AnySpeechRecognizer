@@ -279,6 +279,9 @@ struct ParakeetOnDemandAssetTests {
                 )
             )
             #expect(model.encoderSelection(live: true) == regular)
+            #expect(await AssetInventory.status(forModules: [transcriber(model)]) == .installed)
+            let live = transcriber(model, [.volatileResults])
+            #expect(await AssetInventory.status(forModules: [live]) == .supported)
 
             let requests = server.downloads.count
             try await store.install(manifest, parts: [.liveEncoder])
