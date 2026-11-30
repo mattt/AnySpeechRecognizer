@@ -264,12 +264,24 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
     #endif
     public enum UnavailableReason: Sendable, Hashable {
         /// Assets must be installed explicitly.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case assetsNotInstalled
         /// An installation or shared model load is in progress.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case assetsInstalling
         /// The device cannot run this provider.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case unsupportedHardware
         /// The selected locale is unsupported.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case unsupportedLanguage
     }
 
