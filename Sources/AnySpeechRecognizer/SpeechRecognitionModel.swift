@@ -592,14 +592,90 @@ public struct TimedAudioBuffer: @unchecked Sendable {
 public struct SpeechAnalysisInput: AsyncSequence, Sendable {
     public typealias Element = TimedAudioBuffer
     public typealias Failure = any Error
-    let branch: AudioBranch
 
-    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(branch: branch) }
+    private enum Source: Sendable {
+        /// The analyzer's input queue, which tracks consumption and cancellation.
+        case branch(AudioBranch)
+        /// A caller's sequence, for tests of an executor.
+        case buffers(any TimedAudioBufferSource)
+    }
 
-    /// Pulls buffers; pulling marks them consumed.
+    private let source: Source
+
+    init(branch: AudioBranch) {
+        source = .branch(branch)
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator {
+        switch source {
+        case .branch(let branch): AsyncIterator(base: .branch(branch))
+        case .buffers(let buffers): AsyncIterator(base: .buffers(buffers.makeIterator()))
+        }
+    }
+
+    /// Pulls buffers; pulling from the analyzer's input marks them consumed.
     public struct AsyncIterator: AsyncIteratorProtocol {
-        let branch: AudioBranch
-        public mutating func next() async throws -> TimedAudioBuffer? { try await branch.next() }
+        fileprivate enum Base {
+            case branch(AudioBranch)
+            case buffers(any TimedAudioBufferIterator)
+        }
+
+        fileprivate let base: Base
+
+        public mutating func next() async throws -> TimedAudioBuffer? {
+            switch base {
+            case .branch(let branch): try await branch.next()
+            case .buffers(let iterator): try await iterator.next()
+            }
+        }
+    }
+}
+
+extension SpeechAnalysisInput {
+    /// Creates an input from a sequence of buffers, for tests of an executor.
+    ///
+    /// The input passes buffers to the executor as the sequence produces them.
+    /// Unlike the analyzer's input, it does not track which buffers the executor consumed,
+    /// so a unit test with this input does not prove that the analyzer accepts the executor's results.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameter buffers: Buffers in the executor's prepared format, with source start times.
+    public init<Buffers: AsyncSequence & Sendable>(_ buffers: Buffers)
+    where Buffers.Element == TimedAudioBuffer {
+        source = .buffers(TimedAudioBuffers(base: buffers))
+    }
+}
+
+/// A caller's buffer sequence with its type erased.
+private protocol TimedAudioBufferSource: Sendable {
+    func makeIterator() -> any TimedAudioBufferIterator
+}
+
+/// An iterator over a caller's buffer sequence with its type erased.
+private protocol TimedAudioBufferIterator: AnyObject {
+    func next() async throws -> TimedAudioBuffer?
+}
+
+private struct TimedAudioBuffers<Base: AsyncSequence & Sendable>: TimedAudioBufferSource
+where Base.Element == TimedAudioBuffer {
+    let base: Base
+
+    func makeIterator() -> any TimedAudioBufferIterator {
+        Iterator(base: base.makeAsyncIterator())
+    }
+
+    final class Iterator: TimedAudioBufferIterator {
+        var base: Base.AsyncIterator
+
+        init(base: Base.AsyncIterator) {
+            self.base = base
+        }
+
+        func next() async throws -> TimedAudioBuffer? {
+            try await base.next()
+        }
     }
 }
 
@@ -619,6 +695,27 @@ public struct SpeechRecognitionResultSink: Sendable {
     /// Reports the audio range whose results can still change, or `nil` when none can.
     /// - Parameter range: The volatile source range.
     public func setVolatileRange(_ range: CMTimeRange?) { volatile(range) }
+}
+
+extension SpeechRecognitionResultSink {
+    /// Creates a sink that passes results to closures, for tests of an executor.
+    ///
+    /// This sink does not validate results; the analyzer's sink does.
+    /// It skips the analyzer's checks of timing, finalization, and consumption,
+    /// so a unit test with this sink does not prove that the analyzer accepts the results.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameters:
+    ///   - emit: Receives each result that the executor emits.
+    ///   - setVolatileRange: Receives each volatile range that the executor reports.
+    public init(
+        emit: @escaping @Sendable (SpeechRecognitionResult) async throws -> Void,
+        setVolatileRange: @escaping @Sendable (CMTimeRange?) -> Void = { _ in }
+    ) {
+        self.init(publish: emit, volatile: setVolatileRange)
+    }
 }
 
 /// Runtime metadata for diagnosis and evaluations.

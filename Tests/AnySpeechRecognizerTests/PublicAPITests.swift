@@ -666,3 +666,85 @@ private let customOptions = SpeechAnalyzer.Options(priority: .userInitiated, mod
     #expect(typedDiarization(diarizationRequest, preparationFormat, customOptions).options == customOptions)
     #expect(untypedDiarization(diarizationRequest, preparationFormat, nil).options == nil)
 }
+
+/// Reports one volatile result for each buffer, as the README's example provider does.
+private actor PlaceholderExecutor: SpeechRecognitionExecutor {
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {}
+
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        for try await buffer in input {
+            let range = CMTimeRange(start: .zero, end: buffer.endTime)
+            results.setVolatileRange(range)
+            try await results.emit(.init(text: "Speech so far", range: range, resultsFinalizationTime: .zero))
+        }
+    }
+
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+/// Collects what a closure sink receives.
+private final class SinkRecord: Sendable {
+    private let state = Mutex<(results: [CMTimeRange], volatile: [CMTimeRange?])>(([], []))
+    func result(_ range: CMTimeRange) { state.withLock { $0.results.append(range) } }
+    func volatile(_ range: CMTimeRange?) { state.withLock { $0.volatile.append(range) } }
+    var results: [CMTimeRange] { state.withLock { $0.results } }
+    var volatile: [CMTimeRange?] { state.withLock { $0.volatile } }
+}
+
+@Test func executorsRunWithACallerInputAndClosureSinks() async throws {
+    let buffers = (0 ..< 2).map { index in
+        let buffer = AVAudioPCMBuffer(pcmFormat: preparationFormat, frameCapacity: 1_600)!
+        buffer.frameLength = 1_600
+        return TimedAudioBuffer(
+            buffer: buffer,
+            startTime: CMTime(value: CMTimeValue(index * 1_600), timescale: 16_000)
+        )
+    }
+    let (stream, continuation) = AsyncStream<TimedAudioBuffer>.makeStream()
+    for buffer in buffers { continuation.yield(buffer) }
+    continuation.finish()
+
+    let record = SinkRecord()
+    let sink = SpeechRecognitionResultSink(
+        emit: { record.result($0.range) },
+        setVolatileRange: { record.volatile($0) }
+    )
+    let executor: any SpeechRecognitionExecutor = PlaceholderExecutor()
+    try await executor.analyze(SpeechAnalysisInput(stream), results: sink)
+    let expected = buffers.map { CMTimeRange(start: .zero, end: $0.endTime) }
+    #expect(record.results == expected)
+    #expect(record.volatile == expected)
+
+    let quiet = SpeechRecognitionResultSink(emit: { record.result($0.range) })
+    try await quiet.emit(.init(text: "", range: expected[0], resultsFinalizationTime: .zero))
+    quiet.setVolatileRange(nil)
+    #expect(record.results.count == 3)
+    #expect(record.volatile.count == 2)
+
+    let (throwing, throwingContinuation) = AsyncThrowingStream<TimedAudioBuffer, any Error>.makeStream()
+    throwingContinuation.yield(buffers[0])
+    throwingContinuation.finish(throwing: UpstreamError())
+    var times: [CMTime] = []
+    await #expect(throws: UpstreamError.self) {
+        for try await buffer in SpeechAnalysisInput(throwing) { times.append(buffer.startTime) }
+    }
+    #expect(times == [buffers[0].startTime])
+
+    let diarizationRecord = SinkRecord()
+    let diarizationSink = SpeakerDiarizationResultSink(
+        emit: { diarizationRecord.result($0.range) },
+        setVolatileRange: { diarizationRecord.volatile($0) }
+    )
+    try await diarizationSink.emit(.init(segments: [], range: expected[1], resultsFinalizationTime: .zero))
+    diarizationSink.setVolatileRange(nil)
+    #expect(diarizationRecord.results == [expected[1]])
+    #expect(diarizationRecord.volatile == [nil])
+    let quietDiarization = SpeakerDiarizationResultSink(emit: { diarizationRecord.result($0.range) })
+    quietDiarization.setVolatileRange(expected[0])
+    #expect(diarizationRecord.volatile == [nil])
+}

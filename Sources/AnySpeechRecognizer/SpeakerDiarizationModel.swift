@@ -253,3 +253,24 @@ public struct SpeakerDiarizationResultSink: Sendable {
     /// - Parameter range: The volatile source range.
     public func setVolatileRange(_ range: CMTimeRange?) { volatile(range) }
 }
+
+extension SpeakerDiarizationResultSink {
+    /// Creates a sink that passes results to closures, for tests of an executor.
+    ///
+    /// This sink does not validate results; the analyzer's sink does.
+    /// It skips the analyzer's checks of timing, finalization, and consumption,
+    /// so a unit test with this sink does not prove that the analyzer accepts the results.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameters:
+    ///   - emit: Receives each result that the executor emits.
+    ///   - setVolatileRange: Receives each volatile range that the executor reports.
+    public init(
+        emit: @escaping @Sendable (SpeakerDiarizer.Result) async throws -> Void,
+        setVolatileRange: @escaping @Sendable (CMTimeRange?) -> Void = { _ in }
+    ) {
+        self.init(publish: emit, volatile: setVolatileRange)
+    }
+}
