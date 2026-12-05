@@ -41,6 +41,7 @@ If input or result consumption stops early, call
 
 - ``SpeechRecognitionModel``
 - ``SpeechRecognitionExecutor``
+- ``SpeechRecognitionPreparation``
 - ``SpeechRecognitionCapabilities``
 - ``SpeechRecognitionConfiguration``
 - ``SpeechRecognitionRequest``
@@ -53,6 +54,7 @@ If input or result consumption stops early, call
 - ``SortformerDiarizationModel``
 - ``SpeakerDiarizationModel``
 - ``SpeakerDiarizationExecutor``
+- ``SpeakerDiarizationPreparation``
 - ``SpeakerDiarizationCapabilities``
 - ``SpeakerDiarizationRequest``
 - ``SpeakerTimeline``

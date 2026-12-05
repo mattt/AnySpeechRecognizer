@@ -51,17 +51,36 @@ public protocol SpeakerDiarizationModel: Sendable {
 
 /// Performs diarization for one diarizer in one analyzer, with private model state.
 ///
-/// The analyzer calls ``prepare(request:format:)`` once,
+/// The analyzer calls ``prepare(_:)`` once,
 /// then ``analyze(_:results:)`` once for the life of the session.
 /// Control methods run concurrently with `analyze`.
 /// Each control refers to a time in the source timeline.
 public protocol SpeakerDiarizationExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
+    ///
+    /// Version 0.3.0 removes this requirement.
+    /// The analyzer calls ``prepare(_:)``,
+    /// whose default implementation calls this method.
     /// - Parameters:
     ///   - request: The options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
     /// - Throws: A configuration, availability, or preparation error.
     func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws
+
+    /// Validates a request and loads local resources without downloading.
+    ///
+    /// The analyzer calls this method once, before ``analyze(_:results:)``.
+    /// The default implementation calls ``prepare(request:format:)``.
+    /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
+    /// so a provider should implement this method.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameter preparation: The request, audio format, and analyzer options to prepare for.
+    /// - Throws: A configuration, availability, or preparation error.
+    @_disfavoredOverload
+    func prepare(_ preparation: SpeakerDiarizationPreparation) async throws
 
     /// Pulls input until the sequence ends, publishing results as they become available.
     ///
@@ -91,7 +110,41 @@ public protocol SpeakerDiarizationExecutor: Sendable {
 }
 
 extension SpeakerDiarizationExecutor {
+    @_disfavoredOverload
+    public func prepare(_ preparation: SpeakerDiarizationPreparation) async throws {
+        try await prepare(request: preparation.request, format: preparation.audioFormat)
+    }
     public func cancelAnalysis(before time: CMTime) async {}
+}
+
+/// What a diarization executor prepares for: one diarizer's request in one analyzer.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
+public struct SpeakerDiarizationPreparation: Sendable {
+    /// The options to serve.
+    public var request: SpeakerDiarizationRequest
+    /// The format of every buffer that the executor's `analyze(_:results:)` method receives.
+    public var audioFormat: AVAudioFormat
+    /// The analyzer's options, which include the model retention that the caller asked for,
+    /// or `nil` when the caller used the defaults.
+    public var options: SpeechAnalyzer.Options?
+
+    /// Creates a preparation without validating the request or loading resources.
+    /// - Parameters:
+    ///   - request: The options to serve.
+    ///   - audioFormat: The format of every buffer that the executor receives.
+    ///   - options: The analyzer's options, or `nil` for defaults.
+    public init(
+        request: SpeakerDiarizationRequest,
+        audioFormat: AVAudioFormat,
+        options: SpeechAnalyzer.Options? = nil
+    ) {
+        self.request = request
+        self.audioFormat = audioFormat
+        self.options = options
+    }
 }
 
 extension SpeakerDiarizationModel {

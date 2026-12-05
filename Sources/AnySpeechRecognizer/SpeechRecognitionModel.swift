@@ -78,13 +78,17 @@ public protocol SpeechRecognitionModel: Sendable {
 
 /// Performs recognition for one module in one analyzer, with private decoder state.
 ///
-/// The analyzer calls ``prepare(request:format:context:)`` once,
+/// The analyzer calls ``prepare(_:)`` once,
 /// then ``analyze(_:results:)`` once for the life of the session.
 /// Control methods run concurrently with `analyze`.
 /// Each control refers to a time in the source timeline, so its effect does not depend on
 /// when it arrives relative to input.
 public protocol SpeechRecognitionExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
+    ///
+    /// Version 0.3.0 removes this requirement.
+    /// The analyzer calls ``prepare(_:)``,
+    /// whose default implementation calls this method.
     /// - Parameters:
     ///   - request: The module and options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
@@ -95,6 +99,22 @@ public protocol SpeechRecognitionExecutor: Sendable {
         format: AVAudioFormat,
         context: AnalysisContext
     ) async throws
+
+    /// Validates a request and loads local resources without downloading.
+    ///
+    /// The analyzer calls this method once, before ``analyze(_:results:)``.
+    /// The default implementation calls ``prepare(request:format:context:)``.
+    /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
+    /// so a provider should implement this method.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameter preparation: The request, audio format, context,
+    ///   and analyzer options to prepare for.
+    /// - Throws: A configuration, availability, or preparation error.
+    @_disfavoredOverload
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws
 
     /// Pulls input until the sequence ends, publishing results as they become available.
     ///
@@ -130,8 +150,51 @@ public protocol SpeechRecognitionExecutor: Sendable {
 }
 
 extension SpeechRecognitionExecutor {
+    @_disfavoredOverload
+    public func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        try await prepare(
+            request: preparation.request,
+            format: preparation.audioFormat,
+            context: preparation.context
+        )
+    }
     public func cancelAnalysis(before time: CMTime) async {}
     public func setContext(_ context: AnalysisContext) async throws {}
+}
+
+/// What an executor prepares for: one module's request in one analyzer.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
+public struct SpeechRecognitionPreparation: Sendable {
+    /// The module and options to serve.
+    public var request: SpeechRecognitionRequest
+    /// The format of every buffer that the executor's `analyze(_:results:)` method receives.
+    public var audioFormat: AVAudioFormat
+    /// The initial analysis context.
+    public var context: AnalysisContext
+    /// The analyzer's options, which include the model retention that the caller asked for,
+    /// or `nil` when the caller used the defaults.
+    public var options: SpeechAnalyzer.Options?
+
+    /// Creates a preparation without validating the request or loading resources.
+    /// - Parameters:
+    ///   - request: The module and options to serve.
+    ///   - audioFormat: The format of every buffer that the executor receives.
+    ///   - context: The initial analysis context.
+    ///   - options: The analyzer's options, or `nil` for defaults.
+    public init(
+        request: SpeechRecognitionRequest,
+        audioFormat: AVAudioFormat,
+        context: AnalysisContext = .init(),
+        options: SpeechAnalyzer.Options? = nil
+    ) {
+        self.request = request
+        self.audioFormat = audioFormat
+        self.context = context
+        self.options = options
+    }
 }
 
 /// The module and options that an executor serves.
