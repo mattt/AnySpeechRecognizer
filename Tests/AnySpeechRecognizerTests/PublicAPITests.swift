@@ -479,6 +479,22 @@ private struct PreparationDiarizationExecutor: SpeakerDiarizationExecutor {
     func cancel() async {}
 }
 
+private struct ExecutorModel: SpeechRecognitionModel {
+    let modelID = "test/executor"
+    let capabilities = SpeechRecognitionCapabilities()
+    let executor: any SpeechRecognitionExecutor
+
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+}
+
+private struct ExecutorDiarizationModel: SpeakerDiarizationModel {
+    let modelID = "test/diarization-executor"
+    let capabilities = SpeakerDiarizationCapabilities(maximumSpeakerCount: 2)
+    let executor: any SpeakerDiarizationExecutor
+
+    func makeExecutor() -> any SpeakerDiarizationExecutor { executor }
+}
+
 private let preparationFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
 
 /// Options that ask for a model retention other than the default.
@@ -567,6 +583,49 @@ private let customOptions = SpeechAnalyzer.Options(priority: .userInitiated, mod
             "prepare(_:)", "prepare(_:)",
         ]
     )
+}
+
+@Test func analyzersPassTheirOptionsToExecutors() async throws {
+    let log = PreparationLog()
+    let transcriber = SpeechTranscriber(model: ExecutorModel(executor: PreparationExecutor(log: log)))
+    let analyzer = SpeechAnalyzer(modules: [transcriber], options: customOptions)
+    try await analyzer.prepareToAnalyze(in: nil)
+    #expect(log.names == ["prepare(_:)"])
+    #expect(log.options == [customOptions])
+    await analyzer.cancelAndFinishNow()
+
+    let diarizationLog = PreparationLog()
+    let diarizer = SpeakerDiarizer(
+        model: ExecutorDiarizationModel(executor: PreparationDiarizationExecutor(log: diarizationLog))
+    )
+    let diarizationAnalyzer = SpeechAnalyzer(modules: [diarizer], options: customOptions)
+    try await diarizationAnalyzer.prepareToAnalyze(in: nil)
+    #expect(diarizationLog.names == ["prepare(_:)"])
+    #expect(diarizationLog.options == [customOptions])
+    await diarizationAnalyzer.cancelAndFinishNow()
+
+    let defaultLog = PreparationLog()
+    let defaultAnalyzer = SpeechAnalyzer(modules: [
+        SpeechTranscriber(model: ExecutorModel(executor: PreparationExecutor(log: defaultLog)))
+    ])
+    try await defaultAnalyzer.prepareToAnalyze(in: nil)
+    #expect(defaultLog.options == [nil])
+    await defaultAnalyzer.cancelAndFinishNow()
+}
+
+@Test func analyzersStillPrepareVersion01Executors() async throws {
+    let log = PreparationLog()
+    let analyzer = SpeechAnalyzer(
+        modules: [
+            SpeechTranscriber(model: ExecutorModel(executor: Version01Executor(log: log))),
+            SpeakerDiarizer(model: ExecutorDiarizationModel(executor: Version01DiarizationExecutor(log: log))),
+        ],
+        options: customOptions
+    )
+    try await analyzer.prepareToAnalyze(in: nil)
+    #expect(Set(log.names) == ["prepare(request:format:context:)", "prepare(request:format:)"])
+    #expect(log.names.count == 2)
+    await analyzer.cancelAndFinishNow()
 }
 
 @Test func preparationsHaveDefaults() {

@@ -11,16 +11,23 @@ actor DiarizationEngine: AnalysisEngine {
     nonisolated let binding: ModuleBinding
     let member: DiarizationMember
     let executor: any SpeakerDiarizationExecutor
+    let options: SpeechAnalyzer.Options?
     let events: EngineEvents
     private var branch: AudioBranch?
     private var finalization: CMTime?
     private var closed = false
     private var queue = FinalizationQueue()
 
-    init(binding: ModuleBinding, member: DiarizationMember, events: EngineEvents) {
+    init(
+        binding: ModuleBinding,
+        member: DiarizationMember,
+        options: SpeechAnalyzer.Options?,
+        events: EngineEvents
+    ) {
         self.binding = binding
         self.member = member
         self.executor = member.model.makeExecutor()
+        self.options = options
         self.events = events
     }
 
@@ -57,7 +64,13 @@ actor DiarizationEngine: AnalysisEngine {
             )
         }
         try Task.checkCancellation()
-        try await executor.prepare(request: member.request, format: format)
+        try await executor.prepare(
+            SpeakerDiarizationPreparation(
+                request: member.request,
+                audioFormat: format,
+                options: options
+            )
+        )
     }
 
     func run(_ branch: AudioBranch) async throws {

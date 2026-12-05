@@ -303,11 +303,17 @@ public final actor SpeechAnalyzer {
                     binding: binding,
                     model: model,
                     request: request,
+                    options: options,
                     events: events
                 )
                 engines.append((engine, [binding.id]))
             case .diarization(let member):
-                let engine = DiarizationEngine(binding: binding, member: member, events: events)
+                let engine = DiarizationEngine(
+                    binding: binding,
+                    member: member,
+                    options: options,
+                    events: events
+                )
                 engines.append((engine, [binding.id]))
             case .native: break
             }

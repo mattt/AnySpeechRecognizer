@@ -62,6 +62,7 @@ actor ExecutorEngine: AnalysisEngine {
     let model: any SpeechRecognitionModel
     let request: SpeechRecognitionRequest
     let executor: any SpeechRecognitionExecutor
+    let options: SpeechAnalyzer.Options?
     let events: EngineEvents
     private var branch: AudioBranch?
     private var finalization: CMTime?
@@ -72,12 +73,14 @@ actor ExecutorEngine: AnalysisEngine {
         binding: ModuleBinding,
         model: any SpeechRecognitionModel,
         request: SpeechRecognitionRequest,
+        options: SpeechAnalyzer.Options?,
         events: EngineEvents
     ) {
         self.binding = binding
         self.model = model
         self.request = request
         self.executor = model.makeExecutor()
+        self.options = options
         self.events = events
     }
 
@@ -116,7 +119,14 @@ actor ExecutorEngine: AnalysisEngine {
             )
         }
         try Task.checkCancellation()
-        try await executor.prepare(request: request, format: format, context: context)
+        try await executor.prepare(
+            SpeechRecognitionPreparation(
+                request: request,
+                audioFormat: format,
+                context: context,
+                options: options
+            )
+        )
     }
 
     func run(_ branch: AudioBranch) async throws {
