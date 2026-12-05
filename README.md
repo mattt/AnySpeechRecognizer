@@ -474,10 +474,14 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
     private var finalized = CMTime.zero
     private var consumed = CMTime.zero
 
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        try preparation.request.validate(for: ExampleModel().capabilities)
+    }
+
     func prepare(
         request: SpeechRecognitionRequest, format: AVAudioFormat, context: AnalysisContext
     ) async throws {
-        try request.validate(for: ExampleModel().capabilities)
+        try await prepare(.init(request: request, audioFormat: format, context: context))
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
@@ -510,6 +514,11 @@ let transcriber = SpeechTranscriber(model: ExampleModel(), reportingOptions: [.v
 
 `finalize(through:)` and other controls refer to source times,
 so the executor applies them when its input reaches them.
+
+The analyzer calls `prepare(_:)` with the request, the audio format, the context,
+and the analyzer's options, such as the model retention that the caller asked for.
+Version 0.3.0 removes `prepare(request:format:context:)` and `prepare(request:format:)`,
+so until then the example forwards the old method to the new one.
 
 `availability(for:)` tells the analyzer whether it can start a request,
 and `assetStatus(for:)` tells `AssetInventory` how complete the request's assets are.
