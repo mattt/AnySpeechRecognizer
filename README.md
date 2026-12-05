@@ -418,12 +418,14 @@ and publishes results through a sink that validates their timing.
 Capabilities declare the options the provider supports;
 other requests fail before the analyzer reads audio.
 
-This provider reports placeholder text instead of recognizing speech:
+This provider reports placeholder text instead of recognizing speech,
+and installs an empty file in place of model weights:
 
 ```swift
 import AVFoundation
 import AnySpeechRecognizer
 import CoreMedia
+import Foundation
 
 struct ExampleModel: SpeechRecognitionModel {
     let modelID = "example/placeholder"
@@ -431,7 +433,40 @@ struct ExampleModel: SpeechRecognitionModel {
         transcription: .init(reportingOptions: [.volatileResults], attributeOptions: []),
         liveInput: true
     )
+    let weights = URL.applicationSupportDirectory.appending(path: "Example/weights.bin")
+
     func makeExecutor() -> any SpeechRecognitionExecutor { ExampleExecutor() }
+
+    var weightsInstalled: Bool { FileManager.default.fileExists(atPath: weights.path) }
+
+    func availability() async -> SpeechRecognitionAvailability {
+        weightsInstalled ? .ready : .missingAssets
+    }
+
+    func availability(for request: SpeechRecognitionRequest) async
+        -> SpeechRecognitionAvailability
+    {
+        weightsInstalled ? .ready : .missingAssets
+    }
+
+    func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
+        weightsInstalled ? .installed : .supported
+    }
+
+    func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
+        async throws -> AssetInstallationRequest?
+    {
+        guard !weightsInstalled else { return nil }
+        let weights = weights
+        let progress = Progress(totalUnitCount: 1)
+        return AssetInstallationRequest(progress: progress) {
+            try FileManager.default.createDirectory(
+                at: weights.deletingLastPathComponent(), withIntermediateDirectories: true
+            )
+            try Data().write(to: weights)
+            progress.completedUnitCount = 1
+        }
+    }
 }
 
 actor ExampleExecutor: SpeechRecognitionExecutor {
@@ -475,8 +510,28 @@ let transcriber = SpeechTranscriber(model: ExampleModel(), reportingOptions: [.v
 
 `finalize(through:)` and other controls refer to source times,
 so the executor applies them when its input reaches them.
-A provider whose assets depend on the request can implement
-`availability(for:)` and `assetInstallationRequest(supporting:)`.
+
+`availability(for:)` tells the analyzer whether it can start a request,
+and `assetStatus(for:)` tells `AssetInventory` how complete the request's assets are.
+`assetInstallationRequest(supporting:)` returns a request for the missing assets
+without downloading them;
+the request's `downloadAndInstall()` method does the work.
+
+In version 0.2.0, the analyzer also calls `availability()`.
+When `availability(for:)` reports `.missingAssets`
+and `availability()` reports `.ready`,
+analysis starts without the missing assets,
+because they might only improve the request.
+`availability()` returns `.ready` by default,
+so a provider that cannot run without an asset
+reports it as missing from both methods, as this example does.
+
+Version 0.3.0 removes `availability()` and `assetInstallationRequest()`,
+and `availability(for:)` alone decides whether analysis starts.
+It reports `.missingAssets` only for assets that the request cannot run without.
+A provider that implements only the removed methods will still compile,
+but nothing will call them, so its assets will never install.
+Until then, a provider can keep its old methods and call them from the new ones.
 
 ## Command-line tool
 
