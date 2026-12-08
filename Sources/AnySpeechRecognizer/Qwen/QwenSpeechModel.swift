@@ -269,6 +269,8 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     private var results: SpeechRecognitionResultSink?
     /// Samples of the current segment that no result covers yet.
     private var buffered: [Float] = []
+    /// The number of samples removed from `buffered` so far.
+    private var removedCount = 0
     /// The source time of `buffered[0]`.
     private var origin = CMTime.zero
     /// The next expected buffer start.
@@ -283,6 +285,8 @@ actor QwenExecutor: SpeechRecognitionExecutor {
 
     /// The end of the latest appended buffer, for tests.
     var inputEnd: CMTime? { expected }
+    /// The samples that no result covers yet, for tests.
+    var bufferedCount: Int { buffered.count }
 
     func prepare(
         request: SpeechRecognitionRequest,
@@ -385,12 +389,14 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     /// Transcribes segments while the buffer is longer than a segment can be,
     /// then the first `count` remaining samples as one segment.
     private func transcribe(through count: Int) async throws {
-        var remaining = count
+        // Publishing a segment suspends the executor, and another call can remove samples
+        // meanwhile, so count from the start of input rather than from the start of the buffer.
+        let end = removedCount + count
         while buffered.count > QwenSegmenter.maximumSamples {
             let length = buffered.withUnsafeBufferPointer { QwenSegmenter.boundary(in: $0) }
             try await transcribeSegment(length: length)
-            remaining = max(0, remaining - length)
         }
+        let remaining = end - removedCount
         if remaining > 0 { try await transcribeSegment(length: remaining) }
     }
 
@@ -405,6 +411,7 @@ actor QwenExecutor: SpeechRecognitionExecutor {
         // Update the buffer before publishing suspends the executor, so that a finalization
         // that runs meanwhile does not transcribe the same samples again.
         buffered.removeFirst(length)
+        removedCount += length
         origin = range.end
         try await publish(text, range: range)
     }

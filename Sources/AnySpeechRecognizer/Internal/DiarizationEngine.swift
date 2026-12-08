@@ -95,6 +95,8 @@ actor DiarizationEngine: AnalysisEngine {
             volatile: { continuation.yield($0) }
         )
         try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        // If analysis throws instead, the analyzer fails and ends the branch with the error.
+        branch.consumerStopped()
     }
 
     private func publish(_ result: SpeakerDiarizer.Result) async throws {
@@ -156,8 +158,8 @@ actor DiarizationEngine: AnalysisEngine {
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         let executor = executor
         let task = queue.enqueue { [weak self] in
-            try await branch.waitUntilPulled(through: time)
-            guard let self, await !self.isFinal(through: time) else { return }
+            try await branch.waitUntilProcessed(through: time)
+            guard let self, try await self.needsFinalization(through: time) else { return }
             try await executor.finalize(through: time)
         }
         try await withTaskCancellationHandler {
@@ -167,8 +169,10 @@ actor DiarizationEngine: AnalysisEngine {
         }
     }
 
-    private func isFinal(through time: CMTime) -> Bool {
-        finalization.map { $0 > time } ?? false
+    /// - Throws: `CancellationError` if the session ended first.
+    private func needsFinalization(through time: CMTime) throws -> Bool {
+        guard !closed else { throw CancellationError() }
+        return finalization.map { $0 <= time } ?? true
     }
 
     func cancelAnalysis(before time: CMTime) async { await executor.cancelAnalysis(before: time) }

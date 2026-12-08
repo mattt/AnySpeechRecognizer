@@ -134,7 +134,15 @@ public protocol SpeechRecognitionExecutor: Sendable {
 
     /// Publishes final results through a time and returns when they are published.
     ///
-    /// The analyzer calls this method only after the executor has pulled input through `time`.
+    /// The analyzer calls this method only after the executor has processed input through `time`:
+    /// after it pulled the input, and then asked for more input
+    /// or returned from ``analyze(_:results:)``.
+    /// An executor that handles each buffer before it asks for the next one
+    /// has therefore handled all audio through `time`.
+    /// Between buffers, do not wait for this method to run,
+    /// or for anything that happens only after finalization,
+    /// such as a signal that the caller sends when the analyzer's finalization returns.
+    /// The analyzer waits for the executor to ask for more input, so neither would continue.
     /// Later results must not start before `time`.
     /// - Parameter time: The inclusive source time to finalize through.
     /// - Throws: A backend error or `CancellationError`.
@@ -629,6 +637,11 @@ public struct SpeechAnalysisInput: AsyncSequence, Sendable {
 
     init(branch: AudioBranch) {
         source = .branch(branch)
+    }
+
+    /// The analyzer's input queue, for tests.
+    var branch: AudioBranch? {
+        if case .branch(let branch) = source { branch } else { nil }
     }
 
     public func makeAsyncIterator() -> AsyncIterator {
