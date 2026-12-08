@@ -25,6 +25,10 @@ import Speech
 /// The package does not pin a published conversion yet, so built-in assets cannot be installed.
 /// Convert a model with `Tools/CohereConversion` and pass the output directory
 /// as ``Assets/directory(_:)``.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct CohereSpeechModel: SpeechRecognitionModel {
     /// A Cohere Transcribe model.
     public struct Variant: RawRepresentable, CaseIterable, Sendable, Hashable, Codable {
@@ -93,6 +97,9 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     }
 
     /// Core ML compute units.
+    ///
+    /// Version 0.3.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
+    /// so do not depend on the string raw values or the `Codable` conformance.
     public enum ComputeUnits: String, Sendable, Codable {
         case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
 
