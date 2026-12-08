@@ -473,6 +473,7 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
     private var results: SpeechRecognitionResultSink?
     private var finalized = CMTime.zero
     private var consumed = CMTime.zero
+    private var emission: Task<Void, any Error>?
 
     func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
         try preparation.request.validate(for: ExampleModel().capabilities)
@@ -490,7 +491,7 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
             consumed = buffer.endTime
             let pending = CMTimeRange(start: finalized, end: consumed)
             results.setVolatileRange(pending)
-            try await results.emit(
+            try await publish(
                 .init(text: "Speech so far", range: pending, resultsFinalizationTime: finalized)
             )
         }
@@ -499,11 +500,23 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
     func finalize(through time: CMTime) async throws {
         guard let results, time > finalized else { return }
         let range = CMTimeRange(start: finalized, end: min(time, consumed))
-        try await results.emit(
-            .init(text: "Final text. ", range: range, resultsFinalizationTime: range.end)
-        )
         finalized = range.end
         results.setVolatileRange(nil)
+        try await publish(
+            .init(text: "Final text. ", range: range, resultsFinalizationTime: range.end)
+        )
+    }
+
+    /// Emits results in order, although analysis and finalization can overlap at each `await`.
+    private func publish(_ result: SpeechRecognitionResult) async throws {
+        guard let results else { return }
+        let previous = emission
+        let task = Task {
+            _ = await previous?.result
+            try await results.emit(result)
+        }
+        emission = task
+        try await task.value
     }
 
     func cancel() async {}
@@ -514,6 +527,11 @@ let transcriber = SpeechTranscriber(model: ExampleModel(), reportingOptions: [.v
 
 `finalize(through:)` and other controls refer to source times,
 so the executor applies them when its input reaches them.
+The analyzer calls the executor's `finalize(through:)`
+only after the executor pulls input through that time
+and then asks for more or stops reading.
+An executor that handles each buffer before it asks for the next one
+has then handled all the audio to finalize.
 
 The analyzer calls `prepare(_:)` with the request, the audio format, the context,
 and the analyzer's options, such as the model retention that the caller asked for.
