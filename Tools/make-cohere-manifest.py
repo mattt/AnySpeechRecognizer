@@ -16,7 +16,7 @@ Without arguments, the script prints a table with no manifests, so that every va
 from a staged directory. Each argument pins one variant's published repository to a 40-character
 commit; omit `@<revision>` to resolve the repository's current `main` commit.
 The manifest lists the compiled models, the tokenizers, the configuration, and the license
-and notice files. The script reads sizes and SHA-256 digests of Git LFS files from the
+and notice files, which must match the repository's conversion.json. The script reads sizes and SHA-256 digests of Git LFS files from the
 Hugging Face API. It downloads only small non-LFS files to hash them and refuses files over
 8 MiB, so it never downloads model weights.
 """
@@ -46,6 +46,7 @@ PRESETS = {
         "repository": "mattt/cohere-transcribe-2.0-coreml",
         "title": "Cohere Transcribe 2",
         "source": "CohereLabs/cohere-transcribe-2.0",
+        "source_revision": "48365bd792a8542f8a833ee468c261106a9dc80d",
     },
     "2.0-nano": {
         "case": "transcribe2Nano",
@@ -53,16 +54,16 @@ PRESETS = {
         "repository": "mattt/cohere-transcribe-2.0-nano-coreml",
         "title": "Cohere Transcribe 2 Nano",
         "source": "CohereLabs/cohere-transcribe-2.0-nano",
+        "source_revision": "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8",
     },
 }
 
 
-def attribution(preset, revision):
+def attribution(preset, record):
     """The attribution, with the weights that the published conversion record names."""
-    body, _ = fetch(f"{HUB}/{preset['repository']}/resolve/{revision}/conversion.json")
     stored = (
         "weights are stored in float16, and weights of large encoder and decoder layers are quantized to int8."
-        if json.loads(body)["conversion"]["quantization"]
+        if record["conversion"]["quantization"]
         else "and encoder and decoder weights are stored in float16."
     )
     return (
@@ -129,6 +130,24 @@ def pinned_files(repository, revision):
     return sorted((entry["path"], *digest(repository, revision, entry)) for entry in wanted)
 
 
+def conversion_record(name, preset, revision, files):
+    """The published conversion record, which must be of this variant and describe these files."""
+    repository = preset["repository"]
+    body, _ = fetch(f"{HUB}/{repository}/resolve/{revision}/conversion.json")
+    record = json.loads(body)
+    source = {"repository": preset["source"], "revision": preset["source_revision"]}
+    if record.get("variant") != name or record.get("source") != source:
+        sys.exit(
+            f"error: {repository}@{revision} is a conversion of variant {record.get('variant')} "
+            f"from {record.get('source')}, not of {name} from {source}"
+        )
+    recorded = {(entry["path"], entry["size"], entry["sha256"]) for entry in record["files"]}
+    if different := recorded ^ set(files):
+        paths = ", ".join(sorted({path for path, _, _ in different}))
+        sys.exit(f"error: {repository}@{revision} does not match its conversion.json: {paths}")
+    return record
+
+
 def swift_string(value):
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -147,9 +166,10 @@ def wrap(text, width):
     return lines
 
 
-def render(preset, revision):
+def render(name, preset, revision):
     repository = preset["repository"]
     files = pinned_files(repository, revision)
+    record = conversion_record(name, preset, revision, files)
     print(
         f"{repository}@{revision}: {len(files)} files, {sum(f[1] for f in files)} bytes",
         file=sys.stderr,
@@ -170,7 +190,7 @@ def render(preset, revision):
             line = f"                path: {swift_string(path)},\n                size: {size:_},"
         out += ["            .init(", line, f"                sha256: {swift_string(sha256)}),"]
     out += ["        ],", '        license: "Apache-2.0",', '        attribution: """']
-    lines = wrap(attribution(preset, revision), 84)
+    lines = wrap(attribution(preset, record), 84)
     for index, line in enumerate(lines):
         out.append(f"            {line}" + (" \\" if index < len(lines) - 1 else ""))
     out += ['            """', "    )"]
@@ -208,8 +228,8 @@ def main():
         "    /// Variants without a manifest load only from a staged directory.",
         f"    static let builtIn: [CohereSpeechModel.Variant: CohereModelManifest] = [{entries}]",
     ]
-    for _, preset, revision in pinned:
-        out += ["", render(preset, revision)]
+    for name, preset, revision in pinned:
+        out += ["", render(name, preset, revision)]
     out.append("}")
     print("\n".join(out))
 

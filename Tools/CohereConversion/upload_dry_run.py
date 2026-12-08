@@ -3,7 +3,7 @@
 
 This script never uploads or creates anything on Hugging Face.
 It re-hashes every file that conversion.json lists, checks that the package contains nothing
-else except conversion.json and the model card, checks the license, notice, and card,
+else, hidden or not, except conversion.json and the model card, checks the license, notice, and card,
 and prints `hf` commands for a maintainer to review and run by hand.
 
 Usage:
@@ -48,6 +48,13 @@ def check(package: Path, variant: cohere.Variant) -> tuple[list[str], dict]:
             problems.append(f"unlisted {path}")
         elif listed[path] != actual[path]:
             problems.append(f"digest mismatch {path}")
+    # `hf upload` sends the whole directory, including what tree_files leaves out.
+    for path in sorted(package.rglob("*")):
+        relative = path.relative_to(package)
+        if any(part.startswith(".") for part in relative.parts):
+            problems.append(f"hidden {relative}")
+        elif path.is_symlink() or not (path.is_file() or path.is_dir()):
+            problems.append(f"not a regular file: {relative}")
     required = (*cohere.MODEL_FILES, cohere.LICENSE_FILE, cohere.NOTICE_FILE, cohere.MODEL_CARD_FILE)
     if missing := [f"missing {name}" for name in required if not (package / name).exists()]:
         return problems + missing, record

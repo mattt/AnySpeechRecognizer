@@ -11,7 +11,9 @@ The package contains:
   (build/<variant>-<weights> for weights that are not the variant's default), copied unchanged
   after their sizes and digests are checked against that directory's conversion.json.
 - LICENSE: the terms of the Apache License, Version 2.0. The source repository has no license file.
-- NOTICE: the source, the credit, and the changes, as section 4(b) of the License requires.
+- NOTICE: the source, the credit, and the changes. Section 4(b) of the License requires modified files
+  to say that they were changed. Section 4(d) requires only copies of a NOTICE file that the source has,
+  and the source repository has none.
 - README.md: the model card, with the evaluation in evaluation/<variant>.json
   and the verification report in build/reports.
 - conversion.json: the conversion record, with the size and SHA-256 digest of every file
@@ -132,6 +134,7 @@ def model_card(variant, record, files, evaluation, label, reference, report) -> 
     results = {key: value for key, value in evaluation["results"].items() if key.startswith(f"{label}/")}
     peak = max(result["peakMB"] for result in results.values()) / 1000
     weights = "int8" if record["conversion"]["quantization"] else "float16"
+    relation = "base_model_relation: quantized\n" if weights == "int8" else ""
     flag = "" if weights == variant.weights else f" --weights {weights}"
     file_rows = "\n".join(f"| `{name}` | {size / 1e6:,.2f} MB |" for name, size in sorted(sizes.items()))
     languages = "\n".join(f"- {code}" for code in sorted(cohere.LANGUAGES))
@@ -140,8 +143,7 @@ def model_card(variant, record, files, evaluation, label, reference, report) -> 
 license: apache-2.0
 license_link: LICENSE
 base_model: {variant.repo}
-base_model_relation: quantized
-pipeline_tag: automatic-speech-recognition
+{relation}pipeline_tag: automatic-speech-recognition
 library_name: coreml
 language:
 {languages}
@@ -275,6 +277,13 @@ def main() -> int:
         return fail(f"{artifacts} does not have {weights} weights or has an old attribution; convert it again")
     if problems := check_artifacts(artifacts, record):
         return fail(*problems)
+    report = json.loads(verification_path.read_text())
+    if (
+        report["source"] != f"{variant.repo}@{variant.revision}"
+        or report["units"] != cohere.DEFAULT_UNITS
+        or not report["backends"].get("coreml")
+    ):
+        return fail(f"{verification_path} is not a Core ML report of {variant.name} with the default compute units")
     if output.exists() and any(output.iterdir()):
         return fail(f"{output} is not empty")
     output.mkdir(parents=True, exist_ok=True)
@@ -294,7 +303,6 @@ def main() -> int:
         if entry["path"].split("/")[0] in cohere.MODEL_FILES and originals.get(entry["path"]) != entry:
             return fail(f"{entry['path']} changed while copying")
     evaluation = json.loads(evaluation_path.read_text())
-    report = json.loads(verification_path.read_text())
     card = model_card(variant, record, files, evaluation, label, reference, report)
     (output / cohere.MODEL_CARD_FILE).write_text(card)
     package = {

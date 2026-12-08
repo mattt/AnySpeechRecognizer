@@ -255,6 +255,7 @@ uv run python upload_dry_run.py --variant 2.0 --package /tmp/cohere-2.0-publish
 ```
 
 `package.py` packages the variant's default weights.
+It needs a verification report of Core ML with the default compute units.
 `--weights` selects the others, from `build/<variant>-<weights>`
 with `evaluation/<variant>-<weights>.json`.
 
@@ -265,11 +266,11 @@ It adds:
 | File | Contents |
 | --- | --- |
 | `LICENSE` | The terms of the Apache License, Version 2.0. The source repositories have no license file. |
-| `NOTICE` | The source and revision, the credit, and the changes, as section 4(b) of the License requires. |
+| `NOTICE` | The source and revision, the credit, and the changes, which section 4(b) of the License requires modified files to state. The source repositories have no NOTICE file to copy. |
 | `README.md` | The model card, with the evaluation from `evaluation/<variant>.json` and the verification from `build/reports/verify-<variant>.json`. |
 | `conversion.json` | The conversion record, with the size and SHA-256 digest of every file except itself and the card. |
 
-`upload_dry_run.py` re-hashes every listed file, rejects unlisted files,
+`upload_dry_run.py` re-hashes every listed file, rejects hidden and unlisted files,
 checks the license, the notice, and the card,
 and prints the `hf` commands for a maintainer to run.
 

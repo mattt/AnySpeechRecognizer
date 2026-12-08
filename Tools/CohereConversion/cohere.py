@@ -104,6 +104,9 @@ VARIANTS = {
     )
 }
 
+# The runtime's compute units, which a published verification uses.
+DEFAULT_UNITS = {"encoder": "CPU_AND_GPU", "decoder": "CPU_ONLY", "aligner": "CPU_ONLY"}
+
 LICENSE = "Apache-2.0"
 LICENSE_URL = "https://www.apache.org/licenses/LICENSE-2.0"
 
