@@ -20,6 +20,10 @@ import Speech
 /// Built-in assets install on demand for a size whose published conversion the package pins.
 /// For another size, convert the model with `Tools/QwenConversion` and pass the output directory
 /// as ``Assets/directory(_:)``.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct QwenSpeechModel: SpeechRecognitionModel {
     /// Qwen3-ASR model sizes.
     public enum Variant: String, Sendable, Codable, CaseIterable {
@@ -57,6 +61,9 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
     }
 
     /// Core ML compute units.
+    ///
+    /// Version 0.3.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
+    /// so do not depend on the string raw values or the `Codable` conformance.
     public enum ComputeUnits: String, Sendable, Codable {
         case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
 

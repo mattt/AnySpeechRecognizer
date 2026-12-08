@@ -20,8 +20,18 @@ public final class DictationTranscriber: LocaleDependentSpeechModule, AnalyzerMo
     public typealias Results = SpeechModuleResults<Result>
 
     /// The immutable backend configuration.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's dictation transcriber has no choice of model.
     public let model: any SpeechRecognitionModel
     /// The requested dictation options.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's dictation transcriber does not expose its options.
     public let configuration: DictationRecognitionConfiguration
     let channel = ResultChannel<Result>()
     let native: Speech.DictationTranscriber?
@@ -66,6 +76,11 @@ public final class DictationTranscriber: LocaleDependentSpeechModule, AnalyzerMo
     /// Creates a dictation transcriber with an explicit recognition provider.
     /// Construction does not load or download assets.
     /// Options the provider does not support fail before audio is consumed.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's dictation transcriber takes a locale instead of a model.
     /// - Parameters:
     ///   - model: The immutable provider configuration.
     ///   - contentHints: Hints about the expected speech.
@@ -166,6 +181,11 @@ public final class DictationTranscriber: LocaleDependentSpeechModule, AnalyzerMo
         public let alternatives: [AttributedString]
 
         /// Creates a result without rewriting text or manufacturing timing.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible
+        ///   with the Speech framework.
+        ///   Speech's result type has no public initializer.
         /// - Parameters:
         ///   - text: The attributed dictation snapshot.
         ///   - alternatives: The backend's alternative interpretations.

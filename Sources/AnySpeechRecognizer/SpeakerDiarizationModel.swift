@@ -5,7 +5,9 @@ import Foundation
 /// Immutable diarization configuration that creates an executor for each diarizer in a session.
 /// Construction and status queries must not load models or start downloads.
 ///
-/// This is a package extension; Apple's Speech framework has no diarization module.
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public protocol SpeakerDiarizationModel: Sendable {
     /// The identifier of the selected model.
     var modelID: String { get }
@@ -33,9 +35,6 @@ public protocol SpeakerDiarizationModel: Sendable {
     /// ``SpeechRecognitionAvailability/missingAssets`` to ``AssetInventory/Status/supported``,
     /// ``SpeechRecognitionAvailability/preparing`` to ``AssetInventory/Status/downloading``,
     /// and the unsupported cases to ``AssetInventory/Status/unsupported``.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     /// - Parameter request: A diarizer's request.
     func assetStatus(for request: SpeakerDiarizationRequest) async -> AssetInventory.Status
     /// Creates one explicit installation request for the assets that a set of requests use,
@@ -55,12 +54,17 @@ public protocol SpeakerDiarizationModel: Sendable {
 /// then ``analyze(_:results:)`` once for the life of the session.
 /// Control methods run concurrently with `analyze`.
 /// Each control refers to a time in the source timeline.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public protocol SpeakerDiarizationExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
     ///
-    /// Version 0.3.0 removes this requirement.
-    /// The analyzer calls ``prepare(_:)``,
-    /// whose default implementation calls this method.
+    /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
+    /// The analyzer calls that method, whose default implementation calls this one.
+    /// Until then, every provider must implement this method,
+    /// which can call the provider's own ``prepare(_:)``.
     /// - Parameters:
     ///   - request: The options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
@@ -73,10 +77,6 @@ public protocol SpeakerDiarizationExecutor: Sendable {
     /// The default implementation calls ``prepare(request:format:)``.
     /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
     /// so a provider should implement this method.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible
-    ///   with the Speech framework.
     /// - Parameter preparation: The request, audio format, and analyzer options to prepare for.
     /// - Throws: A configuration, availability, or preparation error.
     @_disfavoredOverload
@@ -178,6 +178,10 @@ extension SpeakerDiarizationModel {
 }
 
 /// The options that a diarization executor serves.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeakerDiarizationRequest: Sendable, Hashable {
     /// Options that affect result delivery.
     public let reportingOptions: Set<SpeakerDiarizer.ReportingOption>
@@ -206,6 +210,10 @@ public struct SpeakerDiarizationRequest: Sendable, Hashable {
 }
 
 /// The speakers, options, and input modes a diarization model supports.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeakerDiarizationCapabilities: Sendable, Hashable {
     /// The largest number of distinct speakers the model can report in one session.
     public var maximumSpeakerCount: Int
@@ -239,6 +247,10 @@ public struct SpeakerDiarizationCapabilities: Sendable, Hashable {
 /// A sink for diarization results.
 ///
 /// The analyzer's sink is bounded, and validates results before publishing them to one diarizer.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeakerDiarizationResultSink: Sendable {
     let publish: @Sendable (SpeakerDiarizer.Result) async throws -> Void
     let volatile: @Sendable (CMTimeRange?) -> Void
@@ -263,10 +275,6 @@ extension SpeakerDiarizationResultSink {
     /// This sink does not validate results; the analyzer's sink does.
     /// It skips the analyzer's checks of timing, finalization, and consumption,
     /// so a unit test with this sink does not prove that the analyzer accepts the results.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible
-    ///   with the Speech framework.
     /// - Parameters:
     ///   - emit: Receives each result that the executor emits.
     ///   - setVolatileRange: Receives each volatile range that the executor reports.

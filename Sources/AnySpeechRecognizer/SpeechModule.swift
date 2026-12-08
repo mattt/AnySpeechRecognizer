@@ -8,7 +8,8 @@ import Foundation
 
 /// An analysis module that a ``SpeechAnalyzer`` can drive.
 ///
-/// The package provides ``SpeechTranscriber``, ``DictationTranscriber``, and ``SpeechDetector``.
+/// The package provides ``SpeechTranscriber``, ``DictationTranscriber``, ``SpeechDetector``,
+/// and ``SpeakerDiarizer``.
 /// The analyzer accepts only these package modules.
 /// Package modules do not conform to `Speech.SpeechModule`.
 public protocol SpeechModule: AnyObject, Sendable {
@@ -51,8 +52,11 @@ extension SpeechModuleResult {
 
 /// Process-wide model retention control.
 public enum SpeechModels {
-    /// Releases models retained by ``SpeechAnalyzer/Options/ModelRetention/processLifetime``
-    /// or ``SpeechAnalyzer/Options/ModelRetention/lingering`` once they are no longer in use.
+    /// Releases the Apple models that an analyzer's options retain,
+    /// once they are no longer in use.
+    ///
+    /// This method has no effect on the package's own models,
+    /// which each module loads for one session.
     public static func endRetention() async {
         await Speech.SpeechModels.endRetention()
         await ModelRetention.shared.endRetention()

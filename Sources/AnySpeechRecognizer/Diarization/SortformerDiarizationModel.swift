@@ -17,7 +17,9 @@ import Foundation
 /// File and live input produce the same results, except after a finalization or a gap,
 /// which ends the feature stream early.
 ///
-/// This is a package extension; Apple's Speech framework has no diarization module.
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     /// A Streaming Sortformer version with built-in, pinned assets.
     ///
@@ -76,6 +78,9 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     }
 
     /// The Core ML compute units for the model.
+    ///
+    /// Version 0.3.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
+    /// so do not depend on the string raw values or the `Codable` conformance.
     public enum ComputeUnits: String, Sendable, Codable {
         case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
 

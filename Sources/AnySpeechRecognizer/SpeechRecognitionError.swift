@@ -2,6 +2,13 @@ import Foundation
 
 /// An error in configuration, audio, session control, or a recognition backend.
 /// Task cancellation uses `CancellationError` instead.
+///
+/// Version 0.3.0 makes this type a structure with the same factories,
+/// so use ``kind``, ``message``, and ``underlyingError`` instead of matching cases.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public enum SpeechRecognitionError: Error, Sendable {
     /// The selected provider does not support a requested module, option, or operation.
     case unsupportedConfiguration(String)
@@ -28,9 +35,6 @@ public enum SpeechRecognitionError: Error, Sendable {
 
 extension SpeechRecognitionError {
     /// What went wrong. More kinds can be added, so a `switch` over them needs a `default`.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     public struct Kind: Hashable, Sendable, CustomStringConvertible {
         public let description: String
 
@@ -61,9 +65,6 @@ extension SpeechRecognitionError {
     }
 
     /// What went wrong.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     public var kind: Kind {
         switch self {
         case .unsupportedConfiguration: .unsupportedConfiguration
@@ -80,9 +81,6 @@ extension SpeechRecognitionError {
     }
 
     /// A description of the error, which ``errorDescription`` also returns.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     public var message: String {
         switch self {
         case .unsupportedConfiguration(let reason), .unavailableProvider(let reason),
@@ -99,9 +97,6 @@ extension SpeechRecognitionError {
     }
 
     /// The error that caused this one: the wrapped error of a backend failure, and `nil` otherwise.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     public var underlyingError: (any Error)? {
         if case .backendFailure(let error) = self { return error }
         return nil

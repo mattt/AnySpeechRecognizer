@@ -77,6 +77,11 @@ public final class SpeechDetector: SpeechModule, AnalyzerModule {
         public let speechDetected: Bool
 
         /// Creates a detection result.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible
+        ///   with the Speech framework.
+        ///   Speech's result type has no public initializer.
         /// - Parameters:
         ///   - range: The source audio range.
         ///   - resultsFinalizationTime: The finalized audio boundary after this result.

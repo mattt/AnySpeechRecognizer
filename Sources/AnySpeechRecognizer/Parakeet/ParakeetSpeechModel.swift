@@ -18,6 +18,10 @@ import Speech
 /// which ``AssetInventory`` installs for modules with those options.
 /// Until the live encoder is installed and verified, those requests run with the
 /// 15-second encoder instead.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct ParakeetSpeechModel: SpeechRecognitionModel {
     /// A Parakeet model variant with built-in, pinned assets.
     public struct Variant: RawRepresentable, CaseIterable, Sendable, Hashable, Codable {
@@ -81,6 +85,9 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
     }
 
     /// The Core ML compute units for the encoder.
+    ///
+    /// Version 0.3.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
+    /// so do not depend on the string raw values or the `Codable` conformance.
     public enum ComputeUnits: String, Sendable, Codable {
         case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
 

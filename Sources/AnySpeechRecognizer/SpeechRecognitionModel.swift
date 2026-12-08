@@ -5,6 +5,10 @@ import Speech
 
 /// Immutable recognition configuration that creates an executor for each module in a session.
 /// Construction and status queries must not load models or start downloads.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public protocol SpeechRecognitionModel: Sendable {
     /// The identifier of the selected model.
     var modelID: String { get }
@@ -21,7 +25,10 @@ public protocol SpeechRecognitionModel: Sendable {
     /// Version 0.3.0 removes this requirement,
     /// and nothing calls an implementation that remains.
     /// A provider should implement ``availability(for:)``, ``assetStatus(for:)``,
-    /// and ``assetInstallationRequest(supporting:)`` instead.
+    /// and ``assetInstallationRequest(supporting:)``.
+    /// Until then, it should also report missing assets that every request needs from this method,
+    /// because analysis can start without them when this method reports
+    /// ``SpeechRecognitionAvailability/ready``, as it does by default.
     func availability() async -> SpeechRecognitionAvailability
     /// Checks hardware, language, and the local assets that one request uses,
     /// without downloading.
@@ -47,9 +54,6 @@ public protocol SpeechRecognitionModel: Sendable {
     /// ``SpeechRecognitionAvailability/missingAssets`` to ``AssetInventory/Status/supported``,
     /// ``SpeechRecognitionAvailability/preparing`` to ``AssetInventory/Status/downloading``,
     /// and the unsupported cases to ``AssetInventory/Status/unsupported``.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     /// - Parameter request: A module's request.
     func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status
     /// Creates an explicit installation request for the assets that every request needs,
@@ -83,12 +87,17 @@ public protocol SpeechRecognitionModel: Sendable {
 /// Control methods run concurrently with `analyze`.
 /// Each control refers to a time in the source timeline, so its effect does not depend on
 /// when it arrives relative to input.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public protocol SpeechRecognitionExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
     ///
-    /// Version 0.3.0 removes this requirement.
-    /// The analyzer calls ``prepare(_:)``,
-    /// whose default implementation calls this method.
+    /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
+    /// The analyzer calls that method, whose default implementation calls this one.
+    /// Until then, every provider must implement this method,
+    /// which can call the provider's own ``prepare(_:)``.
     /// - Parameters:
     ///   - request: The module and options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
@@ -106,10 +115,6 @@ public protocol SpeechRecognitionExecutor: Sendable {
     /// The default implementation calls ``prepare(request:format:context:)``.
     /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
     /// so a provider should implement this method.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible
-    ///   with the Speech framework.
     /// - Parameter preparation: The request, audio format, context,
     ///   and analyzer options to prepare for.
     /// - Throws: A configuration, availability, or preparation error.
@@ -198,6 +203,10 @@ public struct SpeechRecognitionPreparation: Sendable {
 }
 
 /// The module and options that an executor serves.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public enum SpeechRecognitionRequest: Sendable, Hashable {
     /// A ``SpeechTranscriber`` request.
     case transcription(SpeechRecognitionConfiguration)
@@ -305,6 +314,10 @@ public enum SpeechRecognitionRequest: Sendable, Hashable {
 }
 
 /// The hardware, language, and local asset state of a model.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public enum SpeechRecognitionAvailability: Sendable, Hashable {
     /// The model can prepare local resources.
     case ready
@@ -319,45 +332,24 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 
     /// Why a model is not ready. More reasons can be added,
     /// so a `switch` over them needs an `@unknown default`.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     #if hasAttribute(nonexhaustive)
         @nonexhaustive
     #endif
     public enum UnavailableReason: Sendable, Hashable {
         /// Assets must be installed explicitly.
-        ///
-        /// - Note: This API is exclusive to AnySpeechRecognizer
-        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case assetsNotInstalled
         /// An installation or shared model load is in progress.
-        ///
-        /// - Note: This API is exclusive to AnySpeechRecognizer
-        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case assetsInstalling
         /// The device cannot run this provider.
-        ///
-        /// - Note: This API is exclusive to AnySpeechRecognizer
-        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case unsupportedHardware
         /// The selected locale is unsupported.
-        ///
-        /// - Note: This API is exclusive to AnySpeechRecognizer
-        ///   and using it means your code is no longer drop-in compatible with the Speech framework.
         case unsupportedLanguage
     }
 
     /// A Boolean value that indicates whether the model is ready.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     public var isAvailable: Bool { self == .ready }
 
     /// Why the model is not ready, or `nil` when it is ready.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible with the Speech framework.
     public var unavailableReason: UnavailableReason? {
         switch self {
         case .ready: nil
@@ -371,6 +363,10 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 
 /// The modules, options, and input modes a provider supports.
 /// Requests for anything else fail before audio is consumed.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     /// Options a provider supports for ``SpeechTranscriber``.
     public struct Transcription: Sendable, Hashable {
@@ -382,6 +378,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         public var attributeOptions: Set<SpeechTranscriber.ResultAttributeOption>
 
         /// Creates a transcription capability description.
+        ///
+        /// Version 0.3.0 changes the default `attributeOptions` to an empty set,
+        /// so a provider that reports word times should pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - transcriptionOptions: Supported text options.
         ///   - reportingOptions: Supported result delivery options.
@@ -418,6 +417,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         public var attributeOptions: Set<DictationTranscriber.ResultAttributeOption>
 
         /// Creates a dictation capability description.
+        ///
+        /// Version 0.3.0 changes the default `attributeOptions` to an empty set,
+        /// so a provider that reports word times should pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - contentHints: Whether content hints are supported.
         ///   - transcriptionOptions: Supported text options.
@@ -457,6 +459,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     public var languageControl: Bool
 
     /// Creates a provider capability description.
+    ///
+    /// Version 0.3.0 removes word times from the default `transcription`,
+    /// so a provider that reports them should pass `.init(attributeOptions: [.audioTimeRange])`.
     /// - Parameters:
     ///   - transcription: ``SpeechTranscriber`` support, or `nil`.
     ///   - dictation: ``DictationTranscriber`` support, or `nil`.
@@ -476,6 +481,10 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 }
 
 /// The requested ``SpeechTranscriber`` options.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechRecognitionConfiguration: Sendable, Hashable {
     /// Options that affect text.
     public let transcriptionOptions: Set<SpeechTranscriber.TranscriptionOption>
@@ -501,6 +510,10 @@ public struct SpeechRecognitionConfiguration: Sendable, Hashable {
 }
 
 /// The requested ``DictationTranscriber`` options.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct DictationRecognitionConfiguration: Sendable, Hashable {
     /// Hints about the expected speech.
     public let contentHints: Set<DictationTranscriber.ContentHint>
@@ -531,6 +544,10 @@ public struct DictationRecognitionConfiguration: Sendable, Hashable {
 }
 
 /// A recognition result that an executor publishes for a transcription or dictation module.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechRecognitionResult: SpeechModuleResult, Sendable, Hashable {
     /// The most likely text, with the backend's spacing and attributes.
     public let text: AttributedString
@@ -563,6 +580,10 @@ public struct SpeechRecognitionResult: SpeechModuleResult, Sendable, Hashable {
 
 /// An audio buffer with its start time in the source recording.
 /// The buffer must not be mutated after it is wrapped.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct TimedAudioBuffer: @unchecked Sendable {
     /// The audio samples.
     public let buffer: AVAudioPCMBuffer
@@ -589,6 +610,10 @@ public struct TimedAudioBuffer: @unchecked Sendable {
 }
 
 /// The input sequence for one executor, in the executor's prepared format.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechAnalysisInput: AsyncSequence, Sendable {
     public typealias Element = TimedAudioBuffer
     public typealias Failure = any Error
@@ -640,10 +665,6 @@ extension SpeechAnalysisInput {
     /// The input passes buffers to the executor as the sequence produces them.
     /// Unlike the analyzer's input, it does not track which buffers the executor consumed,
     /// so a unit test with this input does not prove that the analyzer accepts the executor's results.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible
-    ///   with the Speech framework.
     /// - Parameter buffers: Buffers in the executor's prepared format, with source start times.
     public init<Buffers: AsyncSequence & Sendable>(_ buffers: Buffers)
     where Buffers.Element == TimedAudioBuffer {
@@ -681,6 +702,10 @@ where Base.Element == TimedAudioBuffer {
 /// A sink for recognition results.
 ///
 /// The analyzer's sink is bounded, and validates results before publishing them to one module.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechRecognitionResultSink: Sendable {
     let publish: @Sendable (SpeechRecognitionResult) async throws -> Void
     let volatile: @Sendable (CMTimeRange?) -> Void
@@ -705,10 +730,6 @@ extension SpeechRecognitionResultSink {
     /// This sink does not validate results; the analyzer's sink does.
     /// It skips the analyzer's checks of timing, finalization, and consumption,
     /// so a unit test with this sink does not prove that the analyzer accepts the results.
-    ///
-    /// - Note: This API is exclusive to AnySpeechRecognizer
-    ///   and using it means your code is no longer drop-in compatible
-    ///   with the Speech framework.
     /// - Parameters:
     ///   - emit: Receives each result that the executor emits.
     ///   - setVolatileRange: Receives each volatile range that the executor reports.
@@ -725,6 +746,10 @@ extension SpeechRecognitionResultSink {
 /// Use this type for logs and evaluation records.
 /// The text of every property can change in any release,
 /// so code must not parse it.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechRecognitionDiagnostics: Codable, Sendable, Hashable {
     /// The provider name.
     public var provider: String

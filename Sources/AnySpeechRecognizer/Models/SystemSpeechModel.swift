@@ -8,6 +8,10 @@ import Speech
 /// Modules with this model run on Apple's native analyzer.
 /// All Apple-backed modules in one ``SpeechAnalyzer`` share one native analyzer,
 /// so native behavior across modules is preserved.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SystemSpeechModel: SpeechRecognitionModel {
     /// The requested recognition locale.
     public let locale: Locale

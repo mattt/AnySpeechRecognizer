@@ -7,6 +7,10 @@ extension AttributeScopes {
     ///
     /// Apple's Speech attribute scope defines no speaker key,
     /// so the package keeps its keys in its own scope.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
     public struct AnySpeechRecognizerAttributes: AttributeScope {
         /// The speaker of a word, from ``SpeakerTimeline/attributing(_:maximumGap:)``.
         public let speaker: SpeakerAttribute
@@ -19,12 +23,21 @@ extension AttributeScopes {
     }
 
     /// The scope of the attributes that AnySpeechRecognizer defines.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
     public var anySpeechRecognizer: AnySpeechRecognizerAttributes.Type {
         AnySpeechRecognizerAttributes.self
     }
 }
 
 extension AttributeDynamicLookup {
+    /// Accesses an attribute in the scope that AnySpeechRecognizer defines.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
     public subscript<T: AttributedStringKey>(
         dynamicMember keyPath: KeyPath<AttributeScopes.AnySpeechRecognizerAttributes, T>
     ) -> T {
@@ -44,6 +57,10 @@ extension AttributeDynamicLookup {
 /// let attributed = timeline.attributing(transcript)
 /// for turn in attributed.speakerTurns { print(turn.speaker, turn.text) }
 /// ```
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeakerTimeline: Sendable, Hashable {
     /// Final segments, ordered by start time, then by speaker.
     public private(set) var segments: [SpeakerDiarizer.Segment] = []
@@ -210,6 +227,10 @@ public struct SpeakerTimeline: Sendable, Hashable {
 }
 
 /// Consecutive transcript words of one speaker.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeakerTurn: Sendable, Hashable {
     /// The speaker, or `nil` for words that no segment attributes.
     public let speaker: SpeakerDiarizer.Speaker?
@@ -236,6 +257,10 @@ extension AttributedString {
     /// A run with a time range starts a new turn when its speaker differs from the
     /// current turn's. Runs without a time range, such as spaces, join the current turn.
     /// Use ``SpeakerTimeline/attributing(_:maximumGap:)`` to add speakers first.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
     public var speakerTurns: [SpeakerTurn] {
         typealias SpeakerAttribute = AttributeScopes.AnySpeechRecognizerAttributes.SpeakerAttribute
         typealias TimeRangeAttribute = AttributeScopes.SpeechAttributes.TimeRangeAttribute

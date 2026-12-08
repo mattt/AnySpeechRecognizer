@@ -4,32 +4,38 @@ Analyze speech with Apple's modern Speech API and a choice of recognition engine
 
 ## Overview
 
-AnySpeechRecognizer implements ``SpeechAnalyzer``, ``SpeechTranscriber``,
-``DictationTranscriber``, ``SpeechDetector``, and ``AssetInventory``
+AnySpeechRecognizer implements ``SpeechAnalyzer-15uy6``, ``SpeechTranscriber-4hzdf``,
+``DictationTranscriber-718h6``, ``SpeechDetector-88d0e``, and ``AssetInventory-enum``
 with the same call shape as Apple's Speech framework.
-Create a ``SpeechTranscriber`` with a locale for Apple Speech,
+Create a ``SpeechTranscriber-4hzdf`` with a locale for Apple Speech,
 or with a ``SpeechRecognitionModel`` such as ``ParakeetSpeechModel``.
-Use ``AssetInventory`` to install assets explicitly;
+Use ``AssetInventory-enum`` to install assets explicitly;
 analysis never downloads.
-Consume each module's results while ``SpeechAnalyzer`` reads a file or live input,
+Consume each module's results while ``SpeechAnalyzer-15uy6`` reads a file or live input,
 then finalize the analyzer to close result delivery.
 
-``SpeakerDiarizer`` is a package extension that identifies speakers
-on the same timeline as a transcriber.
+``SpeakerDiarizer``, which is exclusive to AnySpeechRecognizer,
+identifies speakers on the same timeline as a transcriber.
 
 Unsupported configuration fails before input is consumed.
 If input or result consumption stops early, call
-``SpeechAnalyzer/cancelAndFinishNow()`` and wait for cleanup.
+``SpeechAnalyzer-15uy6/cancelAndFinishNow()`` and wait for cleanup.
 
 ## Topics
 
 ### Analysis
 
-- ``SpeechAnalyzer``
-- ``SpeechTranscriber``
-- ``DictationTranscriber``
-- ``SpeechDetector``
-- ``SpeechModule``
+- ``SpeechAnalyzer-15uy6``
+- ``SpeechTranscriber-4hzdf``
+- ``DictationTranscriber-718h6``
+- ``SpeechDetector-88d0e``
+- ``SpeechModule-4fedk``
+- ``LocaleDependentSpeechModule-9i7ay``
+- ``SpeechModuleResult-3q1a7``
+- ``SpeechModuleResults``
+- ``SpeechModels-2mxog``
+- ``AnalyzerInput-typealias``
+- ``AnalysisContext-typealias``
 
 ### Models
 
@@ -44,11 +50,14 @@ If input or result consumption stops early, call
 - ``SpeechRecognitionPreparation``
 - ``SpeechRecognitionCapabilities``
 - ``SpeechRecognitionConfiguration``
+- ``DictationRecognitionConfiguration``
 - ``SpeechRecognitionRequest``
+- ``SpeechRecognitionResult``
 - ``SpeechRecognitionResultSink``
 - ``SpeechAnalysisInput``
+- ``TimedAudioBuffer``
 
-### Speaker diarization (package extension)
+### Speaker diarization
 
 - ``SpeakerDiarizer``
 - ``SortformerDiarizationModel``
@@ -57,13 +66,14 @@ If input or result consumption stops early, call
 - ``SpeakerDiarizationPreparation``
 - ``SpeakerDiarizationCapabilities``
 - ``SpeakerDiarizationRequest``
+- ``SpeakerDiarizationResultSink``
 - ``SpeakerTimeline``
 - ``SpeakerTurn``
 
 ### Preparation and diagnosis
 
-- ``AssetInventory``
-- ``AssetInstallationRequest``
+- ``AssetInventory-enum``
+- ``AssetInstallationRequest-6zjus``
 - ``SpeechRecognitionAvailability``
 - ``SpeechRecognitionDiagnostics``
 - ``SpeechRecognitionError``
