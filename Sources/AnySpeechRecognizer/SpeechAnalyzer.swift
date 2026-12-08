@@ -13,8 +13,8 @@ import Synchronization
 public final actor SpeechAnalyzer {
     /// Native analysis options: task priority, model retention, and resource limits.
     ///
-    /// The package applies model retention only to Apple-backed modules.
-    /// Its own models load for each analyzer and unload with it.
+    /// Model retention affects only Apple-backed modules.
+    /// Each module that uses one of the package's own models loads it for one session.
     public typealias Options = Speech.SpeechAnalyzer.Options
 
     /// The session's lifecycle state.

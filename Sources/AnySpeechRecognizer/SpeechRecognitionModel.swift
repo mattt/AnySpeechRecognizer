@@ -25,7 +25,10 @@ public protocol SpeechRecognitionModel: Sendable {
     /// Version 0.3.0 removes this requirement,
     /// and nothing calls an implementation that remains.
     /// A provider should implement ``availability(for:)``, ``assetStatus(for:)``,
-    /// and ``assetInstallationRequest(supporting:)`` instead.
+    /// and ``assetInstallationRequest(supporting:)``.
+    /// Until then, it should also report missing assets that every request needs from this method,
+    /// because analysis can start without them when this method reports
+    /// ``SpeechRecognitionAvailability/ready``, as it does by default.
     func availability() async -> SpeechRecognitionAvailability
     /// Checks hardware, language, and the local assets that one request uses,
     /// without downloading.
@@ -93,6 +96,8 @@ public protocol SpeechRecognitionExecutor: Sendable {
     ///
     /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
     /// The analyzer calls that method, whose default implementation calls this one.
+    /// Until then, every provider must implement this method,
+    /// which can call the provider's own ``prepare(_:)``.
     /// - Parameters:
     ///   - request: The module and options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.

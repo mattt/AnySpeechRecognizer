@@ -63,6 +63,8 @@ public protocol SpeakerDiarizationExecutor: Sendable {
     ///
     /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
     /// The analyzer calls that method, whose default implementation calls this one.
+    /// Until then, every provider must implement this method,
+    /// which can call the provider's own ``prepare(_:)``.
     /// - Parameters:
     ///   - request: The options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
