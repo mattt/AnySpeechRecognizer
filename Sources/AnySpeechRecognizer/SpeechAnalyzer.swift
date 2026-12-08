@@ -17,7 +17,12 @@ public final actor SpeechAnalyzer {
     /// Its own models load for each analyzer and unload with it.
     public typealias Options = Speech.SpeechAnalyzer.Options
 
-    /// The session's lifecycle state. This is a package extension.
+    /// The session's lifecycle state.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's analyzer does not report its state.
     public enum State: String, Sendable, Codable {
         /// No input has been analyzed.
         case configured
@@ -39,7 +44,12 @@ public final actor SpeechAnalyzer {
     public private(set) var modules: [any SpeechModule]
     /// The audio range whose results can still change, or `nil` when none can.
     public private(set) var volatileRange: CMTimeRange?
-    /// The session's lifecycle state. This is a package extension.
+    /// The session's lifecycle state.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's analyzer does not report its state.
     public private(set) var state: State = .configured
 
     private let options: Options?

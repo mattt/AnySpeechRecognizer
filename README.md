@@ -28,7 +28,7 @@ To use it, pass a model instead of a locale when you create the transcriber:
 ```
 
 Asset installation, analysis, and results use the same API for both backends.
-As a package extension, `SpeakerDiarizer` identifies who speaks when
+`SpeakerDiarizer`, which is exclusive to this package, identifies who speaks when
 with NVIDIA's Streaming Sortformer model, on the same timeline as the transcriber.
 The package does not implement the older `SFSpeechRecognizer` API.
 
@@ -206,7 +206,7 @@ let range = run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self]
 let confidence = run[AttributeScopes.SpeechAttributes.ConfidenceAttribute.self]
 ```
 
-`SpeechAnalyzer.state` is an extension that reports the session's lifecycle.
+`SpeechAnalyzer.state`, which reports the session's lifecycle, is exclusive to this package.
 The package does not provide custom language models
 or the OS 27 capture and asset input providers.
 

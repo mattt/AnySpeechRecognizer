@@ -17,7 +17,9 @@ import Foundation
 /// File and live input produce the same results, except after a finalization or a gap,
 /// which ends the feature stream early.
 ///
-/// This is a package extension; Apple's Speech framework has no diarization module.
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     /// A Streaming Sortformer version with built-in, pinned assets.
     ///

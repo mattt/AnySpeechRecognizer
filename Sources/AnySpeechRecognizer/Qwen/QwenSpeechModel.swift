@@ -20,6 +20,10 @@ import Speech
 /// Built-in assets install on demand for a size whose published conversion the package pins.
 /// For another size, convert the model with `Tools/QwenConversion` and pass the output directory
 /// as ``Assets/directory(_:)``.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct QwenSpeechModel: SpeechRecognitionModel {
     /// Qwen3-ASR model sizes.
     public enum Variant: String, Sendable, Codable, CaseIterable {

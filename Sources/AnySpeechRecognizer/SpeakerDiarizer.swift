@@ -4,13 +4,16 @@ import Foundation
 
 /// A module that identifies who speaks when, with an explicitly selected model.
 ///
-/// Speaker diarization is a package extension; Apple's Speech framework has no counterpart.
 /// A diarizer runs beside a ``SpeechTranscriber`` in the same ``SpeechAnalyzer``
 /// and receives the same input on the same source timeline.
 /// It does not change which audio is transcribed or the transcriber's results.
 /// Use ``SpeakerTimeline`` to attribute transcript words to speakers.
 ///
 /// Each instance belongs to one analyzer and permits one result iterator.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public final class SpeakerDiarizer: SpeechModule, AnalyzerModule {
     /// Options that affect result delivery.
     public enum ReportingOption: String, Sendable, Hashable, Codable, CaseIterable {

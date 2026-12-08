@@ -199,6 +199,11 @@ public final class AssetInstallationRequest: NSObject, ProgressReporting, Sendab
     private let install: @Sendable () async throws -> Void
 
     /// Creates an installation request for a provider.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech creates requests only through its asset inventory.
     /// - Parameters:
     ///   - progress: The provider's thread-safe progress object.
     ///   - downloadAndInstall: The operation to run only on explicit installation.

@@ -142,6 +142,10 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
 }
 
 /// Results from one module, with one permitted iterator.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
 public struct SpeechModuleResults<Element: Sendable>: AsyncSequence, Sendable {
     public typealias Failure = any Error
     private let pull: @Sendable () async throws -> Element?

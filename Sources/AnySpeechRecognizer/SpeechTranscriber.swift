@@ -18,8 +18,18 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
     public typealias Results = SpeechModuleResults<Result>
 
     /// The immutable backend configuration.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's transcriber has no choice of model.
     public let model: any SpeechRecognitionModel
     /// The requested transcription options.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's transcriber does not expose its options.
     public let configuration: SpeechRecognitionConfiguration
     let channel = ResultChannel<Result>()
     let native: Speech.SpeechTranscriber?
@@ -60,6 +70,11 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
     /// Creates a transcriber with an explicit recognition provider.
     /// Construction does not load or download assets.
     /// Options the provider does not support fail before audio is consumed.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's transcriber takes a locale instead of a model.
     /// - Parameters:
     ///   - model: The immutable provider configuration.
     ///   - transcriptionOptions: Options that affect text.
@@ -88,6 +103,11 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
     }
 
     /// Creates a transcriber with an explicit provider and a native preset.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    ///   Speech's transcriber takes a locale instead of a model.
     /// - Parameters:
     ///   - model: The immutable provider configuration.
     ///   - preset: The native preset.
@@ -177,6 +197,11 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
         public let alternatives: [AttributedString]
 
         /// Creates a result without rewriting text or manufacturing timing.
+        ///
+        /// - Note: This API is exclusive to AnySpeechRecognizer
+        ///   and using it means your code is no longer drop-in compatible
+        ///   with the Speech framework.
+        ///   Speech's result type has no public initializer.
         /// - Parameters:
         ///   - text: The attributed phrase snapshot.
         ///   - alternatives: The backend's alternative interpretations.
