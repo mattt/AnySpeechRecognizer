@@ -6,7 +6,8 @@ import Synchronization
 /// One module's bounded input queue.
 ///
 /// The producer waits for capacity, so the slowest module paces input.
-/// Pulling a buffer marks its source range consumed for that module.
+/// Pulling a buffer marks its source range pulled for that module.
+/// The consumer has processed the buffer when it asks for more input or stops reading.
 /// Each input operation ends with a boundary, which only segment-aware consumers observe.
 final class AudioBranch: Sendable {
     struct Item: @unchecked Sendable {
@@ -35,6 +36,18 @@ final class AudioBranch: Sendable {
         let observesBoundaries: Bool
     }
 
+    /// How far the consumer must be through source input for a wait to end.
+    private enum Progress {
+        case pulled, processed
+    }
+
+    private struct Waiter {
+        let id: UUID
+        let progress: Progress
+        let time: CMTime
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
     private struct State {
         var queue: [Entry] = []
         var queuedItems = 0
@@ -43,7 +56,15 @@ final class AudioBranch: Sendable {
         var consumer: Consumer?
         var producers: [CheckedContinuation<Void, any Error>] = []
         var pulledThrough: CMTime?
-        var pullWaiters: [(UUID, CMTime, CheckedContinuation<Void, any Error>)] = []
+        var processedThrough: CMTime?
+        /// Whether the consumer has a buffer and has not asked for more input.
+        var isProcessing = false
+        var waiters: [Waiter] = []
+
+        func reached(_ progress: Progress, _ time: CMTime) -> Bool {
+            let end = progress == .pulled ? pulledThrough : processedThrough
+            return end.map { $0 >= time } ?? false
+        }
     }
 
     let format: AVAudioFormat
@@ -57,6 +78,8 @@ final class AudioBranch: Sendable {
 
     /// The end of the source input the consumer has pulled.
     var pulledThrough: CMTime? { state.withLock { $0.pulledThrough } }
+    /// The number of waits for the consumer, for tests.
+    var waiterCount: Int { state.withLock { $0.waiters.count } }
     /// Whether input has ended.
     var isFinished: Bool { state.withLock { $0.finished } }
 
@@ -69,6 +92,7 @@ final class AudioBranch: Sendable {
                 guard !state.finished else { throw CancellationError() }
                 if state.queue.isEmpty, let consumer = state.consumer {
                     state.consumer = nil
+                    state.isProcessing = true
                     Self.markPulled(item.sourceEnd, in: &state)
                     consumer.continuation.resume(returning: .audio(item.audio))
                     return true
@@ -138,6 +162,7 @@ final class AudioBranch: Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 state.withLock { state in
+                    Self.markProcessed(in: &state)
                     if Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                         return
@@ -150,6 +175,7 @@ final class AudioBranch: Sendable {
                             continuation.resume(returning: .boundary)
                         case .item(let item):
                             state.queuedItems -= 1
+                            state.isProcessing = true
                             Self.markPulled(item.sourceEnd, in: &state)
                             if !state.producers.isEmpty {
                                 state.producers.removeFirst().resume()
@@ -187,46 +213,101 @@ final class AudioBranch: Sendable {
     private static func markPulled(_ sourceEnd: CMTime, in state: inout State) {
         if let pulled = state.pulledThrough, pulled >= sourceEnd { return }
         state.pulledThrough = sourceEnd
-        let ready = state.pullWaiters.filter { $0.1 <= sourceEnd }
-        state.pullWaiters.removeAll { $0.1 <= sourceEnd }
-        for (_, _, waiter) in ready { waiter.resume() }
+        if !state.isProcessing { state.processedThrough = sourceEnd }
+        resumeWaiters(in: &state)
+    }
+
+    /// Records that the consumer has processed everything that it pulled.
+    private static func markProcessed(in state: inout State) {
+        state.isProcessing = false
+        state.processedThrough = state.pulledThrough
+        resumeWaiters(in: &state)
+    }
+
+    private static func resumeWaiters(in state: inout State) {
+        let ready = state.waiters.filter { state.reached($0.progress, $0.time) }
+        state.waiters = state.waiters.filter { !state.reached($0.progress, $0.time) }
+        for waiter in ready { waiter.continuation.resume() }
+    }
+
+    private static func failWaiters(throwing error: any Error, in state: inout State) {
+        let waiters = state.waiters
+        state.waiters.removeAll()
+        for waiter in waiters { waiter.continuation.resume(throwing: error) }
     }
 
     /// Waits until the consumer has pulled source input through a time.
     /// - Throws: `CancellationError` if input ends first.
     func waitUntilPulled(through time: CMTime) async throws {
+        try await wait(until: .pulled, through: time)
+    }
+
+    /// Waits until the consumer has processed source input through a time.
+    /// - Throws: `CancellationError` if input ends before the consumer pulls it.
+    func waitUntilProcessed(through time: CMTime) async throws {
+        try await wait(until: .processed, through: time)
+    }
+
+    private func wait(until progress: Progress, through time: CMTime) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
                 state.withLock { state in
-                    if let pulled = state.pulledThrough, pulled >= time {
+                    if state.reached(progress, time) {
                         continuation.resume()
                     } else if let error = state.error {
                         continuation.resume(throwing: error)
-                    } else if state.finished && state.queuedItems == 0 {
+                    } else if state.finished && state.queuedItems == 0
+                        && !state.reached(.pulled, time)
+                    {
                         continuation.resume(throwing: CancellationError())
                     } else if Task.isCancelled {
                         continuation.resume(throwing: CancellationError())
                     } else {
-                        state.pullWaiters.append((id, time, continuation))
+                        state.waiters.append(
+                            Waiter(
+                                id: id,
+                                progress: progress,
+                                time: time,
+                                continuation: continuation
+                            )
+                        )
                     }
                 }
             }
         } onCancel: {
             self.state.withLock { state in
-                guard let index = state.pullWaiters.firstIndex(where: { $0.0 == id }) else {
+                guard let index = state.waiters.firstIndex(where: { $0.id == id }) else {
                     return
                 }
-                state.pullWaiters.remove(at: index).2.resume(throwing: CancellationError())
+                state.waiters.remove(at: index).continuation.resume(throwing: CancellationError())
             }
         }
     }
 
+    /// Records that the consumer stopped reading without an error.
+    /// If input has ended, waits for audio that it did not pull fail.
+    func consumerStopped() {
+        state.withLock { state in
+            Self.markProcessed(in: &state)
+            guard state.finished else { return }
+            state.queue.removeAll()
+            state.queuedItems = 0
+            Self.failWaiters(throwing: CancellationError(), in: &state)
+        }
+    }
+
     /// Ends input. Queued buffers remain available unless an error is supplied.
+    /// After input has ended, an error fails the remaining waits.
     func finish(throwing error: (any Error)? = nil) {
         state.withLock { state in
-            guard !state.finished else { return }
+            guard !state.finished else {
+                guard let error, state.error == nil else { return }
+                state.error = error
+                Self.failWaiters(throwing: error, in: &state)
+                return
+            }
             state.finished = true
             if let error {
                 state.error = error
@@ -244,26 +325,23 @@ final class AudioBranch: Sendable {
                     consumer.continuation.resume(returning: .end)
                 }
             }
-            // Pending pulls can complete only from queued input.
-            let pulled = state.pulledThrough
-            var queuedEnd: CMTime?
+            if let error {
+                Self.failWaiters(throwing: error, in: &state)
+                return
+            }
+            // Waits can complete only from pulled or queued input.
+            var end = state.pulledThrough
             for entry in state.queue.reversed() {
                 if case .item(let item) = entry {
-                    queuedEnd = item.sourceEnd
+                    end = item.sourceEnd
                     break
                 }
             }
-            let waiters = state.pullWaiters
-            state.pullWaiters.removeAll()
-            for (id, time, waiter) in waiters {
-                if error == nil, let queuedEnd, queuedEnd >= time {
-                    state.pullWaiters.append((id, time, waiter))
-                } else if let pulled, pulled >= time {
-                    waiter.resume()
-                } else {
-                    waiter.resume(throwing: error ?? CancellationError())
-                }
+            let unreachable = state.waiters.filter { waiter in
+                end.map { $0 < waiter.time } ?? true
             }
+            state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
+            for waiter in unreachable { waiter.continuation.resume(throwing: CancellationError()) }
         }
     }
 }

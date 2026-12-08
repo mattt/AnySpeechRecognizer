@@ -1,0 +1,395 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import Testing
+
+@testable import AnySpeechRecognizer
+
+/// Records how much audio its loop has handled when the analyzer finalizes it,
+/// and stops in the middle of handling one buffer until a test releases it.
+private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExecutor {
+    /// What the executor does with the held buffer after its release.
+    enum Ending { case resume, stopReading, fail }
+
+    let held = Gate()
+    let release = Gate()
+    private let heldBuffer: Int
+    private let ending: Ending
+    private let releasesOnCancel: Bool
+    private(set) var branch: AudioBranch?
+    private(set) var handledThrough = CMTime.zero
+    /// The audio handled at the start of each finalization, by time.
+    private(set) var finalizations: [(time: CMTime, handled: CMTime)] = []
+
+    init(holding heldBuffer: Int, then ending: Ending = .resume, releasesOnCancel: Bool = true) {
+        self.heldBuffer = heldBuffer
+        self.ending = ending
+        self.releasesOnCancel = releasesOnCancel
+    }
+
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {}
+    func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {}
+
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        try await read(input)
+    }
+
+    func analyze(_ input: SpeechAnalysisInput, results: SpeakerDiarizationResultSink) async throws {
+        try await read(input)
+    }
+
+    private func read(_ input: SpeechAnalysisInput) async throws {
+        branch = input.branch
+        var count = 0
+        for try await buffer in input {
+            count += 1
+            if count == heldBuffer {
+                await held.open()
+                await release.wait()
+                switch ending {
+                case .resume: break
+                case .stopReading: return
+                case .fail: throw TestFailure.backend
+                }
+            }
+            handledThrough = buffer.endTime
+        }
+    }
+
+    func finalize(through time: CMTime) async throws {
+        finalizations.append((time, handledThrough))
+    }
+
+    func cancelAnalysis(before time: CMTime) async {}
+
+    func cancel() async {
+        if releasesOnCancel { await release.open() }
+    }
+
+    var finalizedTimes: [CMTime] { finalizations.map(\.time) }
+
+    /// Waits until a finalization either waits for this executor or has reached it,
+    /// so that releasing the held buffer cannot come too early to show a premature finalization.
+    func finalizationArrives(count: Int = 1) async {
+        await eventually {
+            await self.finalizations.count + (self.branch?.waiterCount ?? 0) >= count
+        }
+    }
+}
+
+private struct SteppingModel: SpeechRecognitionModel {
+    let modelID = "test/stepping"
+    let capabilities = SpeechRecognitionCapabilities(transcription: .init(), liveInput: true)
+    let executor: any SpeechRecognitionExecutor
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+}
+
+private struct SteppingDiarizationModel: SpeakerDiarizationModel {
+    let modelID = "test/stepping-diarization"
+    let capabilities = SpeakerDiarizationCapabilities(
+        maximumSpeakerCount: 4,
+        overlappingSpeech: true,
+        liveInput: true,
+        reportingOptions: []
+    )
+    let executor: SteppingExecutor
+    func makeExecutor() -> any SpeakerDiarizationExecutor { executor }
+}
+
+/// Finalization waits until an executor has handled the audio, not only pulled it.
+struct FinalizationTests {
+    /// Starts live input of one-second buffers, and waits until the executor holds one of them.
+    private func start(
+        _ executor: SteppingExecutor,
+        modules: [any SpeechModule]? = nil,
+        seconds count: Int = 2
+    ) async throws -> (SpeechAnalyzer, AsyncStream<AnalyzerInput>.Continuation) {
+        let analyzer = SpeechAnalyzer(
+            modules: modules ?? [SpeechTranscriber(model: SteppingModel(executor: executor))]
+        )
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        for _ in 0 ..< count { continuation.yield(input(frames: 16_000)) }
+        await executor.held.wait()
+        return (analyzer, continuation)
+    }
+
+    private func expectHandled(
+        _ executor: SteppingExecutor,
+        _ expected: [(CMTime, CMTime)],
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async {
+        let actual = await executor.finalizations
+        #expect(actual.map(\.time) == expected.map(\.0), sourceLocation: sourceLocation)
+        #expect(actual.map(\.handled) == expected.map(\.1), sourceLocation: sourceLocation)
+    }
+
+    @Test(arguments: [false, true])
+    func finishFinalizesTheBufferInProgress(diarizes: Bool) async throws {
+        let executor = SteppingExecutor(holding: 2)
+        let module: any SpeechModule =
+            diarizes
+            ? SpeakerDiarizer(model: SteppingDiarizationModel(executor: executor))
+            : SpeechTranscriber(model: SteppingModel(executor: executor))
+        let (analyzer, continuation) = try await start(executor, modules: [module])
+        continuation.finish()
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        await executor.finalizationArrives()
+        await executor.release.open()
+        try await finish.value
+        await expectHandled(executor, [(seconds(2), seconds(2))])
+        #expect(await analyzer.state == .finished)
+    }
+
+    @Test func removingAModuleFinalizesTheBufferInProgress() async throws {
+        let executor = SteppingExecutor(holding: 2)
+        let (analyzer, continuation) = try await start(executor)
+        let removal = Task { try await analyzer.setModules([]) }
+        await executor.finalizationArrives()
+        await executor.release.open()
+        try await removal.value
+        await expectHandled(executor, [(seconds(2), seconds(2))])
+        continuation.finish()
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// While input stays open, a time that the executor has handled needs no wait,
+    /// and a time in or at the end of the buffer in progress waits for that buffer only.
+    @Test func finalizationDuringLiveInputWaitsForItsBuffer() async throws {
+        let executor = SteppingExecutor(holding: 2)
+        let (analyzer, continuation) = try await start(executor)
+        try await analyzer.finalize(through: seconds(0.5))
+        try await analyzer.finalize(through: seconds(1))
+        let inside = Task { try await analyzer.finalize(through: seconds(1.5)) }
+        await executor.finalizationArrives(count: 3)
+        let end = Task { try await analyzer.finalize(through: nil) }
+        await executor.release.open()
+        try await inside.value
+        try await end.value
+        let times = await executor.finalizations
+        #expect(times.count == 4)
+        #expect(times.prefix(2).allSatisfy { $0.handled == seconds(1) })
+        #expect(times.dropFirst(2).allSatisfy { $0.handled == seconds(2) })
+        #expect(await analyzer.state == .analyzing)
+
+        // Audio that has not arrived.
+        let later = Task { try await analyzer.finalize(through: seconds(3)) }
+        await executor.finalizationArrives(count: 5)
+        #expect(await executor.finalizations.count == 4)
+        continuation.yield(input(frames: 16_000))
+        try await later.value
+        #expect(await executor.finalizations.last?.handled == seconds(3))
+        continuation.finish()
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+    }
+
+    /// A slow module delays the finalization as a whole, and not another module's part of it.
+    @Test func aSlowModuleDoesNotDelayAnotherModule() async throws {
+        let slow = SteppingExecutor(holding: 2)
+        let fast = SteppingExecutor(holding: 0)
+        let (analyzer, continuation) = try await start(
+            slow,
+            modules: [slow, fast].map { SpeechTranscriber(model: SteppingModel(executor: $0)) }
+        )
+        continuation.finish()
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        await eventually { await fast.finalizations.count == 1 }
+        await slow.finalizationArrives()
+        await slow.release.open()
+        try await finish.value
+        await expectHandled(slow, [(seconds(2), seconds(2))])
+        await expectHandled(fast, [(seconds(2), seconds(2))])
+    }
+
+    /// The session fails when an executor stops reading; a waiting finalization ends.
+    @Test func anExecutorThatStopsReadingEndsTheWait() async throws {
+        let executor = SteppingExecutor(holding: 2, then: .stopReading)
+        let (analyzer, continuation) = try await start(executor)
+        let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
+        await executor.finalizationArrives()
+        await executor.release.open()
+        _ = await finalization.result
+        await eventually { await analyzer.state == .failed }
+        continuation.finish()
+    }
+
+    @Test func anExecutorThatFailsFailsTheWait() async throws {
+        let executor = SteppingExecutor(holding: 2, then: .fail)
+        let (analyzer, continuation) = try await start(executor)
+        let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
+        await executor.finalizationArrives()
+        await executor.release.open()
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await finalization.value
+        }
+        guard case .backendFailure(let underlying) = error else {
+            Issue.record("Expected backendFailure, got \(String(describing: error)).")
+            return
+        }
+        #expect(underlying as? TestFailure == .backend)
+        #expect(await executor.finalizations.isEmpty)
+        continuation.finish()
+    }
+
+    /// Cancelling the session or the caller's task ends the wait, even when the executor is slow
+    /// to stop.
+    @Test(arguments: [false, true])
+    func cancellationEndsTheWait(ofCallerOnly: Bool) async throws {
+        let executor = SteppingExecutor(holding: 2, releasesOnCancel: false)
+        let (analyzer, continuation) = try await start(executor)
+        let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
+        await executor.finalizationArrives()
+        let cancellation = Task {
+            if ofCallerOnly { finalization.cancel() } else { await analyzer.cancelAndFinishNow() }
+        }
+        await #expect(throws: CancellationError.self) { try await finalization.value }
+        #expect(await executor.finalizations.isEmpty)
+        await executor.release.open()
+        await cancellation.value
+        continuation.finish()
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// Finishing without finalization overtakes finalizations of the buffer in progress and of
+    /// a queued buffer, which end without reaching the cancelled executor.
+    @Test(arguments: [SteppingExecutor.Ending.resume, .stopReading, .fail])
+    private func finishEndsTheWait(ending: SteppingExecutor.Ending) async throws {
+        let executor = SteppingExecutor(holding: 2, then: ending)
+        let (analyzer, continuation) = try await start(executor, seconds: 3)
+        let inProgress = Task { try await analyzer.finalize(through: seconds(2)) }
+        await executor.finalizationArrives()
+        let queued = Task { try await analyzer.finalize(through: seconds(3)) }
+        try? await analyzer.finish(after: seconds(1))
+        await #expect(throws: (any Error).self) { try await inProgress.value }
+        await #expect(throws: (any Error).self) { try await queued.value }
+        #expect(await executor.finalizations.isEmpty)
+        continuation.finish()
+    }
+
+    /// An executor whose own task reads ahead has asked for more input, so finalization does
+    /// not wait for the buffer that it has not handled.
+    @Test func anExecutorThatReadsAheadIsNotWaitedFor() async throws {
+        let executor = ForwardingExecutor()
+        let analyzer = SpeechAnalyzer(
+            modules: [SpeechTranscriber(model: SteppingModel(executor: executor))]
+        )
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await executor.held.wait()
+        try await analyzer.finalize(through: seconds(1))
+        #expect(await executor.finalizeCount == 1)
+        #expect(await !executor.release.isOpen)
+        await executor.release.open()
+        continuation.finish()
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+    }
+}
+
+/// Reads input in a task that forwards each buffer to a slower loop.
+private actor ForwardingExecutor: SpeechRecognitionExecutor {
+    let held = Gate()
+    let release = Gate()
+    private(set) var finalizeCount = 0
+
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {}
+
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        let (stream, continuation) = AsyncStream<TimedAudioBuffer>.makeStream()
+        async let forwarding: Void = {
+            defer { continuation.finish() }
+            for try await buffer in input { continuation.yield(buffer) }
+        }()
+        for await _ in stream {
+            await held.open()
+            await release.wait()
+        }
+        try await forwarding
+    }
+
+    func finalize(through time: CMTime) async throws { finalizeCount += 1 }
+    func cancel() async { await release.open() }
+}
+
+/// What counts as processed audio in one module's input queue.
+struct AudioBranchProcessingTests {
+    let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+
+    private func item(_ start: Double, sourceEnd: Double? = nil) -> AudioBranch.Item {
+        let audio = TimedAudioBuffer(buffer: pcmBuffer(frames: 16_000), startTime: seconds(start))
+        return .init(audio: audio, sourceEnd: sourceEnd.map(seconds) ?? audio.endTime)
+    }
+
+    /// Starts a wait, and returns when the branch has registered it.
+    private func wait(through time: Double) async -> Task<Void, any Error> {
+        let count = branch.waiterCount
+        let branch = branch
+        let task = Task { try await branch.waitUntilProcessed(through: seconds(time)) }
+        await eventually { branch.waiterCount == count + 1 }
+        return task
+    }
+
+    /// Conversion latency can move the source end past the buffer's end, with or without
+    /// another buffer. Asking for more input covers it, although no more input comes.
+    @Test(arguments: [false, true])
+    func askingForInputCoversConversionLatency(advances: Bool) async throws {
+        try await branch.send(item(0, sourceEnd: advances ? nil : 1.25))
+        _ = try await branch.next()
+        if advances { branch.advance(sourceEnd: seconds(1.25)) }
+        #expect(branch.pulledThrough == seconds(1.25))
+        let wait = await wait(through: 1.25)
+        let branch = branch
+        let pull = Task { try await branch.next() }
+        try await wait.value
+        // Input without output needs no processing while the consumer waits for a buffer.
+        branch.advance(sourceEnd: seconds(1.5))
+        try await branch.waitUntilProcessed(through: seconds(1.5))
+        branch.finish()
+        #expect(try await pull.value == nil)
+    }
+
+    /// A pull that returns the next buffer or a boundary completes only the buffer before it.
+    @Test func aPullCompletesThePreviousBuffer() async throws {
+        try await branch.send(item(0))
+        branch.sendBoundary()
+        try await branch.send(item(1))
+        _ = try await branch.pull(observingBoundaries: true)
+        let first = await wait(through: 1)
+        let second = await wait(through: 2)
+        guard case .boundary = try await branch.pull(observingBoundaries: true) else {
+            Issue.record("Expected a boundary.")
+            return
+        }
+        try await first.value
+        _ = try await branch.pull(observingBoundaries: true)
+        #expect(branch.waiterCount == 1)
+        // The end of input does not complete the buffer; asking for more does.
+        branch.finish()
+        #expect(branch.waiterCount == 1)
+        _ = try await branch.next()
+        try await second.value
+    }
+
+    @Test func aConsumerThatStopsCompletesItsBuffer() async throws {
+        try await branch.send(item(0))
+        try await branch.send(item(1))
+        _ = try await branch.next()
+        let pulled = await wait(through: 1)
+        let queued = await wait(through: 2)
+        branch.finish()
+        branch.consumerStopped()
+        try await pulled.value
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        await #expect(throws: CancellationError.self) {
+            try await branch.waitUntilProcessed(through: seconds(2))
+        }
+    }
+}
