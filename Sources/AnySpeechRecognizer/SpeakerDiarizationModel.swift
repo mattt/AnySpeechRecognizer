@@ -61,9 +61,8 @@ public protocol SpeakerDiarizationModel: Sendable {
 public protocol SpeakerDiarizationExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
     ///
-    /// Version 0.3.0 removes this requirement.
-    /// The analyzer calls ``prepare(_:)``,
-    /// whose default implementation calls this method.
+    /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
+    /// The analyzer calls that method, whose default implementation calls this one.
     /// - Parameters:
     ///   - request: The options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.

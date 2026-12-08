@@ -7,6 +7,9 @@ import Speech
 /// Model-backed modules use their model's asset store.
 public enum AssetInventory {
     /// The combined asset state of the selected modules.
+    ///
+    /// Version 0.3.0 orders ``downloading`` before ``supported``, as OS 27 does,
+    /// and removes the raw value, so match cases instead of using their order or raw values.
     public enum Status: Int, Sendable, Hashable, Comparable {
         /// At least one module cannot run on this device or locale.
         case unsupported

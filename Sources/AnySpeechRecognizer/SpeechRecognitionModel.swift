@@ -91,9 +91,8 @@ public protocol SpeechRecognitionModel: Sendable {
 public protocol SpeechRecognitionExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
     ///
-    /// Version 0.3.0 removes this requirement.
-    /// The analyzer calls ``prepare(_:)``,
-    /// whose default implementation calls this method.
+    /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
+    /// The analyzer calls that method, whose default implementation calls this one.
     /// - Parameters:
     ///   - request: The module and options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
@@ -374,6 +373,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         public var attributeOptions: Set<SpeechTranscriber.ResultAttributeOption>
 
         /// Creates a transcription capability description.
+        ///
+        /// Version 0.3.0 changes the default `attributeOptions` to an empty set,
+        /// so a provider that reports word times should pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - transcriptionOptions: Supported text options.
         ///   - reportingOptions: Supported result delivery options.
@@ -410,6 +412,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         public var attributeOptions: Set<DictationTranscriber.ResultAttributeOption>
 
         /// Creates a dictation capability description.
+        ///
+        /// Version 0.3.0 changes the default `attributeOptions` to an empty set,
+        /// so a provider that reports word times should pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - contentHints: Whether content hints are supported.
         ///   - transcriptionOptions: Supported text options.
@@ -449,6 +454,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     public var languageControl: Bool
 
     /// Creates a provider capability description.
+    ///
+    /// Version 0.3.0 removes word times from the default `transcription`,
+    /// so a provider that reports them should pass `.init(attributeOptions: [.audioTimeRange])`.
     /// - Parameters:
     ///   - transcription: ``SpeechTranscriber`` support, or `nil`.
     ///   - dictation: ``DictationTranscriber`` support, or `nil`.
