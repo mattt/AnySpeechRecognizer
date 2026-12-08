@@ -863,16 +863,34 @@ private let sampleDiagnostics = SpeechRecognitionDiagnostics(
     }
 }
 
-@Test func postProcessingRoundTripsThroughJSON() throws {
-    let postProcessing = SortformerDiarizationModel.PostProcessing(
-        onset: 0.7,
-        offset: 0.4,
-        padOnset: 0.1,
-        padOffset: 0.2,
-        minimumSpeechDuration: 0.3,
-        minimumGapDuration: 0.6
+private let samplePostProcessing = SortformerDiarizationModel.PostProcessing(
+    onset: 0.75,
+    offset: 0.5,
+    padOnset: 0.1,
+    padOffset: 0.2,
+    minimumSpeechDuration: 0.3,
+    minimumGapDuration: 0.6
+)
+
+@Test func postProcessingInitializerIsAFunctionValue() {
+    let make = SortformerDiarizationModel.PostProcessing.init
+    #expect(make(0.75, 0.5, 0.1, 0.2, 0.3, 0.6) == samplePostProcessing)
+}
+
+@Test func postProcessingDecodesStoredJSON() throws {
+    let json = """
+        {"onset": 0.75, "offset": 0.5, "padOnset": 0.1, "padOffset": 0.2,
+         "minimumSpeechDuration": 0.3, "minimumGapDuration": 0.6}
+        """
+    let decoded = try JSONDecoder().decode(
+        SortformerDiarizationModel.PostProcessing.self,
+        from: Data(json.utf8)
     )
-    let data = try JSONEncoder().encode(postProcessing)
+    #expect(decoded == samplePostProcessing)
+}
+
+@Test func postProcessingRoundTripsThroughJSON() throws {
+    let data = try JSONEncoder().encode(samplePostProcessing)
     let decoded = try JSONDecoder().decode(SortformerDiarizationModel.PostProcessing.self, from: data)
-    #expect(decoded == postProcessing)
+    #expect(decoded == samplePostProcessing)
 }

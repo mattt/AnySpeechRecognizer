@@ -129,6 +129,18 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
             self.minimumGapDuration = minimumGapDuration
         }
 
+        // Disfavored so that an unapplied `PostProcessing.init` still names the initializer above.
+        @_disfavoredOverload
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            onset = try container.decode(Float.self, forKey: .onset)
+            offset = try container.decode(Float.self, forKey: .offset)
+            padOnset = try container.decode(Double.self, forKey: .padOnset)
+            padOffset = try container.decode(Double.self, forKey: .padOffset)
+            minimumSpeechDuration = try container.decode(Double.self, forKey: .minimumSpeechDuration)
+            minimumGapDuration = try container.decode(Double.self, forKey: .minimumGapDuration)
+        }
+
         /// NeMo's parameters for Streaming Sortformer v2, tuned on CALLHOME part 1
         /// telephone conversations.
         ///
