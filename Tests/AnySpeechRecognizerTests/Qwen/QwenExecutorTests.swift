@@ -101,6 +101,65 @@ struct QwenExecutorTests {
         #expect(received.all.map(\.range.end.seconds) == [3, 12])
     }
 
+    /// The gap before the last buffer publishes the first segment, which suspends the executor
+    /// before it appends that buffer. Finishing still transcribes the buffer.
+    @Test func finishTranscribesABufferAfterAGap() async throws {
+        let (executor, _) = await executor(scripts: [T.englishReply, T.chineseReply])
+        let preloaded = PreloadedExecutor(base: executor)
+        let transcriber = SpeechTranscriber(model: PreloadedModel(executor: preloaded))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        async let results = collect(transcriber)
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 8_000, start: .zero))
+        continuation.yield(input(frames: 8_000, start: CMTime(value: 2, timescale: 1)))
+        continuation.finish()
+        await preloaded.publishing.wait()
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        // Release the publication once the finalization waits or has reached the executor.
+        await eventually {
+            if await preloaded.finalizing.isOpen { return true }
+            return await preloaded.branch?.waiterCount == 1
+        }
+        await preloaded.release.open()
+        try await finish.value
+        #expect(texts(try await results) == ["Hello world", "你好"])
+    }
+
+    /// An append and a finalization can both be cutting a long buffer into segments.
+    /// Each must continue from where the other left the buffer.
+    @Test func finalizationDuringALongAppendCutsEachSampleOnce() async throws {
+        let (executor, _) = await executor(scripts: [T.englishReply])
+        let received = Received()
+        let publishing = Gate()
+        let release = Gate()
+        let sink = SpeechRecognitionResultSink(emit: { result in
+            received.results.withLock { $0.append(result) }
+            await publishing.open()
+            await release.wait()
+        })
+        let audio = try buffer([Float](repeating: 0.1, count: 150 * 16_000), start: 0)
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        }
+        try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
+        await publishing.wait()
+        // The append has cut its first segment. The finalization cuts the second, then waits
+        // for the first to be published.
+        let buffered = await executor.bufferedCount
+        let finalization = Task { try await executor.finalize(through: audio.endTime) }
+        await eventually { await executor.bufferedCount < buffered }
+        await release.open()
+        try await finalization.value
+        branch.finish()
+        try await analysis.value
+        let ranges = received.all.map(\.range)
+        #expect(ranges.first?.start == .zero)
+        #expect(ranges.last?.end == audio.endTime)
+        #expect(zip(ranges, ranges.dropFirst()).allSatisfy { $0.end == $1.start })
+    }
+
     /// Segments with an empty transcript publish nothing.
     @Test func publishesNothingForSilence() async throws {
         let (executor, _) = await executor(scripts: [[T.language, T.none, T.asrText]])
@@ -138,6 +197,52 @@ struct QwenExecutorTests {
             )
         }
     }
+}
+
+/// Serves a Qwen executor that has a fake engine, without loading models,
+/// and holds each publication until a test releases it.
+private actor PreloadedExecutor: SpeechRecognitionExecutor {
+    let base: QwenExecutor
+    let publishing = Gate()
+    let release = Gate()
+    let finalizing = Gate()
+    private(set) var branch: AudioBranch?
+
+    init(base: QwenExecutor) { self.base = base }
+
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {}
+
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        branch = input.branch
+        let (publishing, release) = (publishing, release)
+        let sink = SpeechRecognitionResultSink(emit: { result in
+            await publishing.open()
+            await release.wait()
+            try await results.emit(result)
+        })
+        try await base.analyze(input, results: sink)
+    }
+
+    func finalize(through time: CMTime) async throws {
+        await finalizing.open()
+        try await base.finalize(through: time)
+    }
+
+    func cancel() async {
+        await release.open()
+        await base.cancel()
+    }
+}
+
+private struct PreloadedModel: SpeechRecognitionModel {
+    let modelID = "test/qwen"
+    let capabilities = QwenExecutorTests.model.capabilities
+    let executor: PreloadedExecutor
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
 }
 
 struct QwenSpeechModelTests {
