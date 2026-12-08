@@ -308,18 +308,22 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     /// the compute units, and the language and transcript settings.
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
         let builtIn = assets == .builtIn
+        let seconds = CohereSegmenter.maximumSamples / CohereSegmenter.sampleRate
+        let settings: [String] = [
+            "encoder \(encoderComputeUnits.rawValue)",
+            "decoder \(decoderComputeUnits.rawValue)",
+            "greedy decoding",
+            "segments of up to \(seconds) s",
+            "\(transcriptMode.rawValue) transcript",
+            languageCode.map { "language set to \($0)" } ?? "automatic language",
+        ]
         return .init(
             provider: "AnySpeechRecognizer Cohere Transcribe",
             modelID: modelID,
             runtimeVersion: "Core ML",
             modelRepository: builtIn ? manifest?.repository : directory?.path,
             modelRevision: builtIn ? manifest?.revision : nil,
-            computeConfiguration:
-                "encoder \(encoderComputeUnits.rawValue); decoder \(decoderComputeUnits.rawValue); "
-                + "greedy decoding; segments of up to "
-                + "\(CohereSegmenter.maximumSamples / CohereSegmenter.sampleRate) s; "
-                + "\(transcriptMode.rawValue) transcript; "
-                + (languageCode.map { "language set to \($0)" } ?? "automatic language"),
+            computeConfiguration: settings.joined(separator: "; "),
             requestedLocale: language?.minimalIdentifier,
             effectiveLocale: languageCode,
             capabilities: capabilities

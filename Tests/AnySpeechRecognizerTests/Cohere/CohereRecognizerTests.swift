@@ -28,10 +28,11 @@ struct CohereRecognizerTests {
         }
         #expect(largest < 1e-3, "largest difference \(largest)")
         let noise = CohereDither.noise(count: reference.sampleCount)
-        let pairs =
-            zip(noise.prefix(20), reference.firstNoise)
-            .map { abs($0 - $1) } + zip(noise.suffix(20), reference.lastNoise).map { abs($0 - $1) }
-        #expect(pairs.max()! < 1e-5)
+        let ends: [Float] = Array(noise.prefix(20)) + Array(noise.suffix(20))
+        let expected: [Float] = reference.firstNoise + reference.lastNoise
+        try #require(ends.count == expected.count)
+        let differences: [Float] = zip(ends, expected).map { abs($0 - $1) }
+        #expect(differences.max()! < 1e-5)
     }
 
     /// Long audio is cut where transformers cuts it while 39 seconds or more remain.
@@ -99,10 +100,9 @@ struct CohereRecognizerTests {
             )
             let transcript = try recognizer.transcribe(T.noise(count: 80_000))
             #expect(transcript.text == "Well um don't stop")
-            #expect(
-                transcript.words.map { String(transcript.text[$0.range]) }
-                    == (timesWords ? ["Well", "um", "don't", "stop"] : [])
-            )
+            let words: [String] = transcript.words.map { String(transcript.text[$0.range]) }
+            let expected: [String] = timesWords ? ["Well", "um", "don't", "stop"] : []
+            #expect(words == expected)
             #expect(engine.alignmentCount == (timesWords ? 1 : 0))
         }
     }
