@@ -71,19 +71,28 @@ def error_rate(counts: dict[str, int]) -> float:
 
 
 def evaluation_table(results: dict[str, Any], label: str, reference: str) -> str:
-    rows = [
-        "| Test set | Measure | Error rate | Transformers, same files |",
-        "| --- | --- | --- | --- |",
-    ]
+    """The error rates, with a column for the original model only if it was run."""
+    compared = any(key.startswith(f"{reference}/") for key in results)
+    rows = ["| Test set | Measure | Error rate |", "| --- | --- | --- |"]
+    if compared:
+        rows = [rows[0] + " Transformers, same files |", rows[1] + " --- |"]
     for subset, name in SET_NAMES.items():
         if (result := results.get(f"{label}/{subset}")) is None:
             continue
         other = results.get(f"{reference}/{subset}")
         rows.append(
             f"| {name} ({result['files']} files) | {'CER' if subset == 'fleurs-ja' else 'WER'} "
-            f"| {error_rate(result['basic']):.2%} | {f'{error_rate(other["basic"]):.2%}' if other else 'not run'} |"
+            f"| {error_rate(result['basic']):.2%} |"
+            + (f" {f'{error_rate(other["basic"]):.2%}' if other else 'not run'} |" if compared else "")
         )
-    return "\n".join(rows)
+    table = "\n".join(rows)
+    if compared:
+        return f"The transformers column is the original model in transformers with greedy decoding.\n\n{table}"
+    return f"The original model was not run on these files.\n\n{table}"
+
+
+def file_size(size: int) -> str:
+    return f"{size / 1e6:,.2f} MB" if size >= 1e6 else f"{size / 1e3:.1f} KB"
 
 
 def verification_summary(report: dict[str, Any]) -> str:
@@ -136,8 +145,9 @@ def model_card(variant, record, files, evaluation, label, reference, report) -> 
     weights = "int8" if record["conversion"]["quantization"] else "float16"
     relation = "base_model_relation: quantized\n" if weights == "int8" else ""
     flag = "" if weights == variant.weights else f" --weights {weights}"
-    file_rows = "\n".join(f"| `{name}` | {size / 1e6:,.2f} MB |" for name, size in sorted(sizes.items()))
+    file_rows = "\n".join(f"| `{name}` | {file_size(size)} |" for name, size in sorted(sizes.items()))
     languages = "\n".join(f"- {code}" for code in sorted(cohere.LANGUAGES))
+    names = sorted(cohere.LANGUAGES.values())
     tools = record["tools"]
     return f"""---
 license: apache-2.0
@@ -163,7 +173,8 @@ with the same API as Apple's `SpeechTranscriber`.
 
 ## Languages
 
-The model transcribes speech in 14 languages: {", ".join(sorted(cohere.LANGUAGES.values()))}.
+The model transcribes speech in 14 languages:
+{", ".join(names[:-1])}, and {names[-1]}.
 It identifies the language of each segment, or the caller can set the language.
 The original model card advises against automatic identification for clips shorter than 4 seconds.
 
@@ -206,8 +217,6 @@ The FLEURS sets are the first 100 test files of each language.
 Word error rates (WER) count words after lowercasing and removing punctuation.
 The character error rate (CER) counts characters after NFKC normalization and lowercasing,
 without punctuation, symbols, or spaces.
-The transformers column is the original model in transformers with greedy decoding.
-
 {evaluation_table(evaluation["results"], label, reference)}
 
 ## Conversion and verification
