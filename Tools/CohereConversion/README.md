@@ -11,8 +11,8 @@ The tool is not part of the Swift package products, and it never uploads.
 
 | Variant | Checkpoint | Status |
 | --- | --- | --- |
-| `2.0-nano` | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) at `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8` | Converted and verified; not published |
-| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified; not published |
+| `2.0-nano` | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) at `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8` | Converted and verified |
+| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified |
 
 The converter loads the checkpoints with transformers,
 whose `CohereAsrV2ForConditionalGeneration` first shipped in 5.27.0,

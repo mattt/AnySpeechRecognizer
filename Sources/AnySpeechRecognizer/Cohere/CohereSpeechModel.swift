@@ -22,9 +22,9 @@ import Speech
 /// The model does not support volatile or fast results, confidence, alternatives,
 /// or dictation; requests for them fail before the analyzer reads audio.
 ///
-/// The package does not pin a published conversion yet, so built-in assets cannot be installed.
-/// Convert a model with `Tools/CohereConversion` and pass the output directory
-/// as ``Assets/directory(_:)``.
+/// Built-in assets install on demand.
+/// To use your own conversion, convert a model with `Tools/CohereConversion`
+/// and pass the output directory as ``Assets/directory(_:)``.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -80,8 +80,6 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     public enum Assets: Sendable, Hashable {
         /// The variant's pinned files from its published conversion, installed with
         /// ``AssetInventory`` into the Hugging Face cache and loaded from there.
-        /// A variant that the package does not pin, which is every variant in this version,
-        /// reports missing assets, and its installation fails.
         case builtIn
         /// A directory that `Tools/CohereConversion/convert.py` wrote, used as is,
         /// without download or digest verification.

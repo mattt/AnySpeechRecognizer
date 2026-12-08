@@ -278,11 +278,25 @@ struct CohereSpeechModelTests {
         #expect(CohereSpeechModel().languageCode == nil)
     }
 
-    /// No conversion is pinned, so built-in assets are missing and cannot be installed.
     @Test(arguments: CohereSpeechModel.Variant.allCases)
-    func hasNoBuiltInAssets(variant: CohereSpeechModel.Variant) async throws {
-        let model = CohereSpeechModel(variant: variant)
-        #expect(CohereModelManifest.builtIn.isEmpty)
+    func pinsEveryVariant(variant: CohereSpeechModel.Variant) throws {
+        let manifest = try #require(CohereModelManifest.builtIn[variant])
+        try manifest.validate()
+        #expect(manifest.identifier == variant.identifier)
+        #expect(manifest.license == "Apache-2.0")
+        #expect(manifest.attribution.contains("huggingface.co/\(variant.repository))"))
+        #expect(manifest.files.contains { $0.path == "LICENSE" })
+        #expect(CohereSpeechModel(variant: variant).manifest == manifest)
+    }
+
+    /// Built-in assets of a variant without a manifest are missing and cannot be installed.
+    @Test func needsAManifestForBuiltInAssets() async throws {
+        let model = CohereSpeechModel(
+            variant: .transcribe2Nano,
+            assets: .builtIn,
+            manifest: nil,
+            store: .shared
+        )
         #expect(model.directory == nil)
         #expect(await model.availability(for: Self.request) == .missingAssets)
         let transcriber = SpeechTranscriber(model: model)

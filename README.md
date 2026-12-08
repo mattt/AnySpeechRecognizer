@@ -224,7 +224,7 @@ or the OS 27 capture and asset input providers.
 | Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames |
 | Confidence | Yes | Yes, the geometric mean of token probabilities | No | No |
 | Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set |
-| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Converted by the caller; not yet published |
+| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache |
 
 Requests for an unsupported module or option fail before the analyzer reads audio.
 
@@ -341,22 +341,14 @@ on Core ML for file transcription with word timing.
 It recognizes 14 languages: Arabic, Chinese, Dutch, English, French, German, Greek,
 Italian, Japanese, Korean, Polish, Portuguese, Spanish, and Vietnamese.
 
-The Core ML conversions are not published yet, so `AssetInventory` cannot install them.
-Convert a model with [`Tools/CohereConversion`](Tools/CohereConversion),
-which needs a Mac with Xcode and [uv](https://docs.astral.sh/uv/):
-
-```console
-$ cd Tools/CohereConversion
-$ uv run python convert.py
-```
-
-This converts Nano; `--variant 2.0` converts Transcribe 2.
-Then pass the output directory, `build/2.0-nano` or `build/2.0`, to the model:
+The conversions are published at
+[mattt/cohere-transcribe-2.0-nano-coreml](https://huggingface.co/mattt/cohere-transcribe-2.0-nano-coreml)
+and [mattt/cohere-transcribe-2.0-coreml](https://huggingface.co/mattt/cohere-transcribe-2.0-coreml),
+and `AssetInventory` installs and verifies their pinned files as it does Parakeet's:
 
 ```swift
 let transcriber = SpeechTranscriber(
     model: CohereSpeechModel(
-        assets: .directory(URL(fileURLWithPath: "/path/to/2.0-nano")),
         language: Locale.Language(identifier: "de")  // or nil to detect it
     ),
     transcriptionOptions: [],
@@ -364,6 +356,9 @@ let transcriber = SpeechTranscriber(
     attributeOptions: [.audioTimeRange]
 )
 ```
+
+To use a conversion that you make with [`Tools/CohereConversion`](Tools/CohereConversion),
+pass its output directory as `assets: .directory(url)`.
 
 Set the language of recordings shorter than 4 seconds:
 the model card advises against automatic detection for them.
@@ -382,7 +377,7 @@ Requests for volatile or fast results, confidence, or dictation
 fail with `SpeechRecognitionError.unsupportedConfiguration` before the analyzer reads audio.
 
 By default, the encoder runs on the GPU and the decoder on the CPU.
-The conversion tool stores Nano's encoder and decoder in float16
+The published conversions store Nano's encoder and decoder in float16
 and those of Transcribe 2 in int8:
 
 | Model | Files | Peak memory on a Mac | First segment in a process |
@@ -622,9 +617,8 @@ Every command requires an explicit `--backend`.
 `--backend qwen` uses the built-in assets of the size that `--version` selects
 (default: 1.7b) unless `--model-directory` names a staged directory,
 and its `--locale` forces a language, such as `--locale ja`.
-`--backend cohere` needs a `--model-directory`;
-its `--version` selects `2.0-nano` (the default) or `2.0`,
-and its `--locale` also forces a language.
+`--backend cohere` takes the same options;
+its `--version` selects `2.0-nano` (the default) or `2.0`.
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 `--live` reads the file in 100 ms blocks with volatile results,
@@ -742,7 +736,7 @@ was 25.73% for v2 and 23.42% for v2.1.
   and it is not tested on iOS devices.
   Its decoder runs only on the GPU, and file mode takes 8 to 21 minutes per hour of audio,
   where Parakeet v3 and Ultra take 18 to 31 seconds.
-- Cohere Transcribe transcribes files only, and its conversions are not published yet.
+- Cohere Transcribe transcribes files only.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
 - With Apple's analyzer, `finalize(through:)` for the newest audio
@@ -830,9 +824,11 @@ These models are licensed under the
   ([source](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf),
   [Core ML conversion](https://huggingface.co/mattt/qwen3-asr-1.7b-coreml)).
 - Cohere Transcribe 2 Nano by Cohere and Cohere Labs
-  ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)).
+  ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
+  [Core ML conversion](https://huggingface.co/mattt/cohere-transcribe-2.0-nano-coreml)).
 - Cohere Transcribe 2 by Cohere and Cohere Labs
-  ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)).
+  ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
+  [Core ML conversion](https://huggingface.co/mattt/cohere-transcribe-2.0-coreml)).
 
 These models are licensed under the
 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/):
