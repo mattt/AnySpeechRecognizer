@@ -9,7 +9,7 @@ import Testing
 /// and stops in the middle of handling one buffer until a test releases it.
 private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExecutor {
     /// What the executor does with the held buffer after its release.
-    enum Ending { case resume, stopReading, fail }
+    enum Ending { case resume, returnEarly, throwError, throwCancellation }
 
     let held = Gate()
     let release = Gate()
@@ -52,8 +52,9 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
                 await release.wait()
                 switch ending {
                 case .resume: break
-                case .stopReading: return
-                case .fail: throw TestFailure.backend
+                case .returnEarly: return
+                case .throwError: throw TestFailure.backend
+                case .throwCancellation: throw CancellationError()
                 }
             }
             handledThrough = buffer.endTime
@@ -205,9 +206,9 @@ struct FinalizationTests {
         await expectHandled(fast, [(seconds(2), seconds(2))])
     }
 
-    /// The session fails when an executor stops reading; a waiting finalization ends.
-    @Test func anExecutorThatStopsReadingEndsTheWait() async throws {
-        let executor = SteppingExecutor(holding: 2, then: .stopReading)
+    /// The session fails when an executor returns before input ends; a waiting finalization ends.
+    @Test func anExecutorThatReturnsEndsTheWait() async throws {
+        let executor = SteppingExecutor(holding: 2, then: .returnEarly)
         let (analyzer, continuation) = try await start(executor)
         let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
         await executor.finalizationArrives()
@@ -218,7 +219,7 @@ struct FinalizationTests {
     }
 
     @Test func anExecutorThatFailsFailsTheWait() async throws {
-        let executor = SteppingExecutor(holding: 2, then: .fail)
+        let executor = SteppingExecutor(holding: 2, then: .throwError)
         let (analyzer, continuation) = try await start(executor)
         let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
         await executor.finalizationArrives()
@@ -255,18 +256,44 @@ struct FinalizationTests {
     }
 
     /// Finishing without finalization overtakes finalizations of the buffer in progress and of
-    /// a queued buffer, which end without reaching the cancelled executor.
-    @Test(arguments: [SteppingExecutor.Ending.resume, .stopReading, .fail])
+    /// a queued buffer, which end without reaching the cancelled executor,
+    /// however the executor leaves the buffer in progress.
+    @Test(arguments: [
+        SteppingExecutor.Ending.resume, .returnEarly, .throwError, .throwCancellation,
+    ])
     private func finishEndsTheWait(ending: SteppingExecutor.Ending) async throws {
-        let executor = SteppingExecutor(holding: 2, then: ending)
+        let executor = SteppingExecutor(holding: 2, then: ending, releasesOnCancel: false)
         let (analyzer, continuation) = try await start(executor, seconds: 3)
+        let engine = try #require(await analyzer.engines.first as? ExecutorEngine)
         let inProgress = Task { try await analyzer.finalize(through: seconds(2)) }
         await executor.finalizationArrives()
         let queued = Task { try await analyzer.finalize(through: seconds(3)) }
-        try? await analyzer.finish(after: seconds(1))
-        await #expect(throws: (any Error).self) { try await inProgress.value }
-        await #expect(throws: (any Error).self) { try await queued.value }
+        await eventually { await engine.queue.count == 2 }
+        // Release the buffer only after the finish has closed the branch.
+        let finish = Task { try await analyzer.finish(after: seconds(1)) }
+        let branch = try #require(await executor.branch)
+        await eventually { branch.isFinished }
+        await executor.release.open()
+
+        let results = [await inProgress.result, await queued.result]
+        for result in results {
+            switch ending {
+            case .throwError:
+                #expect(throws: SpeechRecognitionError.self) { try result.get() }
+            case .resume, .returnEarly, .throwCancellation:
+                #expect(throws: CancellationError.self) { try result.get() }
+            }
+        }
         #expect(await executor.finalizations.isEmpty)
+        switch ending {
+        case .returnEarly: try await finish.value
+        case .throwError:
+            await #expect(throws: SpeechRecognitionError.self) { try await finish.value }
+        case .throwCancellation:
+            await #expect(throws: CancellationError.self) { try await finish.value }
+        // The executor's next pull can come before or after the finish cancels its task.
+        case .resume: _ = await finish.result
+        }
         continuation.finish()
     }
 

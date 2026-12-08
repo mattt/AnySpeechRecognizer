@@ -41,6 +41,8 @@ protocol AnalysisEngine: AnyObject, Sendable {
 /// Serializes finalization requests so each waits for the previous one.
 struct FinalizationQueue {
     private var tail: Task<Void, any Error>?
+    /// The number of requests so far, for tests.
+    private(set) var count = 0
 
     mutating func enqueue(_ body: @escaping @Sendable () async throws -> Void) -> Task<
         Void, any Error
@@ -51,6 +53,7 @@ struct FinalizationQueue {
             try await body()
         }
         tail = task
+        count += 1
         return task
     }
 }
@@ -67,7 +70,7 @@ actor ExecutorEngine: AnalysisEngine {
     private var branch: AudioBranch?
     private var finalization: CMTime?
     private var closed = false
-    private var queue = FinalizationQueue()
+    private(set) var queue = FinalizationQueue()
 
     init(
         binding: ModuleBinding,

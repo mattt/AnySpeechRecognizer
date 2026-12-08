@@ -58,6 +58,8 @@ public final actor SpeechAnalyzer {
     private var bindings: [ModuleBinding] = []
     private var configurationError: (any Error)?
     private var slots: [Slot] = []
+    /// The engines that receive input, for tests.
+    var engines: [any AnalysisEngine] { slots.map(\.engine) }
     private var native: NativeEngine?
     private var prepared = false
     private var preparation: Task<Void, any Error>?
