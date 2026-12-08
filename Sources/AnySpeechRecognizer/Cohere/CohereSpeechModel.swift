@@ -27,21 +27,22 @@ import Speech
 public struct CohereSpeechModel: SpeechRecognitionModel {
     /// A Cohere Transcribe model.
     public struct Variant: RawRepresentable, CaseIterable, Sendable, Hashable, Codable {
-        /// Cohere Transcribe 2, with about 2 billion parameters.
-        public static let transcribe2 = Self(
-            rawValue: "2.0",
-            title: "Cohere Transcribe 2",
-            repository: "CohereLabs/cohere-transcribe-2.0"
-        )
-        /// Cohere Transcribe 2 Nano, with about 0.45 billion parameters.
+        /// Cohere Transcribe 2 Nano, with about 0.45 billion parameters. The default.
         public static let transcribe2Nano = Self(
             rawValue: "2.0-nano",
             title: "Cohere Transcribe 2 Nano",
             repository: "CohereLabs/cohere-transcribe-2.0-nano"
         )
+        /// Cohere Transcribe 2, with about 2 billion parameters,
+        /// which needs much more memory than Nano.
+        public static let transcribe2 = Self(
+            rawValue: "2.0",
+            title: "Cohere Transcribe 2",
+            repository: "CohereLabs/cohere-transcribe-2.0"
+        )
 
         /// Every variant that the package supports.
-        public static let allCases: [Self] = [.transcribe2, .transcribe2Nano]
+        public static let allCases: [Self] = [.transcribe2Nano, .transcribe2]
 
         /// The variant's name, such as `2.0-nano`, which is also its coded form.
         public let rawValue: String
@@ -129,16 +130,16 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     public var modelID: String { manifest?.identifier ?? variant.identifier }
 
     /// The license and attribution text that applications show for the selected variant:
-    /// the pinned manifest's text for built-in assets, and otherwise the text that
-    /// `Tools/CohereConversion` writes into each converted directory.
+    /// the pinned manifest's text for built-in assets, and otherwise a text that
+    /// applies to every conversion that `Tools/CohereConversion` makes.
     public var attribution: String {
         if case .builtIn = assets, let manifest { return manifest.attribution }
         return "\(variant.title) by Cohere and Cohere Labs "
             + "(https://huggingface.co/\(variant.repository)), licensed under the Apache License, "
             + "Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Converted to Core ML for "
             + "AnySpeechRecognizer: the model is split into an audio encoder, a text decoder with "
-            + "a KV cache, and a word aligner, weights are stored in float16, and weights of large "
-            + "encoder and decoder layers are quantized to int8."
+            + "a KV cache, and a word aligner, and encoder and decoder weights are stored in float16 "
+            + "or int8."
     }
 
     public let capabilities = SpeechRecognitionCapabilities(
@@ -149,7 +150,7 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
 
     /// Creates a configuration without loading, inference, or downloads.
     /// - Parameters:
-    ///   - variant: The model.
+    ///   - variant: The model. The default is Nano.
     ///   - assets: The source of model files.
     ///   - language: The language of the audio, such as `Locale.Language(identifier: "de")`,
     ///     or `nil` to identify it automatically. Only the language code is used.
@@ -157,7 +158,7 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     ///   - encoderComputeUnits: The compute units for the audio encoder.
     ///   - decoderComputeUnits: The compute units for the text decoder.
     public init(
-        variant: Variant = .transcribe2,
+        variant: Variant = .transcribe2Nano,
         assets: Assets = .builtIn,
         language: Locale.Language? = nil,
         transcriptMode: TranscriptMode = .verbatim,

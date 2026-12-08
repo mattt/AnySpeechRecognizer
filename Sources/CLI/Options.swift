@@ -32,7 +32,7 @@ struct ModelOptions: ParsableArguments {
         help: ArgumentHelp(
             "Parakeet variant (\(Self.parakeetVariants); default: v3), "
                 + "Qwen3-ASR size (\(Self.qwenSizes); default: 1.7b), "
-                + "or Cohere Transcribe variant (\(Self.cohereVariants); default: 2.0).",
+                + "or Cohere Transcribe variant (\(Self.cohereVariants); default: 2.0-nano).",
             valueName: "version"
         )
     )
@@ -89,7 +89,8 @@ struct ModelOptions: ParsableArguments {
             )
         case .cohere:
             CohereSpeechModel(
-                variant: version.flatMap(CohereSpeechModel.Variant.init(rawValue:)) ?? .transcribe2,
+                variant: version.flatMap(CohereSpeechModel.Variant.init(rawValue:))
+                    ?? .transcribe2Nano,
                 assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn,
                 language: locale.map { Locale.Language(identifier: $0) }
             )

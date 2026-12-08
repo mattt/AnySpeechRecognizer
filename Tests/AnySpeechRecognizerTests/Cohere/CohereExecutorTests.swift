@@ -338,7 +338,7 @@ struct CohereSpeechModelTests {
     }
 
     @Test func describesVariants() throws {
-        #expect(CohereSpeechModel().variant == .transcribe2)
+        #expect(CohereSpeechModel().variant == .transcribe2Nano)
         #expect(CohereSpeechModel.Variant(rawValue: "2.0-nano") == .transcribe2Nano)
         #expect(CohereSpeechModel.Variant(rawValue: "3.0") == nil)
         let model = CohereSpeechModel(variant: .transcribe2Nano)
