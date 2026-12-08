@@ -42,6 +42,7 @@ If input or result consumption stops early, call
 - ``SystemSpeechModel``
 - ``ParakeetSpeechModel``
 - ``QwenSpeechModel``
+- ``CohereSpeechModel``
 
 ### Custom providers
 
