@@ -397,3 +397,386 @@ private struct AssetStatusDiarizationModel: SpeakerDiarizationModel {
         #expect(await AssetInventory.status(forModules: [diarizer]) == status)
     }
 }
+
+/// Records the preparation methods that the package calls on a custom executor,
+/// with the analyzer options that each call received.
+private final class PreparationLog: Sendable {
+    private let entries = Mutex<[(String, SpeechAnalyzer.Options?)]>([])
+    func record(_ name: String, _ options: SpeechAnalyzer.Options? = nil) {
+        entries.withLock { $0.append((name, options)) }
+    }
+    var names: [String] { entries.withLock { $0.map(\.0) } }
+    var options: [SpeechAnalyzer.Options?] { entries.withLock { $0.map(\.1) } }
+}
+
+/// An executor written for version 0.1, with only the old preparation method.
+private struct Version01Executor: SpeechRecognitionExecutor {
+    let log: PreparationLog
+
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {
+        log.record("prepare(request:format:context:)")
+    }
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        for try await _ in input {}
+    }
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+/// An executor that implements the preparation method that version 0.3.0 keeps.
+private struct PreparationExecutor: SpeechRecognitionExecutor {
+    let log: PreparationLog
+
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {
+        log.record("prepare(request:format:context:)")
+    }
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        log.record("prepare(_:)", preparation.options)
+    }
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        for try await _ in input {}
+    }
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+/// A diarization executor written for version 0.1, with only the old preparation method.
+private struct Version01DiarizationExecutor: SpeakerDiarizationExecutor {
+    let log: PreparationLog
+
+    func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {
+        log.record("prepare(request:format:)")
+    }
+    func analyze(_ input: SpeechAnalysisInput, results: SpeakerDiarizationResultSink) async throws {
+        for try await _ in input {}
+    }
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+/// A diarization executor that implements the preparation method that version 0.3.0 keeps.
+private struct PreparationDiarizationExecutor: SpeakerDiarizationExecutor {
+    let log: PreparationLog
+
+    func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {
+        log.record("prepare(request:format:)")
+    }
+    func prepare(_ preparation: SpeakerDiarizationPreparation) async throws {
+        log.record("prepare(_:)", preparation.options)
+    }
+    func analyze(_ input: SpeechAnalysisInput, results: SpeakerDiarizationResultSink) async throws {
+        for try await _ in input {}
+    }
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+private struct ExecutorModel: SpeechRecognitionModel {
+    let modelID = "test/executor"
+    let capabilities = SpeechRecognitionCapabilities()
+    let executor: any SpeechRecognitionExecutor
+
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+}
+
+private struct ExecutorDiarizationModel: SpeakerDiarizationModel {
+    let modelID = "test/diarization-executor"
+    let capabilities = SpeakerDiarizationCapabilities(maximumSpeakerCount: 2)
+    let executor: any SpeakerDiarizationExecutor
+
+    func makeExecutor() -> any SpeakerDiarizationExecutor { executor }
+}
+
+private let preparationFormat = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+
+/// Options that ask for a model retention other than the default.
+private let customOptions = SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
+
+@Test func executorsReceiveTheirOwnPreparationMethod() async throws {
+    let request = SpeechRecognitionRequest.transcription(.init())
+    let preparation = SpeechRecognitionPreparation(request: request, audioFormat: preparationFormat)
+
+    let oldLog = PreparationLog()
+    let old: any SpeechRecognitionExecutor = Version01Executor(log: oldLog)
+    try await old.prepare(preparation)
+    try await old.prepare(request: request, format: preparationFormat, context: .init())
+    #expect(oldLog.names == ["prepare(request:format:context:)", "prepare(request:format:context:)"])
+
+    let newLog = PreparationLog()
+    let new: any SpeechRecognitionExecutor = PreparationExecutor(log: newLog)
+    try await new.prepare(preparation)
+    try await new.prepare(request: request, format: preparationFormat, context: .init())
+    #expect(newLog.names == ["prepare(_:)", "prepare(request:format:context:)"])
+
+    let diarizationRequest = SpeakerDiarizationRequest()
+    let diarizationPreparation = SpeakerDiarizationPreparation(
+        request: diarizationRequest,
+        audioFormat: preparationFormat
+    )
+
+    let oldDiarizationLog = PreparationLog()
+    let oldDiarization: any SpeakerDiarizationExecutor =
+        Version01DiarizationExecutor(log: oldDiarizationLog)
+    try await oldDiarization.prepare(diarizationPreparation)
+    try await oldDiarization.prepare(request: diarizationRequest, format: preparationFormat)
+    #expect(oldDiarizationLog.names == ["prepare(request:format:)", "prepare(request:format:)"])
+
+    let newDiarizationLog = PreparationLog()
+    let newDiarization: any SpeakerDiarizationExecutor =
+        PreparationDiarizationExecutor(log: newDiarizationLog)
+    try await newDiarization.prepare(diarizationPreparation)
+    try await newDiarization.prepare(request: diarizationRequest, format: preparationFormat)
+    #expect(newDiarizationLog.names == ["prepare(_:)", "prepare(request:format:)"])
+}
+
+@Test func preparationMethodsAreFunctionValues() async throws {
+    let request = SpeechRecognitionRequest.transcription(.init())
+    let log = PreparationLog()
+    let executor: any SpeechRecognitionExecutor = PreparationExecutor(log: log)
+
+    let untyped = executor.prepare
+    let typedOld: (SpeechRecognitionRequest, AVAudioFormat, AnalysisContext) async throws -> Void =
+        executor.prepare
+    let labeledOld = executor.prepare(request:format:context:)
+    let typedNew: (SpeechRecognitionPreparation) async throws -> Void = executor.prepare
+    let labeledNew = executor.prepare(_:)
+    try await untyped(request, preparationFormat, .init())
+    try await typedOld(request, preparationFormat, .init())
+    try await labeledOld(request, preparationFormat, .init())
+    try await typedNew(.init(request: request, audioFormat: preparationFormat))
+    try await labeledNew(.init(request: request, audioFormat: preparationFormat))
+    #expect(
+        log.names == [
+            "prepare(request:format:context:)", "prepare(request:format:context:)",
+            "prepare(request:format:context:)", "prepare(_:)", "prepare(_:)",
+        ]
+    )
+
+    let diarizationRequest = SpeakerDiarizationRequest()
+    let diarizationLog = PreparationLog()
+    let diarization: any SpeakerDiarizationExecutor =
+        PreparationDiarizationExecutor(log: diarizationLog)
+
+    let untypedDiarization = diarization.prepare
+    let typedOldDiarization: (SpeakerDiarizationRequest, AVAudioFormat) async throws -> Void =
+        diarization.prepare
+    let labeledOldDiarization = diarization.prepare(request:format:)
+    let typedNewDiarization: (SpeakerDiarizationPreparation) async throws -> Void =
+        diarization.prepare
+    let labeledNewDiarization = diarization.prepare(_:)
+    try await untypedDiarization(diarizationRequest, preparationFormat)
+    try await typedOldDiarization(diarizationRequest, preparationFormat)
+    try await labeledOldDiarization(diarizationRequest, preparationFormat)
+    try await typedNewDiarization(.init(request: diarizationRequest, audioFormat: preparationFormat))
+    try await labeledNewDiarization(.init(request: diarizationRequest, audioFormat: preparationFormat))
+    #expect(
+        diarizationLog.names == [
+            "prepare(request:format:)", "prepare(request:format:)", "prepare(request:format:)",
+            "prepare(_:)", "prepare(_:)",
+        ]
+    )
+}
+
+@Test func analyzersPassTheirOptionsToExecutors() async throws {
+    let log = PreparationLog()
+    let transcriber = SpeechTranscriber(model: ExecutorModel(executor: PreparationExecutor(log: log)))
+    let analyzer = SpeechAnalyzer(modules: [transcriber], options: customOptions)
+    try await analyzer.prepareToAnalyze(in: nil)
+    #expect(log.names == ["prepare(_:)"])
+    #expect(log.options == [customOptions])
+    await analyzer.cancelAndFinishNow()
+
+    let diarizationLog = PreparationLog()
+    let diarizer = SpeakerDiarizer(
+        model: ExecutorDiarizationModel(executor: PreparationDiarizationExecutor(log: diarizationLog))
+    )
+    let diarizationAnalyzer = SpeechAnalyzer(modules: [diarizer], options: customOptions)
+    try await diarizationAnalyzer.prepareToAnalyze(in: nil)
+    #expect(diarizationLog.names == ["prepare(_:)"])
+    #expect(diarizationLog.options == [customOptions])
+    await diarizationAnalyzer.cancelAndFinishNow()
+
+    let defaultLog = PreparationLog()
+    let defaultAnalyzer = SpeechAnalyzer(modules: [
+        SpeechTranscriber(model: ExecutorModel(executor: PreparationExecutor(log: defaultLog)))
+    ])
+    try await defaultAnalyzer.prepareToAnalyze(in: nil)
+    #expect(defaultLog.options == [nil])
+    await defaultAnalyzer.cancelAndFinishNow()
+}
+
+@Test func analyzersStillPrepareVersion01Executors() async throws {
+    let log = PreparationLog()
+    let analyzer = SpeechAnalyzer(
+        modules: [
+            SpeechTranscriber(model: ExecutorModel(executor: Version01Executor(log: log))),
+            SpeakerDiarizer(model: ExecutorDiarizationModel(executor: Version01DiarizationExecutor(log: log))),
+        ],
+        options: customOptions
+    )
+    try await analyzer.prepareToAnalyze(in: nil)
+    #expect(Set(log.names) == ["prepare(request:format:context:)", "prepare(request:format:)"])
+    #expect(log.names.count == 2)
+    await analyzer.cancelAndFinishNow()
+}
+
+@Test func preparationsHaveDefaults() {
+    let request = SpeechRecognitionRequest.transcription(.init())
+    var preparation = SpeechRecognitionPreparation(request: request, audioFormat: preparationFormat)
+    #expect(preparation.request == request)
+    #expect(preparation.audioFormat == preparationFormat)
+    #expect(preparation.context.contextualStrings.isEmpty)
+    #expect(preparation.options == nil)
+    let context = AnalysisContext()
+    preparation.context = context
+    preparation.options = customOptions
+    #expect(preparation.context === context)
+    #expect(preparation.options == customOptions)
+
+    let typed:
+        (SpeechRecognitionRequest, AVAudioFormat, AnalysisContext, SpeechAnalyzer.Options?) ->
+            SpeechRecognitionPreparation = SpeechRecognitionPreparation.init
+    let untyped = SpeechRecognitionPreparation.init(request:audioFormat:context:options:)
+    #expect(typed(request, preparationFormat, context, customOptions).options == customOptions)
+    #expect(untyped(request, preparationFormat, context, nil).context === context)
+
+    let diarizationRequest = SpeakerDiarizationRequest(reportingOptions: [.volatileResults])
+    var diarizationPreparation = SpeakerDiarizationPreparation(
+        request: diarizationRequest,
+        audioFormat: preparationFormat
+    )
+    #expect(diarizationPreparation.request == diarizationRequest)
+    #expect(diarizationPreparation.audioFormat == preparationFormat)
+    #expect(diarizationPreparation.options == nil)
+    diarizationPreparation.options = customOptions
+    #expect(diarizationPreparation.options == customOptions)
+
+    let typedDiarization:
+        (SpeakerDiarizationRequest, AVAudioFormat, SpeechAnalyzer.Options?) ->
+            SpeakerDiarizationPreparation = SpeakerDiarizationPreparation.init
+    let untypedDiarization = SpeakerDiarizationPreparation.init(request:audioFormat:options:)
+    #expect(typedDiarization(diarizationRequest, preparationFormat, customOptions).options == customOptions)
+    #expect(untypedDiarization(diarizationRequest, preparationFormat, nil).options == nil)
+}
+
+/// Reports one volatile result for each buffer, as the README's example provider does.
+private actor PlaceholderExecutor: SpeechRecognitionExecutor {
+    func prepare(
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
+    ) async throws {}
+
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        for try await buffer in input {
+            let range = CMTimeRange(start: .zero, end: buffer.endTime)
+            results.setVolatileRange(range)
+            try await results.emit(.init(text: "Speech so far", range: range, resultsFinalizationTime: .zero))
+        }
+    }
+
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+/// Collects what a closure sink receives.
+private final class SinkRecord: Sendable {
+    private let state = Mutex<(results: [CMTimeRange], volatile: [CMTimeRange?])>(([], []))
+    func result(_ range: CMTimeRange) { state.withLock { $0.results.append(range) } }
+    func volatile(_ range: CMTimeRange?) { state.withLock { $0.volatile.append(range) } }
+    var results: [CMTimeRange] { state.withLock { $0.results } }
+    var volatile: [CMTimeRange?] { state.withLock { $0.volatile } }
+}
+
+/// Buffers whose iterator is a value, so that each copy keeps its own position.
+private struct BufferSequence: AsyncSequence, Sendable {
+    let buffers: [TimedAudioBuffer]
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var remaining: ArraySlice<TimedAudioBuffer>
+
+        mutating func next() async -> TimedAudioBuffer? { remaining.popFirst() }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator { AsyncIterator(remaining: buffers[...]) }
+}
+
+@Test func callerInputIteratorsKeepValueSemantics() async throws {
+    let buffers = (0 ..< 2).map { index in
+        TimedAudioBuffer(
+            buffer: AVAudioPCMBuffer(pcmFormat: preparationFormat, frameCapacity: 1)!,
+            startTime: CMTime(value: CMTimeValue(index), timescale: 16_000)
+        )
+    }
+    var iterator = SpeechAnalysisInput(BufferSequence(buffers: buffers)).makeAsyncIterator()
+    var copy = iterator
+    for buffer in buffers {
+        let next = try await iterator.next()
+        #expect(next?.startTime == buffer.startTime)
+    }
+    let end = try await iterator.next()
+    #expect(end?.startTime == nil)
+    let first = try await copy.next()
+    #expect(first?.startTime == buffers[0].startTime)
+}
+
+@Test func executorsRunWithACallerInputAndClosureSinks() async throws {
+    let buffers = (0 ..< 2).map { index in
+        let buffer = AVAudioPCMBuffer(pcmFormat: preparationFormat, frameCapacity: 1_600)!
+        buffer.frameLength = 1_600
+        return TimedAudioBuffer(
+            buffer: buffer,
+            startTime: CMTime(value: CMTimeValue(index * 1_600), timescale: 16_000)
+        )
+    }
+    let (stream, continuation) = AsyncStream<TimedAudioBuffer>.makeStream()
+    for buffer in buffers { continuation.yield(buffer) }
+    continuation.finish()
+
+    let record = SinkRecord()
+    let sink = SpeechRecognitionResultSink(
+        emit: { record.result($0.range) },
+        setVolatileRange: { record.volatile($0) }
+    )
+    let executor: any SpeechRecognitionExecutor = PlaceholderExecutor()
+    try await executor.analyze(SpeechAnalysisInput(stream), results: sink)
+    let expected = buffers.map { CMTimeRange(start: .zero, end: $0.endTime) }
+    #expect(record.results == expected)
+    #expect(record.volatile == expected)
+
+    let quiet = SpeechRecognitionResultSink(emit: { record.result($0.range) })
+    try await quiet.emit(.init(text: "", range: expected[0], resultsFinalizationTime: .zero))
+    quiet.setVolatileRange(nil)
+    #expect(record.results.count == 3)
+    #expect(record.volatile.count == 2)
+
+    let (throwing, throwingContinuation) = AsyncThrowingStream<TimedAudioBuffer, any Error>.makeStream()
+    throwingContinuation.yield(buffers[0])
+    throwingContinuation.finish(throwing: UpstreamError())
+    var times: [CMTime] = []
+    await #expect(throws: UpstreamError.self) {
+        for try await buffer in SpeechAnalysisInput(throwing) { times.append(buffer.startTime) }
+    }
+    #expect(times == [buffers[0].startTime])
+
+    let diarizationRecord = SinkRecord()
+    let diarizationSink = SpeakerDiarizationResultSink(
+        emit: { diarizationRecord.result($0.range) },
+        setVolatileRange: { diarizationRecord.volatile($0) }
+    )
+    try await diarizationSink.emit(.init(segments: [], range: expected[1], resultsFinalizationTime: .zero))
+    diarizationSink.setVolatileRange(nil)
+    #expect(diarizationRecord.results == [expected[1]])
+    #expect(diarizationRecord.volatile == [nil])
+    let quietDiarization = SpeakerDiarizationResultSink(emit: { diarizationRecord.result($0.range) })
+    quietDiarization.setVolatileRange(expected[0])
+    #expect(diarizationRecord.volatile == [nil])
+}

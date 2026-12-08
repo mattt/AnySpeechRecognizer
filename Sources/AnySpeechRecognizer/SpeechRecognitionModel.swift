@@ -78,13 +78,17 @@ public protocol SpeechRecognitionModel: Sendable {
 
 /// Performs recognition for one module in one analyzer, with private decoder state.
 ///
-/// The analyzer calls ``prepare(request:format:context:)`` once,
+/// The analyzer calls ``prepare(_:)`` once,
 /// then ``analyze(_:results:)`` once for the life of the session.
 /// Control methods run concurrently with `analyze`.
 /// Each control refers to a time in the source timeline, so its effect does not depend on
 /// when it arrives relative to input.
 public protocol SpeechRecognitionExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
+    ///
+    /// Version 0.3.0 removes this requirement.
+    /// The analyzer calls ``prepare(_:)``,
+    /// whose default implementation calls this method.
     /// - Parameters:
     ///   - request: The module and options to serve.
     ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
@@ -95,6 +99,22 @@ public protocol SpeechRecognitionExecutor: Sendable {
         format: AVAudioFormat,
         context: AnalysisContext
     ) async throws
+
+    /// Validates a request and loads local resources without downloading.
+    ///
+    /// The analyzer calls this method once, before ``analyze(_:results:)``.
+    /// The default implementation calls ``prepare(request:format:context:)``.
+    /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
+    /// so a provider should implement this method.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameter preparation: The request, audio format, context,
+    ///   and analyzer options to prepare for.
+    /// - Throws: A configuration, availability, or preparation error.
+    @_disfavoredOverload
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws
 
     /// Pulls input until the sequence ends, publishing results as they become available.
     ///
@@ -130,8 +150,51 @@ public protocol SpeechRecognitionExecutor: Sendable {
 }
 
 extension SpeechRecognitionExecutor {
+    @_disfavoredOverload
+    public func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        try await prepare(
+            request: preparation.request,
+            format: preparation.audioFormat,
+            context: preparation.context
+        )
+    }
     public func cancelAnalysis(before time: CMTime) async {}
     public func setContext(_ context: AnalysisContext) async throws {}
+}
+
+/// What an executor prepares for: one module's request in one analyzer.
+///
+/// - Note: This API is exclusive to AnySpeechRecognizer
+///   and using it means your code is no longer drop-in compatible
+///   with the Speech framework.
+public struct SpeechRecognitionPreparation: Sendable {
+    /// The module and options to serve.
+    public var request: SpeechRecognitionRequest
+    /// The format of every buffer that the executor's `analyze(_:results:)` method receives.
+    public var audioFormat: AVAudioFormat
+    /// The initial analysis context.
+    public var context: AnalysisContext
+    /// The analyzer's options, which include the model retention that the caller asked for,
+    /// or `nil` when the caller used the defaults.
+    public var options: SpeechAnalyzer.Options?
+
+    /// Creates a preparation without validating the request or loading resources.
+    /// - Parameters:
+    ///   - request: The module and options to serve.
+    ///   - audioFormat: The format of every buffer that the executor receives.
+    ///   - context: The initial analysis context.
+    ///   - options: The analyzer's options, or `nil` for defaults.
+    public init(
+        request: SpeechRecognitionRequest,
+        audioFormat: AVAudioFormat,
+        context: AnalysisContext = .init(),
+        options: SpeechAnalyzer.Options? = nil
+    ) {
+        self.request = request
+        self.audioFormat = audioFormat
+        self.context = context
+        self.options = options
+    }
 }
 
 /// The module and options that an executor serves.
@@ -529,26 +592,104 @@ public struct TimedAudioBuffer: @unchecked Sendable {
 public struct SpeechAnalysisInput: AsyncSequence, Sendable {
     public typealias Element = TimedAudioBuffer
     public typealias Failure = any Error
-    let branch: AudioBranch
 
-    public func makeAsyncIterator() -> AsyncIterator { AsyncIterator(branch: branch) }
+    private enum Source: Sendable {
+        /// The analyzer's input queue, which tracks consumption and cancellation.
+        case branch(AudioBranch)
+        /// A caller's sequence, for tests of an executor.
+        case buffers(any TimedAudioBufferSource)
+    }
 
-    /// Pulls buffers; pulling marks them consumed.
+    private let source: Source
+
+    init(branch: AudioBranch) {
+        source = .branch(branch)
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator {
+        switch source {
+        case .branch(let branch): AsyncIterator(base: .branch(branch))
+        case .buffers(let buffers): AsyncIterator(base: .buffers(buffers.makeIterator()))
+        }
+    }
+
+    /// Pulls buffers; pulling from the analyzer's input marks them consumed.
     public struct AsyncIterator: AsyncIteratorProtocol {
-        let branch: AudioBranch
-        public mutating func next() async throws -> TimedAudioBuffer? { try await branch.next() }
+        fileprivate enum Base {
+            case branch(AudioBranch)
+            case buffers(any TimedAudioBufferIterator)
+        }
+
+        fileprivate var base: Base
+
+        public mutating func next() async throws -> TimedAudioBuffer? {
+            switch base {
+            case .branch(let branch):
+                return try await branch.next()
+            case .buffers(var iterator):
+                defer { base = .buffers(iterator) }
+                return try await iterator.next()
+            }
+        }
     }
 }
 
-/// A bounded sink that validates results before publishing them to one module.
+extension SpeechAnalysisInput {
+    /// Creates an input from a sequence of buffers, for tests of an executor.
+    ///
+    /// The input passes buffers to the executor as the sequence produces them.
+    /// Unlike the analyzer's input, it does not track which buffers the executor consumed,
+    /// so a unit test with this input does not prove that the analyzer accepts the executor's results.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameter buffers: Buffers in the executor's prepared format, with source start times.
+    public init<Buffers: AsyncSequence & Sendable>(_ buffers: Buffers)
+    where Buffers.Element == TimedAudioBuffer {
+        source = .buffers(TimedAudioBuffers(base: buffers))
+    }
+}
+
+/// A caller's buffer sequence with its type erased.
+private protocol TimedAudioBufferSource: Sendable {
+    func makeIterator() -> any TimedAudioBufferIterator
+}
+
+/// An iterator over a caller's buffer sequence with its type erased.
+private protocol TimedAudioBufferIterator {
+    mutating func next() async throws -> TimedAudioBuffer?
+}
+
+private struct TimedAudioBuffers<Base: AsyncSequence & Sendable>: TimedAudioBufferSource
+where Base.Element == TimedAudioBuffer {
+    let base: Base
+
+    func makeIterator() -> any TimedAudioBufferIterator {
+        Iterator(base: base.makeAsyncIterator())
+    }
+
+    struct Iterator: TimedAudioBufferIterator {
+        var base: Base.AsyncIterator
+
+        mutating func next() async throws -> TimedAudioBuffer? {
+            try await base.next()
+        }
+    }
+}
+
+/// A sink for recognition results.
+///
+/// The analyzer's sink is bounded, and validates results before publishing them to one module.
 public struct SpeechRecognitionResultSink: Sendable {
     let publish: @Sendable (SpeechRecognitionResult) async throws -> Void
     let volatile: @Sendable (CMTimeRange?) -> Void
 
-    /// Publishes a result. Awaiting the call applies backpressure.
+    /// Publishes a result and waits until the sink accepts it.
     /// - Parameter result: A final or volatile result in source time.
-    /// - Throws: A validation error, ``SpeechRecognitionError/bufferOverflow``,
-    ///   or `CancellationError`.
+    /// - Throws: From the analyzer's sink, a validation error,
+    ///   ``SpeechRecognitionError/bufferOverflow``, or `CancellationError`.
+    ///   From a sink that a caller creates, the error that its closure throws.
     public func emit(_ result: SpeechRecognitionResult) async throws {
         try await publish(result)
     }
@@ -556,6 +697,27 @@ public struct SpeechRecognitionResultSink: Sendable {
     /// Reports the audio range whose results can still change, or `nil` when none can.
     /// - Parameter range: The volatile source range.
     public func setVolatileRange(_ range: CMTimeRange?) { volatile(range) }
+}
+
+extension SpeechRecognitionResultSink {
+    /// Creates a sink that passes results to closures, for tests of an executor.
+    ///
+    /// This sink does not validate results; the analyzer's sink does.
+    /// It skips the analyzer's checks of timing, finalization, and consumption,
+    /// so a unit test with this sink does not prove that the analyzer accepts the results.
+    ///
+    /// - Note: This API is exclusive to AnySpeechRecognizer
+    ///   and using it means your code is no longer drop-in compatible
+    ///   with the Speech framework.
+    /// - Parameters:
+    ///   - emit: Receives each result that the executor emits.
+    ///   - setVolatileRange: Receives each volatile range that the executor reports.
+    public init(
+        emit: @escaping @Sendable (SpeechRecognitionResult) async throws -> Void,
+        setVolatileRange: @escaping @Sendable (CMTimeRange?) -> Void = { _ in }
+    ) {
+        self.init(publish: emit, volatile: setVolatileRange)
+    }
 }
 
 /// Runtime metadata for diagnosis and evaluations.

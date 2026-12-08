@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds each compatibility fixture against Speech, then against AnySpeechRecognizer
 # with only its import changed, with and without MemberImportVisibility.
+# Builds each package-only fixture, which uses APIs that Speech does not have,
+# against AnySpeechRecognizer alone in the same way.
 # Launches every executable without arguments to check linking without installing assets.
 # Then checks that a file that imports both modules fails to compile with an ambiguity error.
 set -euo pipefail
@@ -23,6 +25,14 @@ add_target() {
         .executableTarget(
             name: \"$name\",
             dependencies: [.product(name: \"AnySpeechRecognizer\", package: \"$package_identity\")]$settings),"
+}
+
+# Adds a fixture's target with and without MemberImportVisibility.
+add_fixture_targets() {
+    local name="$1"
+    add_target "$name" ""
+    add_target "$name$member_import_suffix" ",
+            swiftSettings: [.enableUpcomingFeature(\"MemberImportVisibility\")]"
 }
 
 write_manifest() {
@@ -56,9 +66,20 @@ for fixture in Tests/Fixtures/Compatibility/*.swift; do
         sed 's/^import Speech$/import AnySpeechRecognizer/' "$fixture" \
             > "$package_dir/Sources/$target/$name.swift"
     done
-    add_target "$name" ""
-    add_target "$name$member_import_suffix" ",
-            swiftSettings: [.enableUpcomingFeature(\"MemberImportVisibility\")]"
+    add_fixture_targets "$name"
+done
+
+for fixture in Tests/Fixtures/PackageOnly/*.swift; do
+    name="$(basename "$fixture" .swift)"
+    if grep -q '^import Speech$' "$fixture"; then
+        echo "error: $fixture must not import Speech" >&2
+        exit 1
+    fi
+    for target in "$name" "$name$member_import_suffix"; do
+        mkdir -p "$package_dir/Sources/$target"
+        cp "$fixture" "$package_dir/Sources/$target/$name.swift"
+    done
+    add_fixture_targets "$name"
 done
 
 write_manifest
@@ -69,6 +90,12 @@ fixture_dir="$(xcrun swift build --package-path "$package_dir" --show-bin-path)"
 for fixture in Tests/Fixtures/Compatibility/*.swift; do
     name="$(basename "$fixture" .swift)"
     "$temporary_dir/Native$name"
+    "$fixture_dir/$name"
+    "$fixture_dir/$name$member_import_suffix"
+done
+
+for fixture in Tests/Fixtures/PackageOnly/*.swift; do
+    name="$(basename "$fixture" .swift)"
     "$fixture_dir/$name"
     "$fixture_dir/$name$member_import_suffix"
 done
