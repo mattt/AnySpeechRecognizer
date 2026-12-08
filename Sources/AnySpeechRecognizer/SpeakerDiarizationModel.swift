@@ -236,15 +236,18 @@ public struct SpeakerDiarizationCapabilities: Sendable, Hashable {
     }
 }
 
-/// A bounded sink that validates diarization results before publishing them to one diarizer.
+/// A sink for diarization results.
+///
+/// The analyzer's sink is bounded, and validates results before publishing them to one diarizer.
 public struct SpeakerDiarizationResultSink: Sendable {
     let publish: @Sendable (SpeakerDiarizer.Result) async throws -> Void
     let volatile: @Sendable (CMTimeRange?) -> Void
 
-    /// Publishes a result. Awaiting the call applies backpressure.
+    /// Publishes a result and waits until the sink accepts it.
     /// - Parameter result: A final or volatile result in source time.
-    /// - Throws: A validation error, ``SpeechRecognitionError/bufferOverflow``,
-    ///   or `CancellationError`.
+    /// - Throws: From the analyzer's sink, a validation error,
+    ///   ``SpeechRecognitionError/bufferOverflow``, or `CancellationError`.
+    ///   From a sink that a caller creates, the error that its closure throws.
     public func emit(_ result: SpeakerDiarizer.Result) async throws {
         try await publish(result)
     }

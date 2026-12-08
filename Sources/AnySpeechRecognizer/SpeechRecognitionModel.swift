@@ -620,12 +620,15 @@ public struct SpeechAnalysisInput: AsyncSequence, Sendable {
             case buffers(any TimedAudioBufferIterator)
         }
 
-        fileprivate let base: Base
+        fileprivate var base: Base
 
         public mutating func next() async throws -> TimedAudioBuffer? {
             switch base {
-            case .branch(let branch): try await branch.next()
-            case .buffers(let iterator): try await iterator.next()
+            case .branch(let branch):
+                return try await branch.next()
+            case .buffers(var iterator):
+                defer { base = .buffers(iterator) }
+                return try await iterator.next()
             }
         }
     }
@@ -654,8 +657,8 @@ private protocol TimedAudioBufferSource: Sendable {
 }
 
 /// An iterator over a caller's buffer sequence with its type erased.
-private protocol TimedAudioBufferIterator: AnyObject {
-    func next() async throws -> TimedAudioBuffer?
+private protocol TimedAudioBufferIterator {
+    mutating func next() async throws -> TimedAudioBuffer?
 }
 
 private struct TimedAudioBuffers<Base: AsyncSequence & Sendable>: TimedAudioBufferSource
@@ -666,28 +669,27 @@ where Base.Element == TimedAudioBuffer {
         Iterator(base: base.makeAsyncIterator())
     }
 
-    final class Iterator: TimedAudioBufferIterator {
+    struct Iterator: TimedAudioBufferIterator {
         var base: Base.AsyncIterator
 
-        init(base: Base.AsyncIterator) {
-            self.base = base
-        }
-
-        func next() async throws -> TimedAudioBuffer? {
+        mutating func next() async throws -> TimedAudioBuffer? {
             try await base.next()
         }
     }
 }
 
-/// A bounded sink that validates results before publishing them to one module.
+/// A sink for recognition results.
+///
+/// The analyzer's sink is bounded, and validates results before publishing them to one module.
 public struct SpeechRecognitionResultSink: Sendable {
     let publish: @Sendable (SpeechRecognitionResult) async throws -> Void
     let volatile: @Sendable (CMTimeRange?) -> Void
 
-    /// Publishes a result. Awaiting the call applies backpressure.
+    /// Publishes a result and waits until the sink accepts it.
     /// - Parameter result: A final or volatile result in source time.
-    /// - Throws: A validation error, ``SpeechRecognitionError/bufferOverflow``,
-    ///   or `CancellationError`.
+    /// - Throws: From the analyzer's sink, a validation error,
+    ///   ``SpeechRecognitionError/bufferOverflow``, or `CancellationError`.
+    ///   From a sink that a caller creates, the error that its closure throws.
     public func emit(_ result: SpeechRecognitionResult) async throws {
         try await publish(result)
     }

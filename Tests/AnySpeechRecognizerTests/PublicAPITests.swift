@@ -696,6 +696,38 @@ private final class SinkRecord: Sendable {
     var volatile: [CMTimeRange?] { state.withLock { $0.volatile } }
 }
 
+/// Buffers whose iterator is a value, so that each copy keeps its own position.
+private struct BufferSequence: AsyncSequence, Sendable {
+    let buffers: [TimedAudioBuffer]
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var remaining: ArraySlice<TimedAudioBuffer>
+
+        mutating func next() async -> TimedAudioBuffer? { remaining.popFirst() }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator { AsyncIterator(remaining: buffers[...]) }
+}
+
+@Test func callerInputIteratorsKeepValueSemantics() async throws {
+    let buffers = (0 ..< 2).map { index in
+        TimedAudioBuffer(
+            buffer: AVAudioPCMBuffer(pcmFormat: preparationFormat, frameCapacity: 1)!,
+            startTime: CMTime(value: CMTimeValue(index), timescale: 16_000)
+        )
+    }
+    var iterator = SpeechAnalysisInput(BufferSequence(buffers: buffers)).makeAsyncIterator()
+    var copy = iterator
+    for buffer in buffers {
+        let next = try await iterator.next()
+        #expect(next?.startTime == buffer.startTime)
+    }
+    let end = try await iterator.next()
+    #expect(end?.startTime == nil)
+    let first = try await copy.next()
+    #expect(first?.startTime == buffers[0].startTime)
+}
+
 @Test func executorsRunWithACallerInputAndClosureSinks() async throws {
     let buffers = (0 ..< 2).map { index in
         let buffer = AVAudioPCMBuffer(pcmFormat: preparationFormat, frameCapacity: 1_600)!
