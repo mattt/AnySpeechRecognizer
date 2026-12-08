@@ -173,6 +173,17 @@ struct CohereExecutorTests {
         #expect(words[2].range.start.seconds >= 4)
     }
 
+    /// The shortest segment that is split becomes two parts of 4 seconds.
+    @Test func splitsEightSeconds() async throws {
+        let engine = T.engine("Well um")
+        engine.endless = 600
+        _ = try await run(
+            try await executor(engine),
+            [try buffer([Float](repeating: 0, count: 8 * 16_000), start: 0)]
+        )
+        #expect(engine.frameCounts == [800, 400, 400])
+    }
+
     /// Segments with an empty transcript publish nothing.
     @Test func publishesNothingForSilence() async throws {
         let received = try await run(
@@ -362,5 +373,112 @@ struct CohereSpeechModelTests {
         #expect(capabilities.dictation == nil)
         #expect(!capabilities.liveInput)
         #expect(capabilities.languageControl)
+    }
+}
+
+struct CohereModelFilesTests {
+    typealias T = CohereTestSupport
+
+    /// A change to a valid file: the file's JSON object, and the path of a value in it.
+    struct Change: Sendable, CustomTestStringConvertible {
+        let file: String
+        let path: [String]
+        let value: any Sendable
+        let problem: String
+        var testDescription: String { "\(path.joined(separator: ".")) = \(value)" }
+
+        init(_ path: String..., value: any Sendable, _ problem: String) {
+            let isTokenizer = path[0] == "tokenizer"
+            file =
+                isTokenizer
+                ? CoreMLCohereEngine.tokenizersName : CoreMLCohereEngine.configurationName
+            self.path = isTokenizer ? ["alignment"] + path.dropFirst() : path
+            self.value = value
+            self.problem = problem
+        }
+    }
+
+    static let changes: [Change] = [
+        Change("context_length", value: 0, "size"),
+        Change("decoder_layers", value: -1, "size"),
+        Change("attention_heads", value: 0, "size"),
+        Change("head_size", value: 0, "size"),
+        Change("encoder_hidden_size", value: 0, "size"),
+        Change("vocabulary_size", value: Int.max, "size"),
+        Change("audio", "subsampling_factor", value: 0, "size"),
+        Change("audio", "subsampling_factor", value: Int.max, "size"),
+        Change("audio", "frames", value: Int.max, "size"),
+        Change("alignment", "classes", value: Int.max, "size"),
+        Change("audio", "subsampling_factor", value: 4, "audio"),
+        Change("audio", "tokens", value: 437, "audio"),
+        Change("audio", "frames", value: 3_500, "audio"),
+        Change("audio", "mel_bins", value: 80, "audio"),
+        Change("audio", "sample_rate", value: 8_000, "audio"),
+        Change("end_token", value: T.endToken + 1, "vocabulary"),
+        Change("prompt", "prefix", value: [Int.max], "vocabulary"),
+        Change("prompt", "modes", value: ["clean": -1], "vocabulary"),
+        Change("prompt", "languages", value: ["en": T.endToken + 1], "vocabulary"),
+        Change("prompt", "automatic_language", value: -1, "vocabulary"),
+        Change("context_length", value: 3, "context"),
+        Change("alignment", "blank", value: 1 << 20, "class"),
+        Change("alignment", "blank", value: -1, "class"),
+        Change("tokenizer", "pieces", value: T.tokenizers.alignment.pieces + ["\u{10000}"], "class"),
+        Change("tokenizer", "unknown", value: -1, "class"),
+        Change("tokenizer", "merges", value: [0, 1, 1 << 20], "class"),
+        Change("alignment", "window_frames", value: -1, "alignment settings"),
+        Change("alignment", "minimum_frames", value: Int.max, "alignment settings"),
+    ]
+
+    /// Loads the test configuration and tokenizers, with a change, from a directory.
+    func load(_ change: Change? = nil) throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "anyspeech-cohere-\(UUID())"
+        )
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fixture = try #require(
+            Bundle.module.url(
+                forResource: "alignment",
+                withExtension: "json",
+                subdirectory: "Fixtures"
+            )
+        )
+        func object(_ data: Data) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        func set(_ value: Any, at path: ArraySlice<String>, in object: inout [String: Any]) throws {
+            let key = try #require(path.first)
+            if path.count > 1 {
+                var child = try #require(object[key] as? [String: Any])
+                try set(value, at: path.dropFirst(), in: &child)
+                object[key] = child
+            } else {
+                #expect(object[key] != nil)
+                object[key] = value
+            }
+        }
+        let files = [
+            CoreMLCohereEngine.configurationName: try object(Data(T.configurationJSON().utf8)),
+            CoreMLCohereEngine.tokenizersName: try #require(
+                try object(Data(contentsOf: fixture))["tokenizers"] as? [String: Any]
+            ),
+        ]
+        for (name, var contents) in files {
+            if let change, change.file == name {
+                try set(change.value, at: change.path[...], in: &contents)
+            }
+            try JSONSerialization.data(withJSONObject: contents)
+                .write(to: directory.appending(path: name))
+        }
+        _ = try CohereModelFiles(directory: directory)
+    }
+
+    @Test func loadsValidFiles() throws { try load() }
+
+    @Test(arguments: changes)
+    func rejectsMalformedFiles(change: Change) throws {
+        let error = #expect(throws: SpeechRecognitionError.self) { try load(change) }
+        #expect(error?.kind == .missingAssets)
+        #expect(error?.message.contains(change.problem) == true)
     }
 }

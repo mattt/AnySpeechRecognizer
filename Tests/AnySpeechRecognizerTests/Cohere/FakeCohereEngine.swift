@@ -128,21 +128,24 @@ enum CohereTestSupport {
 
     /// The real audio and alignment settings, with the fixture's tokenizers.
     static func configuration(context: Int = 512) -> CohereModelConfiguration {
-        let json = """
-            {
-              "context_length": \(context), "decoder_layers": 4, "attention_heads": 8,
-              "head_size": 128, "encoder_hidden_size": 768,
-              "vocabulary_size": \(tokenizers.text.pieces.count), "end_token": \(endToken),
-              "prompt": {"prefix": [100], "modes": {"verbatim": 101, "clean": 102},
-                "languages": {"en": 103, "ja": 104}, "automatic_language": 105},
-              "audio": {"sample_rate": 16000, "mel_bins": 128, "frames": 3501, "tokens": 438,
-                "subsampling_factor": 8, "dither": 1e-05},
-              "alignment": {"classes": \(tokenizers.alignment.pieces.count),
-                "blank": \(alignment.blank), "window_frames": 48, "penalty": 0.05,
-                "minimum_frames": 6}
-            }
-            """
-        return try! CohereModelConfiguration(data: Data(json.utf8))
+        try! CohereModelConfiguration(data: Data(configurationJSON(context: context).utf8))
+    }
+
+    static func configurationJSON(context: Int = 512) -> String {
+        """
+        {
+          "context_length": \(context), "decoder_layers": 4, "attention_heads": 8,
+          "head_size": 128, "encoder_hidden_size": 768,
+          "vocabulary_size": \(endToken + 1), "end_token": \(endToken),
+          "prompt": {"prefix": [100], "modes": {"verbatim": 101, "clean": 102},
+            "languages": {"en": 103, "ja": 104}, "automatic_language": 105},
+          "audio": {"sample_rate": 16000, "mel_bins": 128, "frames": 3501, "tokens": 438,
+            "subsampling_factor": 8, "dither": 1e-05},
+          "alignment": {"classes": \(tokenizers.alignment.pieces.count),
+            "blank": \(alignment.blank), "window_frames": 48, "penalty": 0.05,
+            "minimum_frames": 6}
+        }
+        """
     }
 
     /// The tokens of a text that the fixture's tokenizer can write.

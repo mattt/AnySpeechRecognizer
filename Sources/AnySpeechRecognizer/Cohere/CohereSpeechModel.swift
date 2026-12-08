@@ -14,6 +14,7 @@ import Speech
 ///
 /// The model transcribes audio in segments of up to 35 seconds, cut at quiet points,
 /// and publishes one final result for each segment, with the segment's source range.
+/// A segment without speech gives no result.
 /// Results arrive when a segment is complete: at a cut, at a gap in the input, or at
 /// finalization. The attribute option `audioTimeRange` adds the time of each word, or in
 /// Chinese and Japanese, of each token. Punctuation that stands alone, and all words of a
@@ -322,7 +323,7 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
 }
 
 /// Runs one Cohere Transcribe recognizer for one module: buffers input, transcribes segments,
-/// and publishes one final result per segment.
+/// and publishes one final result per segment that has text.
 actor CohereExecutor: SpeechRecognitionExecutor {
     let model: CohereSpeechModel
     private var recognizer: CohereRecognizer?
@@ -370,15 +371,10 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         let model = model
         let timesWords = options.attributeOptions.contains(.audioTimeRange)
         let loaded = try await Task.detached {
-            let configuration = try CohereModelConfiguration(
-                contentsOf: directory.appending(path: CoreMLCohereEngine.configurationName)
-            )
-            let tokenizers = try CohereTokenizers(
-                contentsOf: directory.appending(path: CoreMLCohereEngine.tokenizersName)
-            )
+            let files = try CohereModelFiles(directory: directory)
             let engine = try CoreMLCohereEngine(
                 directory: directory,
-                configuration: configuration,
+                configuration: files.configuration,
                 encoderComputeUnits: model.encoderComputeUnits.coreML,
                 decoderComputeUnits: model.decoderComputeUnits.coreML,
                 loadsAligner: timesWords
@@ -386,7 +382,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
             return try UncheckedRecognizer(
                 value: CohereRecognizer(
                     engine: engine,
-                    tokenizers: tokenizers,
+                    tokenizers: files.tokenizers,
                     mode: model.transcriptMode,
                     language: model.languageCode,
                     timesWords: timesWords
@@ -484,9 +480,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         guard transcript.reachedContextLimit, samples.count >= CohereSegmenter.splitSamples else {
             return transcript
         }
-        let middle = samples.withUnsafeBufferPointer {
-            CohereSegmenter.quietest(in: $0, range: $0.count / 4 ..< $0.count * 3 / 4)
-        }
+        let middle = samples.withUnsafeBufferPointer { CohereSegmenter.middle(of: $0) }
         return try transcribe(Array(samples[..<middle])).joined(
             with: transcribe(Array(samples[middle...])),
             at: middle

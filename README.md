@@ -373,6 +373,7 @@ which the default, `.verbatim`, keeps.
 The model transcribes audio in segments of up to 35 seconds, cut at quiet points.
 Each segment becomes one final result, when the segment is complete:
 at a cut, at a gap in the input, or at finalization.
+A segment without speech gives no result.
 With `.audioTimeRange`, each word has a time range;
 in Chinese and Japanese, each token of the model's vocabulary has one.
 Punctuation that stands alone has no time,

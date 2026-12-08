@@ -57,6 +57,16 @@ struct CohereRecognizerTests {
         }
     }
 
+    /// A split of a dense segment leaves at least 4 seconds on both sides.
+    @Test(arguments: [8, 9, 12, 35])
+    func splitsIntoLongParts(seconds: Int) {
+        // Equal energies, of which the first is the quietest.
+        let samples = [Float](repeating: 0, count: seconds * 16_000)
+        let middle = samples.withUnsafeBufferPointer { CohereSegmenter.middle(of: $0) }
+        #expect(middle >= CohereSegmenter.minimumSamples)
+        #expect(samples.count - middle >= CohereSegmenter.minimumSamples)
+    }
+
     /// The prompt holds the transcript mode and the language.
     @Test func promptsWithModeAndLanguage() throws {
         for (mode, language, prompt) in [

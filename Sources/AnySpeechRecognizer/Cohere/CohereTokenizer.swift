@@ -93,6 +93,69 @@ struct CohereModelConfiguration: Decodable, Sendable, Equatable {
     }
 }
 
+/// The JSON files of a converted Cohere Transcribe model, which are valid once loaded,
+/// so that the code that uses them needs no checks of its own.
+struct CohereModelFiles: Sendable {
+    let configuration: CohereModelConfiguration
+    let tokenizers: CohereTokenizers
+
+    /// The largest size that a configuration can have, far above any model's,
+    /// which keeps allocations small and token IDs in the range of `Int32`.
+    static let maximumSize = 1 << 20
+
+    init(directory: URL) throws {
+        configuration = try CohereModelConfiguration(
+            contentsOf: directory.appending(path: CoreMLCohereEngine.configurationName)
+        )
+        tokenizers = try CohereTokenizers(
+            contentsOf: directory.appending(path: CoreMLCohereEngine.tokenizersName)
+        )
+        if let problem = problem() {
+            throw SpeechRecognitionError.missingAssets(
+                "The Cohere Transcribe files in \(directory.path) are invalid: \(problem)."
+            )
+        }
+    }
+
+    private func problem() -> String? {
+        let (audio, alignment, prompt) = (
+            configuration.audio, configuration.alignment, configuration.prompt
+        )
+        let sizes = [
+            configuration.contextLength, configuration.decoderLayers,
+            configuration.attentionHeads, configuration.headSize,
+            configuration.encoderHiddenSize, configuration.vocabularySize,
+            audio.frames, audio.tokens, audio.subsamplingFactor, alignment.classes,
+        ]
+        guard sizes.allSatisfy((1 ... Self.maximumSize).contains) else {
+            return "a size is out of range"
+        }
+        guard audio.sampleRate == ParakeetMelFrontend.sampleRate,
+            audio.melBins == ParakeetMelFrontend.melBinCount,
+            audio.frames
+                == ParakeetMelFrontend(windowSamples: CohereSegmenter.maximumSamples).frameCount,
+            audio.tokens == configuration.tokenCount(frames: audio.frames)
+        else { return "the audio settings are not supported" }
+        let tokens =
+            prompt.prefix + prompt.modes.values + prompt.languages.values
+            + [prompt.automaticLanguage, configuration.endToken]
+        guard tokens.allSatisfy((0 ..< configuration.vocabularySize).contains) else {
+            return "a token is not in the vocabulary"
+        }
+        // The mode and the language follow the prefix.
+        guard prompt.prefix.count + 2 < configuration.contextLength else {
+            return "the prompt does not fit the context"
+        }
+        guard (0 ..< alignment.classes).contains(alignment.blank),
+            tokenizers.alignment.encodes(within: 0 ..< alignment.classes)
+        else { return "an alignment label is not a class" }
+        guard (0 ... audio.frames).contains(alignment.windowFrames),
+            (0 ... audio.frames).contains(alignment.minimumFrames)
+        else { return "the alignment settings are out of range" }
+        return nil
+    }
+}
+
 /// The text and alignment tokenizers of a converted Cohere Transcribe model,
 /// as `Tools/CohereConversion/convert.py` writes them to `tokenizers.json`.
 struct CohereTokenizers: Decodable, Sendable {
@@ -238,6 +301,13 @@ struct CohereBPE: Decodable, Sendable {
             merges[pair] = Merge(rank: rank, id: flat[3 * rank + 2])
         }
         self.merges = merges
+    }
+
+    /// Whether every ID that `encode(_:)` can return is in a range.
+    func encodes(within range: Range<Int>) -> Bool {
+        range.contains(unknown) && scalarIDs.values.allSatisfy(range.contains)
+            && byteIDs.values.allSatisfy(range.contains)
+            && merges.values.allSatisfy { range.contains($0.id) }
     }
 
     /// Whether a token is one byte of a character that has no piece.

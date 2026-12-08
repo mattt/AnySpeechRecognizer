@@ -47,15 +47,6 @@ final class CohereRecognizer {
             repeating: 0,
             count: ParakeetMelFrontend.melBinCount * frontend.frameCount
         )
-        guard configuration.audio.frames == frontend.frameCount,
-            configuration.audio.melBins == ParakeetMelFrontend.melBinCount,
-            configuration.audio.sampleRate == ParakeetMelFrontend.sampleRate,
-            prompt.count < configuration.contextLength
-        else {
-            throw SpeechRecognitionError.missingAssets(
-                "The Cohere Transcribe configuration is not supported."
-            )
-        }
     }
 
     /// Transcribes up to 35 seconds of 16 kHz samples.
@@ -128,6 +119,14 @@ enum CohereSegmenter {
     static func boundary(in samples: UnsafeBufferPointer<Float>) -> Int {
         let end = min(maximumSamples, samples.count - minimumSamples)
         return quietest(in: samples, range: end - searchSamples ..< end)
+    }
+
+    /// The sample at which to split a segment of at least `splitSamples` in two: a quiet point
+    /// in the middle half that leaves `minimumSamples` on both sides.
+    static func middle(of samples: UnsafeBufferPointer<Float>) -> Int {
+        let start = max(samples.count / 4, minimumSamples)
+        let end = min(samples.count * 3 / 4, samples.count - minimumSamples)
+        return quietest(in: samples, range: start ..< end)
     }
 
     /// The start of the window with the least energy in a range, or the middle of a short range.
