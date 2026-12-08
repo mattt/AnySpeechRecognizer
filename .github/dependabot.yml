@@ -8,6 +8,7 @@ updates:
   # the limit of 0 turns off version updates.
   - package-ecosystem: "uv"
     directories:
+      - "/Tools/CohereConversion"
       - "/Tools/ParakeetConversion"
       - "/Tools/QwenConversion"
       - "/Tools/SortformerConversion"

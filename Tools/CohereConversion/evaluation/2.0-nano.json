@@ -1,0 +1,31 @@
+{
+  "description": "Error counts, real-time factor, and peak memory that `Tools/natural-speech-eval.py score` printed for the runs `swift-2.0-nano` (the Swift runtime with build/2.0-nano, file mode, automatic language) and `transformers-2.0-nano` (reference_runs.py). The keys and fields follow the score command's results/asr.json, so a new score output can replace this file.",
+  "date": "2026-12-08",
+  "machine": "Apple M4 Max, macOS 27.0.1 (26A434)",
+  "conditions": "Each file ran in its own process, so the real-time factors include the slow first prediction. Other jobs used the Mac.",
+  "peakFootprintMB": 560,
+  "footprint": "The peak physical footprint of one hear evaluate process on a 309-second file.",
+  "sets": {
+    "ls-clean-utt": "LibriSpeech test-clean utterances, word error rate",
+    "ls-other-utt": "LibriSpeech test-other utterances, word error rate",
+    "ls-clean-long": "LibriSpeech test-clean, 3 to 8 minute files, word error rate",
+    "ls-other-long": "LibriSpeech test-other, 3 to 8 minute files, word error rate",
+    "fleurs-de": "FLEURS de_de, first 100 test files, word error rate",
+    "fleurs-fr": "FLEURS fr_fr, first 100 test files, word error rate",
+    "fleurs-ja": "FLEURS ja_jp, first 100 test files, character error rate"
+  },
+  "results": {
+    "swift-2.0-nano/ls-clean-utt": {"files": 252, "basic": {"N": 5369, "S": 85, "D": 13, "I": 6}, "analysisRTF": 0.0936, "peakMB": 1512},
+    "swift-2.0-nano/ls-other-utt": {"files": 281, "basic": {"N": 5178, "S": 137, "D": 25, "I": 11}, "analysisRTF": 0.1203, "peakMB": 1566},
+    "swift-2.0-nano/ls-clean-long": {"files": 6, "basic": {"N": 5177, "S": 59, "D": 8, "I": 2}, "analysisRTF": 0.0191, "peakMB": 1509},
+    "swift-2.0-nano/ls-other-long": {"files": 6, "basic": {"N": 5216, "S": 97, "D": 7, "I": 11}, "analysisRTF": 0.0216, "peakMB": 1510},
+    "swift-2.0-nano/fleurs-de": {"files": 100, "basic": {"N": 2369, "S": 65, "D": 14, "I": 11}, "analysisRTF": 0.0586, "peakMB": 1510},
+    "swift-2.0-nano/fleurs-fr": {"files": 100, "basic": {"N": 2596, "S": 114, "D": 22, "I": 9}, "analysisRTF": 0.0793, "peakMB": 1512},
+    "swift-2.0-nano/fleurs-ja": {"files": 100, "basic": {"N": 5048, "S": 161, "D": 44, "I": 18}, "analysisRTF": 0.0614, "peakMB": 1511},
+    "transformers-2.0-nano/ls-clean-utt": {"files": 252, "basic": {"N": 5369, "S": 85, "D": 13, "I": 6}},
+    "transformers-2.0-nano/ls-other-utt": {"files": 281, "basic": {"N": 5178, "S": 138, "D": 25, "I": 11}},
+    "transformers-2.0-nano/fleurs-de": {"files": 100, "basic": {"N": 2369, "S": 66, "D": 14, "I": 11}},
+    "transformers-2.0-nano/fleurs-fr": {"files": 100, "basic": {"N": 2596, "S": 115, "D": 21, "I": 9}},
+    "transformers-2.0-nano/fleurs-ja": {"files": 100, "basic": {"N": 5048, "S": 161, "D": 44, "I": 18}}
+  }
+}

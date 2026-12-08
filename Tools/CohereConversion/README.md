@@ -1,0 +1,297 @@
+# Cohere Transcribe conversion
+
+This maintainer tool converts Cohere's Transcribe 2 checkpoints to Core ML
+for AnySpeechRecognizer's `CohereSpeechModel`,
+which transcribes files and reports word times.
+It also packages a verified conversion for Hugging Face
+and checks the package before a maintainer uploads it.
+The tool is not part of the Swift package products, and it never uploads.
+
+## Source
+
+| Variant | Checkpoint | Status |
+| --- | --- | --- |
+| `2.0-nano` | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) at `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8` | Converted and verified; not published |
+| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified; not published |
+
+The converter loads the checkpoints with transformers,
+whose `CohereAsrV2ForConditionalGeneration` first shipped in 5.27.0,
+and traces its own wrappers around the checkpoint's modules.
+It does not run code from the checkpoints' repositories.
+The two models have the same tensor interface
+except for the number of decoder layers (4 in Nano, 8 in 2.0)
+and the width of the encoder's hidden states (768 in Nano, 1,280 in 2.0).
+Revisions are defined in `cohere.py`.
+
+## Outputs
+
+`convert.py` writes one directory per variant, `build/<variant>/`:
+
+| File | Contents | `2.0-nano` | `2.0` |
+| --- | --- | --- | --- |
+| `AudioEncoder.mlmodelc` | Audio encoder for one 35-second window, and the keys and values of the decoder's cross-attention | 735 MB | 1,998 MB |
+| `TextDecoder.mlmodelc` | Text decoder for one token, with a 512-token KV cache in Core ML states | 152 MB | 152 MB |
+| `WordAligner.mlmodelc` | Word timestamp (CTC) head and word boundary head | 54 MB | 85 MB |
+| `tokenizers.json` | The text and alignment tokenizers | 1 MB | 1 MB |
+| `cohere_transcribe_config.json` | Prompt token IDs, languages, and audio and alignment settings | < 1 MB | < 1 MB |
+| `conversion.json` | Source, tool versions, settings, and the size and SHA-256 digest of every file | < 1 MB | < 1 MB |
+| `README.md` | Model card with the license and attribution | < 1 MB | < 1 MB |
+
+Each variant has a default weight format, which is the form to publish:
+float16 for `2.0-nano`, and int8 for `2.0`.
+`--weights` selects the other one, and `convert.py` then writes `build/<variant>-<weights>`.
+
+int8 weights are linear symmetric, with one scale per output channel,
+for encoder and decoder tensors of 2,048 or more elements.
+The decoder's token embedding table, which the output head shares,
+and the rotary tables stay float16.
+The word aligner is float32 in both formats.
+See [int8 and float16](#int8-and-float16) for the choice.
+
+### Tensor interface
+
+The models are ML programs with an iOS 18 and macOS 15 deployment target,
+which stateful models need.
+Every shape is fixed.
+L is the number of decoder layers and D the width of the encoder.
+
+| Model | Inputs | Outputs | States |
+| --- | --- | --- | --- |
+| Encoder | `mel` Float32 [1, 128, 3501], `mel_length` Int32 [1] | `cross_keys` and `cross_values` Float16 [L, 8, 438, 128], `timestamp_states` and `boundary_states` Float32 [1, 438, D] | None |
+| Decoder | `input_ids` Int32 [1, 1], `position_ids` Int32 [1], `causal_mask` Float32 [1, 1, 1, 512], `cross_mask` Float32 [1, 1, 1, 438] | `token_ids` Int32 [1, 1] | For each layer, `key_cache_<n>` and `value_cache_<n>` Float16 [1, 4, 512, 128], and `cross_key_<n>` and `cross_value_<n>` Float16 [1, 8, 438, 128] |
+| Word aligner | `timestamp_states` and `boundary_states` Float32 [1, 438, D], `mel` and `mel_length` as for the encoder | `ctc_logits` Float32 [438, 14965], `boundary_logits` Float32 [3501, 2] | None |
+
+The encoder takes log-mel features with the frames after `mel_length` set to zero.
+It masks the padding after each convolution and in attention, as transformers does,
+so the padding does not change the valid rows.
+
+One encoder pass serves the transcript and the word times.
+The caller copies `cross_keys` and `cross_values` into the decoder's states
+once for each segment, and the decoder reads them at each step.
+The two other outputs are the hidden states
+of the layers that the word timestamp and word boundary heads read.
+
+The decoder writes the key and value of its token at `position_ids`
+and attends over the cache with `causal_mask`,
+an additive mask that is 0 where the token may attend and -10,000 elsewhere.
+`cross_mask` masks the encoder's padding in the same way.
+`token_ids` holds the greedy next token.
+
+## Setup
+
+Requirements:
+
+- macOS on Apple silicon with Xcode, for `xcrun coremlcompiler`.
+- [uv](https://docs.astral.sh/uv/).
+- Disk space for the checkpoints (4.9 GB for both) and the outputs.
+
+```sh
+cd Tools/CohereConversion
+uv sync
+```
+
+The lock file pins Python 3.12, PyTorch 2.8.0, transformers 5.27.0,
+coremltools 9.0, and NumPy 2.3.5.
+coremltools 9.0 warns that it has not tested PyTorch 2.8,
+but transformers 5.27 imports a module that PyTorch 2.7 lacks.
+Set `COHERE_BUILD_DIR` to keep checkpoints, outputs, and reports outside `build/`.
+
+## Convert
+
+```sh
+uv run python convert.py --variant 2.0-nano
+uv run python convert.py --variant 2.0
+```
+
+The first run of each variant downloads its checkpoint to `build/cache/`.
+On an M4 Max with macOS 27.0.1, with the checkpoint downloaded,
+the Nano conversion took about 20 s and the 2.0 conversion 132 s.
+
+## Verify
+
+```sh
+uv run python verify.py --variant 2.0-nano
+uv run python verify.py --variant 2.0-nano --backends wrapper
+uv run python verify.py --variant 2.0-nano --artifacts build/2.0-nano-int8
+uv run python verify.py --variant 2.0-nano --encoder-units CPU_AND_NE --decoder-units CPU_AND_NE
+```
+
+The fixtures are the checkpoint's 28 test clips, two in each of the 14 languages.
+`--audio` adds files.
+For each fixture, the verifier checks:
+
+1. **Encoder.** The cross-attention keys and values of the valid tokens against transformers.
+2. **Decoder.** With the reference keys and values,
+   the greedy token after each prefix of `generate()`'s output (teacher forcing).
+3. **Transcripts.** Greedy decoding with the converted encoder and decoder
+   against `generate()`, token for token.
+4. **Word times.** transformers' word alignment with the converted models' outputs,
+   for the reference transcript, against the same method with the reference logits.
+
+`--backends wrapper` runs the traced PyTorch wrappers instead of Core ML,
+which separates wrapper error from conversion error.
+The report is `build/reports/verify-<directory>.json`.
+
+### Results
+
+Observed on December 8, 2026, on an M4 Max with macOS 27.0.1.
+transformers itself reproduced the checkpoint's expected transcript for all 28 Nano clips.
+The word times are for 953 words with Nano and 942 with 2.0.
+
+| Artifacts | Encoder / decoder units | Key cosine, mean / min | Teacher-forced tokens | Identical transcripts | Word times identical / within 20 ms |
+| --- | --- | --- | --- | --- | --- |
+| Nano, PyTorch wrappers | | 1.0000 / 1.0000 | 2,050 / 2,050 | 28 / 28 | 953 / 953 |
+| Nano, int8 | GPU / CPU | 0.9992 / 0.404 | 2,049 / 2,050 | 26 / 28 | 933 / 949 |
+| Nano, int8 | Neural Engine / Neural Engine | 0.9967 / 0.353 | 2,049 / 2,050 | 26 / 28 | 926 / 942 |
+| Nano, float16 | GPU / CPU | 0.9999 / 0.488 | 2,049 / 2,050 | 28 / 28 | 951 / 953 |
+| Nano, float16 | Neural Engine / Neural Engine | 0.9965 / 0.352 | 2,049 / 2,050 | 28 / 28 | 925 / 941 |
+| 2.0, int8 | GPU / CPU | 0.9941 / 0.158 | 2,055 / 2,056 | 26 / 28 | 915 / 929 |
+| 2.0, float16 | GPU / CPU | 0.9999 / 0.684 | 2,056 / 2,056 | 25 / 28 | 936 / 940 |
+
+The two transcripts that differ with Nano int8 have "immigrant" for "émigrant" in French
+and a comma for a full stop in Chinese.
+A few encoder tokens deviate strongly in every conversion, as the minimum cosines show.
+
+### Test fixtures
+
+Two scripts write what transformers computes for generated signals and logits
+into the fixtures of the Swift tests:
+
+```sh
+uv run python mel_reference.py ../../Tests/AnySpeechRecognizerTests/Cohere/Fixtures/audio.json
+uv run python alignment_reference.py ../../Tests/AnySpeechRecognizerTests/Cohere/Fixtures/alignment.json
+```
+
+The Swift word aligner gives exactly transformers' results for every case in the fixture:
+the words and labels of 37 texts, 278 timed texts
+(188 with refined boundaries, 22 that fall back to CTC times, and 68 that cannot be aligned),
+and 40 boundary placements.
+
+### Reference runs
+
+`reference_runs.py` transcribes a subset of `Tools/natural-speech-eval.py`
+with the transformers model and writes runs that its `score` command reads:
+
+```sh
+uv run python reference_runs.py --root /tmp/natural-eval --set fleurs-de --variant 2.0-nano --threads 4
+```
+
+The [README](../../README.md#accuracy-and-performance) has the error rates.
+`evaluation/` has the counts behind them, with one file for each conversion.
+
+## Findings
+
+These are from macOS 27.0.1, Xcode 27.2, and coremltools 9.0.
+Other jobs used this Mac during the measurements, so treat the times as rough.
+
+- **Window.** The encoder has one fixed window of 35 seconds, the model's longest segment.
+  With Nano in float16, one pass took 46 ms on the GPU,
+  and an encoder for 10 seconds took 18 ms.
+  A 5-second clip therefore costs about 27 ms more than it would with a shorter window.
+  That is little beside loading the model,
+  so the converter does not make an encoder for each of several lengths.
+- **Neural Engine.** `MLComputePlan` places all but 4 of the Nano encoder's 2,916 operations
+  and all but 21 of the int8 decoder's 590 on the Neural Engine.
+  The encoder is about as fast there as on the GPU (49 ms against 58 ms with int8),
+  but it took about 14 s to load, and its keys are less exact (see the table).
+  The transcript counts were the same, and the word times slightly worse,
+  so the runtime uses the GPU for the encoder by default.
+  2.0 was not tested on the Neural Engine.
+- **Decoder block.** A Nano decoder step of one token took 2.0 ms on the CPU, 2.5 ms on the GPU,
+  and 3.7 ms on the Neural Engine, in float16.
+  A block of 8 tokens took 3.4 to 4.0 ms.
+  The prompt has 6 tokens, so a longer block saves nothing,
+  and the runtime runs the decoder on the CPU by default.
+- **Float16 overflow.** The residual streams reach about 900,
+  and their squares in RMSNorm overflow float16.
+  The wrapper divides each row by its largest magnitude first.
+- **Embedding table.** With the shared token embedding and output head in int8,
+  the Nano decoder on the CPU got one of 171 teacher-forced tokens wrong,
+  and with the table in float16, none.
+  The table costs 16 MB.
+- **Word aligner.** It stays in float32, as transformers keeps it,
+  because its norms sum over every mel frame.
+  It returns logits because a log-softmax on the GPU was minus infinity for most classes.
+- **coremltools.** The Python binding of coremltools 9.0 frees a prediction's input arrays
+  on a background thread without Python's lock, which crashed the verifier.
+  `verify.py` keeps the arrays until it exits.
+
+### int8 and float16
+
+The first encoder prediction in each process is slow on the GPU,
+because MPSGraph unpacks int8 weights:
+about 1.7 s with Nano and 9 to 13 s with 2.0,
+against about 0.4 s and 2.5 s in float16.
+Later predictions do not repeat this work.
+int8 halves the size of the files.
+Nano is small in float16, starts faster, and matched every transcript in the verification,
+so its default is float16.
+2.0 needs 4.3 GB in float16, so its default is int8.
+
+Each time below is one run of the release build of `hear evaluate` with word times,
+and includes loading.
+Peak memory is resident memory, which includes mapped weights, and then physical footprint.
+
+| Conversion | 309 s file | 26 s file | Peak resident | Peak footprint |
+| --- | --- | --- | --- | --- |
+| Nano, int8 | 8.3 s | 2.5 s | 1.11 GB | 0.58 GB |
+| Nano, float16 | 6.1 s | 1.0 s | 1.51 GB | 0.56 GB |
+| 2.0, int8 | 31.9 s | 11.7 s | 4.34 GB | 9.26 GB |
+| 2.0, float16 | 28.4 s | 3.5 s | 8.12 GB | 9.06 GB |
+
+A second run of the 309 s file with 2.0 in float16 took 19.1 s.
+
+## Package and upload
+
+The conversions are meant for the repositories
+`mattt/cohere-transcribe-2.0-nano-coreml` and `mattt/cohere-transcribe-2.0-coreml`.
+
+```sh
+uv run python package.py --variant 2.0-nano --output /tmp/cohere-2.0-nano-publish
+uv run python upload_dry_run.py --variant 2.0-nano --package /tmp/cohere-2.0-nano-publish
+
+uv run python package.py --variant 2.0 --output /tmp/cohere-2.0-publish
+uv run python upload_dry_run.py --variant 2.0 --package /tmp/cohere-2.0-publish
+```
+
+`package.py` packages the variant's default weights.
+`--weights` selects the others, from `build/<variant>-<weights>`
+with `evaluation/<variant>-<weights>.json`.
+
+`package.py` copies the models, tokenizers, and configuration from `build/<variant>`
+after it checks their sizes and digests against that directory's `conversion.json`.
+It adds:
+
+| File | Contents |
+| --- | --- |
+| `LICENSE` | The terms of the Apache License, Version 2.0. The source repositories have no license file. |
+| `NOTICE` | The source and revision, the credit, and the changes, as section 4(b) of the License requires. |
+| `README.md` | The model card, with the evaluation from `evaluation/<variant>.json` and the verification from `build/reports/verify-<variant>.json`. |
+| `conversion.json` | The conversion record, with the size and SHA-256 digest of every file except itself and the card. |
+
+`upload_dry_run.py` re-hashes every listed file, rejects unlisted files,
+checks the license, the notice, and the card,
+and prints the `hf` commands for a maintainer to run.
+
+After the upload, pin the runtime's manifest to the uploaded commit
+from the repository root.
+Pass every published variant, because the generator replaces the whole file.
+
+```sh
+uv run Tools/make-cohere-manifest.py 2.0-nano@<commit> 2.0@<commit> \
+    > Sources/AnySpeechRecognizer/Cohere/CohereModelManifest+BuiltIn.swift
+mise run format
+```
+
+The generator reads sizes and digests from the Hugging Face API without downloading weights.
+Without arguments, it writes a table without manifests, which is the state before the upload.
+
+## License and attribution
+
+The code in this directory is licensed under the Apache License, Version 2.0.
+The wrappers in `cohere.py` reimplement forward passes of transformers'
+`CohereAsrV2ForConditionalGeneration`, also licensed under the Apache License, Version 2.0.
+
+Cohere Transcribe 2 is licensed under the Apache License, Version 2.0.
+Each output's `README.md`, `conversion.json`, and model metadata contain the attribution
+that `cohere.py` defines.
