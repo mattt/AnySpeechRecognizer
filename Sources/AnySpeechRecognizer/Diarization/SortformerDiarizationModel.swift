@@ -91,7 +91,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
 
     /// Thresholds and durations that turn frame probabilities into speaker segments,
     /// as in NeMo's diarization post-processing.
-    public struct PostProcessing: Sendable, Hashable {
+    public struct PostProcessing: Codable, Sendable, Hashable {
         /// The probability above which a speaker starts speaking.
         public var onset: Float
         /// The probability below which a speaker stops speaking.

@@ -862,3 +862,17 @@ private let sampleDiagnostics = SpeechRecognitionDiagnostics(
         #expect(try JSONDecoder().decode(SpeechRecognitionDiagnostics.self, from: data) == value)
     }
 }
+
+@Test func postProcessingRoundTripsThroughJSON() throws {
+    let postProcessing = SortformerDiarizationModel.PostProcessing(
+        onset: 0.7,
+        offset: 0.4,
+        padOnset: 0.1,
+        padOffset: 0.2,
+        minimumSpeechDuration: 0.3,
+        minimumGapDuration: 0.6
+    )
+    let data = try JSONEncoder().encode(postProcessing)
+    let decoded = try JSONDecoder().decode(SortformerDiarizationModel.PostProcessing.self, from: data)
+    #expect(decoded == postProcessing)
+}
