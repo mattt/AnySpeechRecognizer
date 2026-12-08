@@ -7,7 +7,8 @@ import Synchronization
 ///
 /// The producer waits for capacity, so the slowest module paces input.
 /// Pulling a buffer marks its source range pulled for that module.
-/// The consumer has processed the buffer when it asks for more input or stops reading.
+/// The consumer has processed the buffer when it asks for more input
+/// or returns from analysis.
 /// Each input operation ends with a boundary, which only segment-aware consumers observe.
 final class AudioBranch: Sendable {
     struct Item: @unchecked Sendable {
@@ -286,7 +287,7 @@ final class AudioBranch: Sendable {
         }
     }
 
-    /// Records that the consumer stopped reading without an error.
+    /// Records that the consumer returned from analysis without an error.
     /// If input has ended, waits for audio that it did not pull fail.
     func consumerStopped() {
         state.withLock { state in

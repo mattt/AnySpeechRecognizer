@@ -529,7 +529,7 @@ let transcriber = SpeechTranscriber(model: ExampleModel(), reportingOptions: [.v
 so the executor applies them when its input reaches them.
 The analyzer calls the executor's `finalize(through:)`
 only after the executor pulls input through that time
-and then asks for more or stops reading.
+and then asks for more input or returns from `analyze(_:results:)`.
 An executor that handles each buffer before it asks for the next one
 has then handled all the audio to finalize.
 
