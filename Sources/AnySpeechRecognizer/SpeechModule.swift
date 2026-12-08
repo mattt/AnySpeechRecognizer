@@ -51,8 +51,11 @@ extension SpeechModuleResult {
 
 /// Process-wide model retention control.
 public enum SpeechModels {
-    /// Releases models retained by ``SpeechAnalyzer/Options/ModelRetention/processLifetime``
-    /// or ``SpeechAnalyzer/Options/ModelRetention/lingering`` once they are no longer in use.
+    /// Releases the Apple models that an analyzer's options retain,
+    /// once they are no longer in use.
+    ///
+    /// This method has no effect on the package's own models,
+    /// which load for each analyzer and unload with it.
     public static func endRetention() async {
         await Speech.SpeechModels.endRetention()
         await ModelRetention.shared.endRetention()
