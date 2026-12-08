@@ -116,9 +116,10 @@ struct QwenExecutorTests {
         continuation.finish()
         await preloaded.publishing.wait()
         let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
-        // Release the publication once the finalization waits or has reached the executor.
+        // Release the publication, and so the append, once the finalization waits for the append
+        // or has ended without it.
         await eventually {
-            if await preloaded.finalizing.isOpen { return true }
+            if await preloaded.finalized.isOpen { return true }
             return await preloaded.branch?.waiterCount == 1
         }
         await preloaded.release.open()
@@ -132,11 +133,14 @@ struct QwenExecutorTests {
         let (executor, _) = await executor(scripts: [T.englishReply])
         let received = Received()
         let publishing = Gate()
-        let release = Gate()
+        let releases = [Gate(), Gate()]
         let sink = SpeechRecognitionResultSink(emit: { result in
-            received.results.withLock { $0.append(result) }
-            await publishing.open()
-            await release.wait()
+            let index = received.results.withLock {
+                $0.append(result)
+                return $0.count - 1
+            }
+            if index == 0 { await publishing.open() }
+            if index < releases.count { await releases[index].wait() }
         })
         let audio = try buffer([Float](repeating: 0.1, count: 150 * 16_000), start: 0)
         let branch = AudioBranch(format: AudioFormats.monoFloat16k)
@@ -145,12 +149,16 @@ struct QwenExecutorTests {
         }
         try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
         await publishing.wait()
-        // The append has cut its first segment. The finalization cuts the second, then waits
-        // for the first to be published.
-        let buffered = await executor.bufferedCount
+        // The append has cut the first segment. The finalization cuts the second,
+        // and waits while the append publishes the first.
+        let afterFirst = await executor.bufferedCount
         let finalization = Task { try await executor.finalize(through: audio.endTime) }
-        await eventually { await executor.bufferedCount < buffered }
-        await release.open()
+        await eventually { await executor.bufferedCount < afterFirst }
+        // The append cuts the third segment while the finalization publishes the second.
+        let afterSecond = await executor.bufferedCount
+        await releases[0].open()
+        await eventually { await executor.bufferedCount < afterSecond }
+        await releases[1].open()
         try await finalization.value
         branch.finish()
         try await analysis.value
@@ -205,7 +213,7 @@ private actor PreloadedExecutor: SpeechRecognitionExecutor {
     let base: QwenExecutor
     let publishing = Gate()
     let release = Gate()
-    let finalizing = Gate()
+    let finalized = Gate()
     private(set) var branch: AudioBranch?
 
     init(base: QwenExecutor) { self.base = base }
@@ -228,8 +236,8 @@ private actor PreloadedExecutor: SpeechRecognitionExecutor {
     }
 
     func finalize(through time: CMTime) async throws {
-        await finalizing.open()
         try await base.finalize(through: time)
+        await finalized.open()
     }
 
     func cancel() async {
