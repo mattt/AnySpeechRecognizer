@@ -14,8 +14,10 @@ when you change the import statement:
 The default backend is Apple's Speech framework.
 The package also has its own runtime for NVIDIA's
 [Parakeet TDT](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) models on Core ML,
-with file and live input, volatile results, and word timing.
-To use it, pass a model instead of a locale when you create the transcriber:
+with file and live input, volatile results, and word timing,
+and runtimes for Alibaba's [Qwen3-ASR](#qwen3-asr)
+and Cohere's [Transcribe 2](#cohere-transcribe) models, which transcribe files.
+To use Parakeet, pass a model instead of a locale when you create the transcriber:
 
 ```diff
   let transcriber = SpeechTranscriber(
@@ -27,7 +29,7 @@ To use it, pass a model instead of a locale when you create the transcriber:
   )
 ```
 
-Asset installation, analysis, and results use the same API for both backends.
+Asset installation, analysis, and results use the same API for every backend.
 `SpeakerDiarizer`, which is exclusive to this package, identifies who speaks when
 with NVIDIA's Streaming Sortformer model, on the same timeline as the transcriber.
 The package does not implement the older `SFSpeechRecognizer` API.
@@ -37,7 +39,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 - Swift 6.2 or later, with Xcode 26.1 or later
   (the Speech SDK in Xcode 26.0 does not build the package)
 - macOS 26 or later, or iOS 26 or later
-- Apple silicon for the Parakeet and Sortformer models
+- Apple silicon for the Core ML models
 
 ## Installation
 
@@ -212,17 +214,17 @@ or the OS 27 capture and asset input providers.
 
 ## Backends
 
-| Capability | Apple | Parakeet | Qwen3-ASR |
-| --- | --- | --- | --- |
-| `SpeechTranscriber` | Yes | Yes | Yes |
-| `DictationTranscriber`, `SpeechDetector` | Yes | No | No |
-| Live input and volatile results | Yes | Yes | No; live input gives final results per segment |
-| Fast results | Yes | Yes, with less right context | No |
-| Alternatives, etiquette replacement | Yes | No | No |
-| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range |
-| Confidence | Yes | Yes, the geometric mean of token probabilities | No |
-| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced |
-| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache |
+| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe |
+| --- | --- | --- | --- | --- |
+| `SpeechTranscriber` | Yes | Yes | Yes | Yes |
+| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No |
+| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment |
+| Fast results | Yes | Yes, with less right context | No | No |
+| Alternatives, etiquette replacement | Yes | No | No | No |
+| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames |
+| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No |
+| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set |
+| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache |
 
 Requests for an unsupported module or option fail before the analyzer reads audio.
 
@@ -329,12 +331,71 @@ Both models run on the GPU; Core ML cannot build the decoder for the Neural Engi
 While it transcribes, a Mac needs about 1.7 GB of memory for 0.6B and 4.4 GB for 1.7B,
 for a 10-second file as for a 36-minute meeting.
 
+### Cohere Transcribe
+
+`CohereSpeechModel` runs Cohere's
+[Transcribe 2 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano)
+(`.transcribe2Nano`, the default) or
+[Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (`.transcribe2`)
+on Core ML for file transcription with word timing.
+It recognizes 14 languages: Arabic, Chinese, Dutch, English, French, German, Greek,
+Italian, Japanese, Korean, Polish, Portuguese, Spanish, and Vietnamese.
+
+The conversions are published at
+[mattt/cohere-transcribe-2.0-nano-coreml](https://huggingface.co/mattt/cohere-transcribe-2.0-nano-coreml)
+and [mattt/cohere-transcribe-2.0-coreml](https://huggingface.co/mattt/cohere-transcribe-2.0-coreml),
+and `AssetInventory` installs and verifies their pinned files as it does Parakeet's:
+
+```swift
+let transcriber = SpeechTranscriber(
+    model: CohereSpeechModel(
+        language: Locale.Language(identifier: "de")  // or nil to detect it
+    ),
+    transcriptionOptions: [],
+    reportingOptions: [],
+    attributeOptions: [.audioTimeRange]
+)
+```
+
+To use a conversion that you make with [`Tools/CohereConversion`](Tools/CohereConversion),
+pass its output directory as `assets: .directory(url)`.
+
+Set the language of recordings shorter than 4 seconds:
+the model card advises against automatic detection for them.
+`transcriptMode: .clean` leaves out fillers and repetitions,
+which the default, `.verbatim`, keeps.
+
+The model transcribes audio in segments of up to 35 seconds, cut at quiet points.
+Each segment becomes one final result, when the segment is complete:
+at a cut, at a gap in the input, or at finalization.
+A segment without speech gives no result.
+With `.audioTimeRange`, each word has a time range;
+in Chinese and Japanese, each token of the model's vocabulary has one.
+Punctuation that stands alone has no time,
+and no word does in a segment whose speech is too fast to align.
+Requests for volatile or fast results, confidence, or dictation
+fail with `SpeechRecognitionError.unsupportedConfiguration` before the analyzer reads audio.
+
+By default, the encoder runs on the GPU and the decoder on the CPU.
+The published conversions store Nano's encoder and decoder in float16
+and those of Transcribe 2 in int8:
+
+| Model | Files | Peak memory on a Mac | First segment in a process |
+| --- | --- | --- | --- |
+| Nano | 0.94 GB | about 0.6 GB (1.6 GB resident) | about 0.4 seconds longer |
+| Transcribe 2 | 2.24 GB | about 9 GB (4.3 GB resident) | 9 to 13 seconds longer |
+
+Peak memory is the physical footprint, which includes memory that the GPU uses
+and decides whether a model fits on a device.
+Resident memory counts mapped weights but leaves out much of the GPU's memory.
+The first segment takes longer because the GPU runtime prepares the weights.
+
 ## Speaker diarization
 
 `SpeakerDiarizer` identifies who speaks when.
 Apple's Speech framework has no diarization module,
 so code that uses it doesn't build with `import Speech`.
-Add it to the same analyzer as a transcriber from either backend.
+Add it to the same analyzer as a transcriber from any backend.
 Both modules receive the same input,
 and the diarizer does not change the transcriber's results:
 
@@ -574,6 +635,8 @@ Every command requires an explicit `--backend`.
 `--backend qwen` uses the built-in assets of the size that `--version` selects
 (default: 1.7b) unless `--model-directory` names a staged directory,
 and its `--locale` forces a language, such as `--locale ja`.
+`--backend cohere` takes the same options;
+its `--version` selects `2.0-nano` (the default) or `2.0`.
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 `--live` reads the file in 100 ms blocks with volatile results,
@@ -648,6 +711,29 @@ These times leave out model loading and Core ML compilation,
 and each is the median of two runs that differed by less than 2%.
 Peak memory was 1.7 GB for 0.6B and 4.4 GB for 1.7B.
 
+For Cohere Transcribe, the table below gives word error rates,
+and character error rates for Japanese, with automatic language detection.
+The Nano column is the float16 conversion and the Transcribe 2 column the int8 conversion.
+The transformers column is the original Nano model with greedy decoding on the CPU;
+the package's runtime stays within 0.05 points of it.
+Transcribe 2 was not run on the utterances, and its error rates were not compared with transformers.
+
+| Test set | Nano | Nano, transformers | Transcribe 2 |
+| --- | --- | --- | --- |
+| LibriSpeech test-clean, utterances | 1.94% | 1.94% | |
+| LibriSpeech test-other, utterances | 3.34% | 3.36% | |
+| LibriSpeech test-clean, 3–8 min files | 1.33% | | 1.31% |
+| LibriSpeech test-other, 3–8 min files | 2.20% | | 1.88% |
+| FLEURS German | 3.80% | 3.84% | 2.87% |
+| FLEURS French | 5.59% | 5.59% | 3.62% |
+| FLEURS Japanese (CER) | 4.42% | 4.42% | 2.75% |
+
+On the 3–8 min files, Nano took 69 to 78 seconds per hour of audio
+and Transcribe 2 about 4.5 minutes, without model loading.
+Short files in separate processes take longer, because of the slow first segment.
+Peak memory on a 309-second file was a physical footprint of 0.6 GB for Nano
+and 9.3 GB for Transcribe 2.
+
 With Parakeet v3 in the same analyzer,
 Sortformer's diarization error rate on the 16 AMI test meetings,
 with overlapping speech and no collar,
@@ -668,6 +754,9 @@ was 25.73% for v2 and 23.42% for v2.1.
   and it is not tested on iOS devices.
   Its decoder runs only on the GPU, and file mode takes 8 to 21 minutes per hour of audio,
   where Parakeet v3 and Ultra take 18 to 31 seconds.
+- Cohere Transcribe transcribes files only.
+  It is not tested on iOS devices,
+  and the larger model's peak footprint is about 9 GB.
 - With Apple's analyzer, `finalize(through:)` for the newest audio
   can wait until more input arrives while the input stream stays open.
 - An interrupted download keeps the files that finished,
@@ -697,7 +786,8 @@ Integration tests read their inputs from environment variables:
 `ANYSPEECH_INTEGRATION_AUDIO` selects the Apple tests,
 `ANYSPEECH_PARAKEET_MODELS` with `ANYSPEECH_PARAKEET_LONG_AUDIO`
 selects the Parakeet tests,
-and `ANYSPEECH_QWEN_MODELS` with `ANYSPEECH_QWEN_AUDIO` selects the Qwen3-ASR tests.
+`ANYSPEECH_QWEN_MODELS` with `ANYSPEECH_QWEN_AUDIO` selects the Qwen3-ASR tests,
+and `ANYSPEECH_COHERE_MODELS` with `ANYSPEECH_COHERE_AUDIO` selects the Cohere Transcribe tests.
 
 The [`Tools`](Tools) directory contains the development tools:
 
@@ -706,7 +796,10 @@ The [`Tools`](Tools) directory contains the development tools:
   convert NVIDIA's checkpoints to the Core ML models that the package downloads.
 - [`QwenConversion`](Tools/QwenConversion) converts, verifies, and packages Qwen3-ASR
   for `QwenSpeechModel`.
-- `make-parakeet-manifest.py`, `make-sortformer-manifest.py`, and `make-qwen-manifest.py`
+- [`CohereConversion`](Tools/CohereConversion) converts, verifies, and packages
+  Cohere Transcribe 2 for `CohereSpeechModel`.
+- `make-parakeet-manifest.py`, `make-sortformer-manifest.py`, `make-qwen-manifest.py`,
+  and `make-cohere-manifest.py`
   generate the pinned model manifests.
 - `natural-speech-eval.py` downloads the test sets
   and reproduces the measurements above.
@@ -748,6 +841,12 @@ These models are licensed under the
 - Qwen3-ASR 1.7B by the Qwen team, Alibaba Cloud
   ([source](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf),
   [Core ML conversion](https://huggingface.co/mattt/qwen3-asr-1.7b-coreml)).
+- Cohere Transcribe 2 Nano by Cohere and Cohere Labs
+  ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano),
+  [Core ML conversion](https://huggingface.co/mattt/cohere-transcribe-2.0-nano-coreml)).
+- Cohere Transcribe 2 by Cohere and Cohere Labs
+  ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
+  [Core ML conversion](https://huggingface.co/mattt/cohere-transcribe-2.0-coreml)).
 
 These models are licensed under the
 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/):
@@ -792,4 +891,7 @@ and the conversion tools derive from FluidInference's
 both are licensed under the Apache License, Version 2.0.
 The Sortformer speaker cache, features, chunking, and post-processing
 port or follow [NVIDIA NeMo](https://github.com/NVIDIA/NeMo),
+licensed under the Apache License, Version 2.0.
+The Cohere segmentation, features, and word alignment follow
+[transformers](https://github.com/huggingface/transformers),
 licensed under the Apache License, Version 2.0.

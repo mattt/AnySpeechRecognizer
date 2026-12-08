@@ -1,0 +1,22 @@
+{
+  "description": "Error counts, real-time factor, and peak memory that `Tools/natural-speech-eval.py score` printed for the runs `swift-2.0` (the Swift runtime with build/2.0, file mode, automatic language) and `transformers-2.0` (reference_runs.py). The keys and fields follow the score command's results/asr.json, so a new score output can replace this file.",
+  "date": "2026-12-08",
+  "machine": "Apple M4 Max, macOS 27.0.1 (26A434)",
+  "conditions": "Each file ran in its own process, so the real-time factors include the slow first prediction. Other jobs used the Mac. The utterance sets and the transformers model were not run.",
+  "peakFootprintMB": 9260,
+  "footprint": "The peak physical footprint of one hear evaluate process on a 309-second file.",
+  "sets": {
+    "ls-clean-long": "LibriSpeech test-clean, 3 to 8 minute files, word error rate",
+    "ls-other-long": "LibriSpeech test-other, 3 to 8 minute files, word error rate",
+    "fleurs-de": "FLEURS de_de, first 100 test files, word error rate",
+    "fleurs-fr": "FLEURS fr_fr, first 100 test files, word error rate",
+    "fleurs-ja": "FLEURS ja_jp, first 100 test files, character error rate"
+  },
+  "results": {
+    "swift-2.0/ls-clean-long": {"files": 6, "basic": {"N": 5177, "S": 56, "D": 10, "I": 2}, "analysisRTF": 0.075, "peakMB": 4244},
+    "swift-2.0/ls-other-long": {"files": 6, "basic": {"N": 5216, "S": 81, "D": 6, "I": 11}, "analysisRTF": 0.0746, "peakMB": 4245},
+    "swift-2.0/fleurs-de": {"files": 100, "basic": {"N": 2369, "S": 45, "D": 14, "I": 9}, "analysisRTF": 0.7794, "peakMB": 4231},
+    "swift-2.0/fleurs-fr": {"files": 100, "basic": {"N": 2596, "S": 72, "D": 16, "I": 6}, "analysisRTF": 1.0492, "peakMB": 4209},
+    "swift-2.0/fleurs-ja": {"files": 100, "basic": {"N": 5048, "S": 83, "D": 41, "I": 15}, "analysisRTF": 0.8906, "peakMB": 4207}
+  }
+}

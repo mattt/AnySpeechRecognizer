@@ -3,7 +3,7 @@ import ArgumentParser
 import Foundation
 
 enum Backend: String, CaseIterable, ExpressibleByArgument {
-    case apple, parakeet, qwen
+    case apple, parakeet, qwen, cohere
 }
 
 /// Options that select a speech recognition model.
@@ -13,14 +13,16 @@ struct ModelOptions: ParsableArguments {
         .joined(separator: ", ")
     static let qwenSizes = QwenSpeechModel.Variant.allCases.map(\.rawValue)
         .joined(separator: ", ")
+    static let cohereVariants = CohereSpeechModel.Variant.allCases.map(\.rawValue)
+        .joined(separator: ", ")
 
     @Option(help: "The speech recognition backend.")
     var backend: Backend
 
     @Option(
         help: ArgumentHelp(
-            "Apple recognition locale (default: en-US), or a language that Qwen3-ASR must use "
-                + "(default: automatic).",
+            "Apple recognition locale (default: en-US), or a language that Qwen3-ASR or "
+                + "Cohere Transcribe must use (default: automatic).",
             valueName: "identifier"
         )
     )
@@ -28,8 +30,9 @@ struct ModelOptions: ParsableArguments {
 
     @Option(
         help: ArgumentHelp(
-            "Parakeet variant (\(Self.parakeetVariants); default: v3) "
-                + "or Qwen3-ASR size (\(Self.qwenSizes); default: 1.7b).",
+            "Parakeet variant (\(Self.parakeetVariants); default: v3), "
+                + "Qwen3-ASR size (\(Self.qwenSizes); default: 1.7b), "
+                + "or Cohere Transcribe variant (\(Self.cohereVariants); default: 2.0-nano).",
             valueName: "version"
         )
     )
@@ -37,7 +40,7 @@ struct ModelOptions: ParsableArguments {
 
     @Option(
         help: ArgumentHelp(
-            "A staged Parakeet or Qwen3-ASR directory, used without download.",
+            "A staged Parakeet, Qwen3-ASR, or Cohere Transcribe directory, used without download.",
             valueName: "path"
         )
     )
@@ -62,6 +65,10 @@ struct ModelOptions: ParsableArguments {
             if let version, QwenSpeechModel.Variant(rawValue: version) == nil {
                 throw ValidationError("Qwen3-ASR sizes are \(Self.qwenSizes).")
             }
+        case .cohere:
+            if let version, CohereSpeechModel.Variant(rawValue: version) == nil {
+                throw ValidationError("Cohere Transcribe variants are \(Self.cohereVariants).")
+            }
         }
     }
 
@@ -77,6 +84,13 @@ struct ModelOptions: ParsableArguments {
         case .qwen:
             QwenSpeechModel(
                 variant: version.flatMap(QwenSpeechModel.Variant.init(rawValue:)) ?? .large,
+                assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn,
+                language: locale.map { Locale.Language(identifier: $0) }
+            )
+        case .cohere:
+            CohereSpeechModel(
+                variant: version.flatMap(CohereSpeechModel.Variant.init(rawValue:))
+                    ?? .transcribe2Nano,
                 assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn,
                 language: locale.map { Locale.Language(identifier: $0) }
             )

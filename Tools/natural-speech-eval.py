@@ -109,6 +109,8 @@ SYSTEMS = {
     "apple-live": ["--backend", "apple", "--locale", "en-US", "--live"],
     "qwen-0.6b-file": ["--backend", "qwen", "--version", "0.6b"],
     "qwen-1.7b-file": ["--backend", "qwen", "--version", "1.7b"],
+    "cohere-2.0-file": ["--backend", "cohere", "--version", "2.0"],
+    "cohere-2.0-nano-file": ["--backend", "cohere", "--version", "2.0-nano"],
 }
 for version in ["v2", "v2.1"]:
     for mode in ["file", "live"]:
@@ -892,7 +894,7 @@ def main() -> None:
             command.add_argument("--limit", type=int, help="Only the first files of the subset.")
             command.add_argument(
                 "--model-directory",
-                help="A staged Parakeet or Qwen3-ASR directory, passed to the CLI.",
+                help="A staged Parakeet, Qwen3-ASR, or Cohere directory, passed to the CLI.",
             )
             command.add_argument(
                 "--warm-up", action="store_true", help="Run the first file once more, unrecorded."
