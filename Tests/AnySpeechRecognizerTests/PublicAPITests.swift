@@ -780,3 +780,117 @@ private struct BufferSequence: AsyncSequence, Sendable {
     quietDiarization.setVolatileRange(expected[0])
     #expect(diarizationRecord.volatile == [nil])
 }
+
+private let sampleDiagnostics = SpeechRecognitionDiagnostics(
+    provider: "Provider",
+    modelID: "model",
+    runtimeVersion: "1.0",
+    modelRepository: "owner/model",
+    modelRevision: "abc123",
+    computeConfiguration: "cpuOnly",
+    requestedLocale: "en_US",
+    effectiveLocale: "en_GB",
+    capabilities: .init(liveInput: true)
+)
+
+@Test func diagnosticsInitializersAreFunctionValues() {
+    let typed:
+        (
+            String, String, String?, String?, String?, String, String?, String?,
+            SpeechRecognitionCapabilities?
+        ) -> SpeechRecognitionDiagnostics = SpeechRecognitionDiagnostics.init
+    let untyped = SpeechRecognitionDiagnostics.init(
+        provider:
+        modelID:
+        runtimeVersion:
+        modelRepository:
+        modelRevision:
+        computeConfiguration:
+        requestedLocale:
+        effectiveLocale:
+        capabilities:
+    )
+    for make in [typed, untyped] {
+        let diagnostics = make(
+            "Provider",
+            "model",
+            "1.0",
+            "owner/model",
+            "abc123",
+            "cpuOnly",
+            "en_US",
+            "en_GB",
+            .init(liveInput: true)
+        )
+        #expect(diagnostics == sampleDiagnostics)
+    }
+}
+
+@Test func diagnosticsAreMutableAndHashable() {
+    let changes: [(inout SpeechRecognitionDiagnostics) -> Void] = [
+        { $0.provider = "Other" },
+        { $0.modelID = "other" },
+        { $0.runtimeVersion = nil },
+        { $0.modelRepository = nil },
+        { $0.modelRevision = nil },
+        { $0.computeConfiguration = "all" },
+        { $0.requestedLocale = nil },
+        { $0.effectiveLocale = nil },
+        { $0.operatingSystem = "Other" },
+        { $0.supportedOptions = ["other"] },
+    ]
+    var values: Set = [sampleDiagnostics]
+    for change in changes {
+        var changed = sampleDiagnostics
+        #expect(changed == sampleDiagnostics)
+        #expect(changed.hashValue == sampleDiagnostics.hashValue)
+        change(&changed)
+        #expect(changed != sampleDiagnostics)
+        values.insert(changed)
+    }
+    #expect(values.count == changes.count + 1)
+    #expect(values.contains(sampleDiagnostics))
+}
+
+@Test func diagnosticsRoundTripThroughJSON() throws {
+    var diagnostics = sampleDiagnostics
+    diagnostics.operatingSystem = "Another system"
+    diagnostics.supportedOptions = ["first", "second"]
+    let minimal = SpeechRecognitionDiagnostics(provider: "Provider", modelID: "model", computeConfiguration: "all")
+    for value in [diagnostics, minimal] {
+        let data = try JSONEncoder().encode(value)
+        #expect(try JSONDecoder().decode(SpeechRecognitionDiagnostics.self, from: data) == value)
+    }
+}
+
+private let samplePostProcessing = SortformerDiarizationModel.PostProcessing(
+    onset: 0.75,
+    offset: 0.5,
+    padOnset: 0.1,
+    padOffset: 0.2,
+    minimumSpeechDuration: 0.3,
+    minimumGapDuration: 0.6
+)
+
+@Test func postProcessingInitializerIsAFunctionValue() {
+    let make = SortformerDiarizationModel.PostProcessing.init
+    #expect(make(0.75, 0.5, 0.1, 0.2, 0.3, 0.6) == samplePostProcessing)
+}
+
+@Test func postProcessingDecodesStoredJSON() throws {
+    let json = """
+        {"onset": 0.75, "offset": 0.5, "padOnset": 0.1, "padOffset": 0.2,
+         "minimumSpeechDuration": 0.3, "minimumGapDuration": 0.6}
+        """
+    let decoded = try JSONDecoder().decode(
+        SortformerDiarizationModel.PostProcessing.self,
+        from: Data(json.utf8)
+    )
+    #expect(decoded == samplePostProcessing)
+}
+
+@Test func postProcessingRoundTripsThroughJSON() throws {
+    let data = try JSONEncoder().encode(samplePostProcessing)
+    let decoded = try JSONDecoder().decode(SortformerDiarizationModel.PostProcessing.self, from: data)
+    #expect(decoded == samplePostProcessing)
+}

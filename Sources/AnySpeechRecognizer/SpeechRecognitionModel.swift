@@ -721,27 +721,31 @@ extension SpeechRecognitionResultSink {
 }
 
 /// Runtime metadata for diagnosis and evaluations.
-public struct SpeechRecognitionDiagnostics: Codable, Sendable, Equatable {
+///
+/// Use this type for logs and evaluation records.
+/// The text of every property can change in any release,
+/// so code must not parse it.
+public struct SpeechRecognitionDiagnostics: Codable, Sendable, Hashable {
     /// The provider name.
-    public let provider: String
+    public var provider: String
     /// The model identifier.
-    public let modelID: String
+    public var modelID: String
     /// The upstream runtime version, if known.
-    public let runtimeVersion: String?
+    public var runtimeVersion: String?
     /// The model repository, if applicable.
-    public let modelRepository: String?
+    public var modelRepository: String?
     /// An immutable revision or local content digest, if available.
-    public let modelRevision: String?
+    public var modelRevision: String?
     /// The compute configuration.
-    public let computeConfiguration: String
+    public var computeConfiguration: String
     /// The requested locale; automatic language selection has none.
-    public let requestedLocale: String?
+    public var requestedLocale: String?
     /// The effective locale; automatic selection leaves this unset.
-    public let effectiveLocale: String?
+    public var effectiveLocale: String?
     /// The OS version and build string.
-    public let operatingSystem: String
+    public var operatingSystem: String
     /// Options and input modes the provider supports.
-    public let supportedOptions: [String]
+    public var supportedOptions: [String]
 
     /// Creates diagnostic metadata without loading resources.
     /// - Parameters:
