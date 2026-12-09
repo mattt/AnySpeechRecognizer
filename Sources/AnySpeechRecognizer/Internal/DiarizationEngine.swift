@@ -94,8 +94,13 @@ actor DiarizationEngine: AnalysisEngine {
             },
             volatile: { continuation.yield($0) }
         )
-        try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
-        // If analysis throws instead, the analyzer fails and ends the branch with the error.
+        do {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        } catch let error where error is CancellationError && closed {
+            // Finishing after a time cancels the executor, which can end analysis this way.
+            // That is the end that the caller asked for, not a session failure.
+        }
+        // If analysis throws another error, the analyzer fails and ends the branch with it.
         branch.consumerStopped()
     }
 

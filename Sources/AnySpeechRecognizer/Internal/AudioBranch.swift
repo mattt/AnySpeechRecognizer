@@ -111,6 +111,8 @@ final class AudioBranch: Sendable {
     var pulledThrough: CMTime? { state.withLock { $0.pulledThrough } }
     /// The number of waits for the consumer, for tests.
     var waiterCount: Int { state.withLock { $0.waiters.count } }
+    /// The number of sends that wait for capacity, for tests.
+    var producerCount: Int { state.withLock { $0.producers.count } }
     /// Whether a consumer is waiting for input, for tests.
     var hasConsumer: Bool { state.withLock { $0.consumer != nil } }
     /// Whether input has ended.

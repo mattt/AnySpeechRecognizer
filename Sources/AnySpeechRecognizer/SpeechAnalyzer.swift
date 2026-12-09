@@ -469,6 +469,13 @@ public final actor SpeechAnalyzer {
         } catch {
             if let failure { throw failure }
             if state == .cancelled || Task.isCancelled { throw CancellationError() }
+            // Finishing after a time ends the modules' input under this operation.
+            // That ends the operation, but it is not a session failure.
+            if finishing, error is CancellationError,
+                slots.contains(where: { $0.input.branch.isFinished })
+            {
+                throw error
+            }
             throw await fail(error)
         }
     }

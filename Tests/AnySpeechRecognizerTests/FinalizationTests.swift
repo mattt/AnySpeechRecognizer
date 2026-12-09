@@ -333,14 +333,43 @@ struct FinalizationTests {
         }
         #expect(await executor.finalizations.isEmpty)
         switch ending {
-        case .returnEarly: try await finish.value
+        // The finish cancels the executor, so cancellation of its analysis is not a failure.
+        case .resume, .returnEarly, .throwCancellation:
+            try await finish.value
+            #expect(await analyzer.state == .finished)
         case .throwError:
             await #expect(throws: SpeechRecognitionError.self) { try await finish.value }
-        case .throwCancellation:
-            await #expect(throws: CancellationError.self) { try await finish.value }
-        // The executor's next pull can come before or after the finish cancels its task.
-        case .resume: _ = await finish.result
         }
+        continuation.finish()
+    }
+
+    /// Finishing after a time ends the session as finished while an input operation still
+    /// feeds live audio, however the cancelled executor leaves the buffer in progress.
+    /// The finish ends the module's input, so the input operation throws `CancellationError`.
+    @Test(arguments: [SteppingExecutor.Ending.resume, .returnEarly, .throwCancellation])
+    private func finishingAfterATimeDoesNotCancelASessionThatIsFed(
+        ending: SteppingExecutor.Ending
+    ) async throws {
+        let executor = SteppingExecutor(holding: 2, then: ending)
+        let transcriber = SpeechTranscriber(model: SteppingModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let (stream, continuation) = liveInput()
+        let feeding = Task { try await analyzer.analyzeSequence(stream) }
+        // The executor holds the second buffer, eight wait in the queue,
+        // and the input operation waits to send the eleventh.
+        for _ in 0 ..< 11 { continuation.yield(input(frames: 16_000)) }
+        await executor.held.wait()
+        let branch = try #require(await executor.branch)
+        await eventually { branch.producerCount == 1 }
+
+        let finish = await finishing(within: .seconds(10)) {
+            try await analyzer.finalizeAndFinish(through: seconds(1))
+        }
+        #expect(throws: Never.self) { try #require(finish).get() }
+        #expect(await analyzer.state == .finished)
+        await #expect(throws: CancellationError.self) { try await feeding.value }
+        #expect(try await collect(transcriber).isEmpty)
+        #expect(await executor.finalizedTimes == [seconds(1)])
         continuation.finish()
     }
 
