@@ -940,16 +940,15 @@ struct OpenAISpeechModelTests {
     /// Checks that no public text of an error contains the secret:
     /// as it is, percent-decoded, or with JSON `\u` escapes decoded.
     func expectNoSecret(_ error: SpeechRecognitionError, _ failure: OpenAISpeechModelError) {
-        let texts =
-            [
-                error.message, String(describing: error), error.localizedDescription,
-                error.errorDescription ?? "",
-                String(describing: failure), failure.errorDescription ?? "",
-                failure.localizedDescription,
-                failure.message ?? "", failure.code ?? "",
-            ]
-            + failure.headerFields.flatMap { [$0.key, $0.value] }
-            + [failure.body.map { String(decoding: $0, as: UTF8.self) } ?? ""]
+        // Built in steps, because Swift 6.2 cannot type-check one expression in time.
+        var texts: [String] = [
+            error.message, String(describing: error), error.localizedDescription,
+            error.errorDescription ?? "",
+        ]
+        texts += [String(describing: failure), failure.errorDescription ?? ""]
+        texts += [failure.localizedDescription, failure.message ?? "", failure.code ?? ""]
+        for (key, value) in failure.headerFields { texts += [key, value] }
+        if let body = failure.body { texts.append(String(decoding: body, as: UTF8.self)) }
         for text in texts {
             #expect(!text.contains(Self.secret))
             #expect(!(text.removingPercentEncoding ?? "").contains(Self.secret))
