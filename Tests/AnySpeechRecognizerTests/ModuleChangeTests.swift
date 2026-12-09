@@ -197,6 +197,92 @@ func cancellingAModuleChangeEndsEveryChange(cancellingQueuedCaller: Bool) async 
     #expect(await analyzer.preparingEngineCount == 0)
 }
 
+/// A change that waits behind another change does not wait for it after cleanup.
+/// The format lookup of the first change stays held, and cancellation does not end it,
+/// but cleanup and the queued caller still return.
+@Test(.timeLimit(.minutes(1)))
+func aQueuedModuleChangeReturnsWhileTheChangeBeforeItIsHeld() async throws {
+    let added = FakeExecutor()
+    let model = SlowFormatModel(executor: added, ignoresCancellation: true)
+    let transcribers = [
+        SpeechTranscriber(model: FakeModel(executor: FakeExecutor())),
+        SpeechTranscriber(model: model),
+    ]
+    let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
+    try await analyzer.prepareToAnalyze(in: nil)
+
+    let addition = Task { try await analyzer.setModules(transcribers) }
+    try await completing { await model.lookupEntered.wait() }
+    let removal = Task { try await analyzer.setModules([transcribers[0]]) }
+    await eventually { await analyzer.moduleChangeCount == 2 }
+
+    removal.cancel()
+    await eventually { await analyzer.state == .cancelled }
+    try await completing { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await removal.value }
+    }
+    #expect(await !model.lookup.isOpen)
+
+    // The first change ends when its lookup returns, and its executor does not prepare.
+    await model.lookup.open()
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await addition.value }
+    }
+    #expect(await added.prepareCount == 0)
+    #expect(await analyzer.preparingEngineCount == 0)
+}
+
+/// A change that waits for the first preparation does not wait for it after cleanup.
+@Test(.timeLimit(.minutes(1)))
+func aModuleChangeReturnsWhileTheFirstPreparationIsHeld() async throws {
+    let executor = FakeExecutor()
+    let model = SlowFormatModel(executor: executor, ignoresCancellation: true)
+    let transcribers = [
+        SpeechTranscriber(model: model),
+        SpeechTranscriber(model: FakeModel(executor: FakeExecutor())),
+    ]
+    let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
+    let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    try await completing { await model.lookupEntered.wait() }
+    let change = Task { try await analyzer.setModules(transcribers) }
+    await eventually { await analyzer.moduleChangeCount == 1 }
+
+    change.cancel()
+    await eventually { await analyzer.state == .cancelled }
+    try await completing { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await change.value }
+    }
+    #expect(await !model.lookup.isOpen)
+
+    await model.lookup.open()
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await preparation.value }
+    }
+    #expect(await executor.prepareCount == 0)
+}
+
+/// A failed change does not stop the change after it when the session is still usable:
+/// a change that the analyzer rejects for its configuration leaves the session as it was.
+@Test(.timeLimit(.minutes(1))) func aChangeProceedsAfterARejectedChange() async throws {
+    let first = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let second = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let foreign = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let other = SpeechAnalyzer(modules: [foreign])
+    let analyzer = SpeechAnalyzer(modules: [first])
+    try await analyzer.prepareToAnalyze(in: nil)
+    // A module of another analyzer cannot be added.
+    await #expect(throws: SpeechRecognitionError.self) {
+        try await completing { try await analyzer.setModules([first, foreign]) }
+    }
+    #expect(await analyzer.state != .failed)
+    try await completing { try await analyzer.setModules([first, second]) }
+    #expect(await analyzer.modules.count == 2)
+    await analyzer.cancelAndFinishNow()
+    await other.cancelAndFinishNow()
+}
+
 /// A replacement that is removing a module when the session is cancelled adds no module.
 /// The removal waits for the removed module's analysis, cleanup ends that analysis,
 /// and the replacement then finds the session cancelled before it creates an engine,

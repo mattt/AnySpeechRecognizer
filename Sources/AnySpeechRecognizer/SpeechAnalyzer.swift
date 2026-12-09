@@ -242,10 +242,16 @@ public final actor SpeechAnalyzer {
     }
 
     /// Waits for shared work, cancelling the session if the waiting task is cancelled.
-    private func settle(_ task: Task<Void, any Error>) async throws {
+    /// - Parameter interruptible: Whether cancellation of the waiting task ends the wait
+    ///   before the work ends. A module change uses this, so that cleanup can end it.
+    private func settle(_ task: Task<Void, any Error>, interruptible: Bool = false) async throws {
         do {
             try await withTaskCancellationHandler {
-                try await task.value
+                if interruptible {
+                    try await CancellableWait.value(of: task)
+                } else {
+                    try await task.value
+                }
             } onCancel: {
                 Task { await self.cancelAndFinishNow() }
             }
@@ -801,7 +807,10 @@ public final actor SpeechAnalyzer {
         let id = moduleChangeCount
         let change = Task {
             defer { self.pendingModuleChanges[id] = nil }
-            _ = await previous?.result
+            // Cleanup cancels this task, which ends the wait while the change before it
+            // still runs. That change's own error does not stop this one:
+            // a change that was rejected for its configuration leaves the session usable.
+            if let previous { try? await CancellableWait.value(of: previous) }
             try await self.applyModules(newModules)
         }
         moduleChange = change
@@ -814,10 +823,13 @@ public final actor SpeechAnalyzer {
     }
 
     private func applyModules(_ newModules: [any SpeechModule]) async throws {
+        // The recorded session error comes first. Without one, a cancelled change stops here,
+        // because the change before it can still be running.
         try checkUsable()
+        try Task.checkCancellation()
         // A preparation in progress has already taken the current modules,
         // so the change waits for it and then adds and removes engines.
-        if !prepared, let preparation { try await settle(preparation) }
+        if !prepared, let preparation { try await settle(preparation, interruptible: true) }
         let newIDs = Set(newModules.map { ObjectIdentifier($0) })
         let kept = bindings.filter { newIDs.contains($0.id) }
         let removed = bindings.filter { !newIDs.contains($0.id) }
