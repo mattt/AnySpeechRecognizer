@@ -96,21 +96,46 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
 
     /// Thresholds and durations that turn frame probabilities into speaker segments,
     /// as in NeMo's diarization post-processing.
+    ///
+    /// Each duration is stored as a number of seconds from 0 through 86,400.
+    /// A smaller value is stored as 0, a larger value as 86,400,
+    /// and a value that is not a number as 0,
+    /// whether it comes from the initializer, from decoding, or from an assignment.
     public struct PostProcessing: Codable, Sendable, Hashable {
         /// The probability above which a speaker starts speaking.
         public var onset: Float
         /// The probability below which a speaker stops speaking.
         public var offset: Float
-        /// Seconds added before each speech run.
-        public var padOnset: Double
-        /// Seconds added after each speech run.
-        public var padOffset: Double
-        /// Speech runs shorter than this many seconds are removed.
-        public var minimumSpeechDuration: Double
-        /// Gaps shorter than this many seconds within one speaker's speech are filled.
-        public var minimumGapDuration: Double
+        /// Seconds added before each speech run, from 0 through 86,400.
+        public var padOnset: Double {
+            didSet { padOnset = Self.limited(padOnset) }
+        }
+        /// Seconds added after each speech run, from 0 through 86,400.
+        public var padOffset: Double {
+            didSet { padOffset = Self.limited(padOffset) }
+        }
+        /// Speech runs shorter than this many seconds are removed, from 0 through 86,400.
+        public var minimumSpeechDuration: Double {
+            didSet { minimumSpeechDuration = Self.limited(minimumSpeechDuration) }
+        }
+        /// Gaps shorter than this many seconds within one speaker's speech are filled, from 0 through 86,400.
+        public var minimumGapDuration: Double {
+            didSet { minimumGapDuration = Self.limited(minimumGapDuration) }
+        }
+
+        /// The longest duration, in seconds, that a parameter can have: one day.
+        static let maximumDuration: Double = 86_400
+
+        /// Limits a duration to zero through ``maximumDuration``.
+        /// A value that is not a number becomes zero.
+        static func limited(_ seconds: Double) -> Double {
+            seconds.isNaN ? 0 : min(max(0, seconds), maximumDuration)
+        }
 
         /// Creates post-processing parameters.
+        ///
+        /// Each duration is limited to zero through 86,400 seconds,
+        /// and a duration that is not a number becomes zero.
         /// - Parameters:
         ///   - onset: The probability above which a speaker starts speaking.
         ///   - offset: The probability below which a speaker stops speaking.
@@ -128,22 +153,28 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
         ) {
             self.onset = onset
             self.offset = offset
-            self.padOnset = padOnset
-            self.padOffset = padOffset
-            self.minimumSpeechDuration = minimumSpeechDuration
-            self.minimumGapDuration = minimumGapDuration
+            self.padOnset = Self.limited(padOnset)
+            self.padOffset = Self.limited(padOffset)
+            self.minimumSpeechDuration = Self.limited(minimumSpeechDuration)
+            self.minimumGapDuration = Self.limited(minimumGapDuration)
         }
 
         // Disfavored so that an unapplied `PostProcessing.init` still names the initializer above.
         @_disfavoredOverload
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            onset = try container.decode(Float.self, forKey: .onset)
-            offset = try container.decode(Float.self, forKey: .offset)
-            padOnset = try container.decode(Double.self, forKey: .padOnset)
-            padOffset = try container.decode(Double.self, forKey: .padOffset)
-            minimumSpeechDuration = try container.decode(Double.self, forKey: .minimumSpeechDuration)
-            minimumGapDuration = try container.decode(Double.self, forKey: .minimumGapDuration)
+            // Decoding limits each duration as the memberwise initializer does.
+            self.init(
+                onset: try container.decode(Float.self, forKey: .onset),
+                offset: try container.decode(Float.self, forKey: .offset),
+                padOnset: try container.decode(Double.self, forKey: .padOnset),
+                padOffset: try container.decode(Double.self, forKey: .padOffset),
+                minimumSpeechDuration: try container.decode(
+                    Double.self,
+                    forKey: .minimumSpeechDuration
+                ),
+                minimumGapDuration: try container.decode(Double.self, forKey: .minimumGapDuration)
+            )
         }
 
         /// NeMo's parameters for Streaming Sortformer v2, tuned on CALLHOME part 1
@@ -172,8 +203,9 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
         public static let none = PostProcessing(onset: 0.5, offset: 0.5)
 
         var segmenterParameters: SpeakerSegmenter.Parameters {
+            // Each stored duration is from 0 through 86,400 seconds.
             func time(_ seconds: Double) -> CMTime {
-                CMTime(value: CMTimeValue((max(0, seconds) * 16_000).rounded()), timescale: 16_000)
+                CMTime(value: CMTimeValue((seconds * 16_000).rounded()), timescale: 16_000)
             }
             return .init(
                 onset: onset,
