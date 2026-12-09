@@ -73,6 +73,8 @@ public final actor SpeechAnalyzer {
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    /// The number of finalizations that wait for the first input, for tests.
+    var preparationWaiterCount: Int { preparationWaiters.count }
     private let input = Mutex<Task<CMTime?, any Error>?>(nil)
 
     /// An engine with its input branch, converter, and analysis task.
@@ -626,6 +628,8 @@ public final actor SpeechAnalyzer {
         if !prepared {
             for binding in bindings { binding.finish(nil, false) }
             state = .finished
+            // A finalization that waits for the first input cannot complete.
+            resumePreparationWaiters(throwing: CancellationError())
             return
         }
         do {

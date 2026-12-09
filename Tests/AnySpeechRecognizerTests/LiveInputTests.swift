@@ -271,3 +271,82 @@ func finishingThroughEndOfInputEndsAFinalizationOfAudioThatNeverArrives(diarizat
         #expect(times == [time(16_000)])
     }
 }
+
+/// Two finalizations wait for audio that never arrives. The second waits behind the first,
+/// so it asks the module's input for its audio only after the finish has ended the first.
+/// The finish must end the second as well.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func finishingThroughEndOfInputEndsEveryFinalizationOfAudioThatNeverArrives(diarization: Bool)
+    async throws
+{
+    let module: any SpeechModule =
+        diarization
+        ? SpeakerDiarizer(model: FakeDiarizationModel(executor: FakeDiarizationExecutor()))
+        : SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [module])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    let first = Task { try await analyzer.finalize(through: time(32_000)) }
+    await eventually { await finalizationCount(of: analyzer, engine: 0) == 1 }
+    let second = Task { try await analyzer.finalize(through: time(48_000)) }
+    await eventually { await finalizationCount(of: analyzer, engine: 0) == 2 }
+    continuation.finish()
+    let finish = await finishing(within: .seconds(10)) {
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+    }
+    #expect(throws: Never.self) { try #require(finish).get() }
+    if finish == nil { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) { try await completing { try await first.value } }
+    await #expect(throws: CancellationError.self) { try await completing { try await second.value } }
+    if finish != nil { #expect(await analyzer.state == .finished) }
+}
+
+/// Removing a module ends two finalizations of audio that the module never receives,
+/// as finishing does, and does not wait behind them.
+@Test(.timeLimit(.minutes(1))) func removingAModuleEndsEveryFinalizationOfAudioThatNeverArrives()
+    async throws
+{
+    let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let removed = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [kept, removed])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    let first = Task { try await analyzer.finalize(through: time(32_000)) }
+    await eventually { await finalizationCount(of: analyzer, engine: 1) == 1 }
+    let second = Task { try await analyzer.finalize(through: time(48_000)) }
+    await eventually { await finalizationCount(of: analyzer, engine: 1) == 2 }
+
+    let removal = await finishing(within: .seconds(10)) { try await analyzer.setModules([kept]) }
+    #expect(throws: Never.self) { try #require(removal).get() }
+    await analyzer.cancelAndFinishNow()
+    await #expect(throws: CancellationError.self) { try await completing { try await first.value } }
+    await #expect(throws: CancellationError.self) { try await completing { try await second.value } }
+    continuation.finish()
+}
+
+/// A finalization that waits for the first input ends when the session finishes without input.
+@Test(.timeLimit(.minutes(1))) func finishingWithoutInputEndsAFinalizationThatWaitsForInput()
+    async throws
+{
+    let analyzer = SpeechAnalyzer(
+        modules: [SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))]
+    )
+    let finalized = Task { try await analyzer.finalize(through: time(16_000)) }
+    await eventually { await analyzer.preparationWaiterCount == 1 }
+    try await analyzer.finalizeAndFinishThroughEndOfInput()
+    #expect(await analyzer.state == .finished)
+    await #expect(throws: CancellationError.self) {
+        try await completing(within: .seconds(5)) { try await finalized.value }
+    }
+}
+
+/// The number of finalization requests that one of an analyzer's engines has received.
+private func finalizationCount(of analyzer: SpeechAnalyzer, engine index: Int) async -> Int {
+    let engines = await analyzer.engines
+    guard engines.indices.contains(index) else { return 0 }
+    if let engine = engines[index] as? ExecutorEngine { return await engine.queue.count }
+    if let engine = engines[index] as? DiarizationEngine { return await engine.queue.count }
+    return 0
+}

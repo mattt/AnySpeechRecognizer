@@ -244,8 +244,9 @@ actor ExecutorEngine: AnalysisEngine {
     func finishThroughEndOfInput(end: CMTime?, branch: AudioBranch, run: Task<Void, Never>)
         async throws
     {
-        // No input arrives after `end`, so an earlier finalization of later audio cannot
-        // complete, and the finalization below would wait behind it.
+        // No input arrives after `end`, so a finalization of later audio cannot complete,
+        // and the finalization below would wait behind it. The branch also rejects a wait
+        // that starts later, such as one that was queued behind another.
         branch.failWaits(after: end)
         if let end { try await finalize(through: end, branch: branch) }
         branch.finish()

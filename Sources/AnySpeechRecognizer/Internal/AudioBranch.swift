@@ -61,6 +61,15 @@ final class AudioBranch: Sendable {
         /// Whether the consumer has a buffer and has not asked for more input.
         var isProcessing = false
         var waiters: [Waiter] = []
+        /// Whether the producer has said that no input arrives after ``lastInputEnd``.
+        var inputIsLimited = false
+        /// The end of the last input, or `nil` when no input arrives at all.
+        var lastInputEnd: CMTime?
+
+        /// Whether no input can reach a time, because the producer sends none after its limit.
+        func isBeyondInput(_ time: CMTime) -> Bool {
+            inputIsLimited && (lastInputEnd.map { $0 < time } ?? true)
+        }
 
         func reached(_ progress: Progress, _ time: CMTime) -> Bool {
             let end = progress == .pulled ? pulledThrough : processedThrough
@@ -296,12 +305,15 @@ final class AudioBranch: Sendable {
         }
     }
 
-    /// Fails the waits for source input after the end of input, without ending input.
+    /// Records that no input arrives after `end`, or at all when `end` is `nil`,
+    /// without ending input.
     ///
-    /// The caller knows that no input arrives after `end`, or at all when `end` is `nil`.
-    /// The waits end with `CancellationError`, as they do when input ends.
+    /// The waits for later input end with `CancellationError`, as they do when input ends,
+    /// and so does a wait for later input that starts after this call.
     func failWaits(after end: CMTime?) {
         withState { state, resumptions in
+            state.inputIsLimited = true
+            state.lastInputEnd = end
             Self.failWaiters(after: end, in: &state, &resumptions)
         }
     }
@@ -332,7 +344,7 @@ final class AudioBranch: Sendable {
                         && !state.reached(.pulled, time)
                     {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
-                    } else if Task.isCancelled {
+                    } else if Task.isCancelled || state.isBeyondInput(time) {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else {
                         state.waiters.append(
