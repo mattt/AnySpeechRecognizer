@@ -411,18 +411,44 @@ let transcriber = SpeechTranscriber(
     ),
     transcriptionOptions: [],
     reportingOptions: [],
-    attributeOptions: [.audioTimeRange]
+    attributeOptions: []  // `json`, without word times
 )
 ```
+
+For word times, request `.audioTimeRange` from a model that returns them,
+such as OpenAI's `whisper-1`:
+
+```swift
+let timed = SpeechTranscriber(
+    model: OpenAISpeechModel(
+        apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
+        model: "whisper-1"
+    ),
+    transcriptionOptions: [],
+    reportingOptions: [],
+    attributeOptions: [.audioTimeRange]  // `verbose_json` with word times
+)
+```
+
+These examples follow OpenAI's API reference,
+which lists `verbose_json` and word times for `whisper-1` only;
+they have not been run against OpenAI.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
 and its model ID, such as `microsoft/mai-transcribe-2.5`.
 The model sends the key as a bearer token with each request;
 a `nil` or empty key, for a local server, sends no `Authorization` header.
-The key never appears in errors or diagnostics.
-`options` sets the temperature, the longest segment,
+The key never appears in errors or diagnostics:
+a key that the server repeats is replaced with `[redacted]`,
+and a header or body that keeps it in an encoded form is left out.
+`options` sets the temperature, from 0 through 1, the longest segment,
 and extra form fields for parameters that the model does not send.
+Options outside these limits fail before the analyzer reads audio.
+The model sends a language's ISO 639-1 code, which OpenAI requires.
+For a language without one, such as Cantonese,
+it sends the locale's code, such as `yue`, which OpenAI rejects
+but other servers can accept.
 
 The model cuts the input at quiet points into segments of up to 60 seconds,
 because OpenRouter advises splitting recordings longer than about a minute,
@@ -431,8 +457,14 @@ and sends each segment as a 16 kHz mono 16-bit WAV file in its own request.
 up to 780 seconds, whose file is just under the 25 MB that OpenAI accepts.
 Each request gives one final result with the segment's source range.
 Results arrive when a segment is complete:
-at a cut, at a gap in the input, or at finalization,
-so live input works, but results trail the audio by up to a segment and a request.
+at a gap in the input, at finalization,
+or at a cut, which waits until 4 seconds of audio follow the longest segment.
+Live input works, but with the default segment length,
+a result can trail its audio by up to 64 seconds and the time of a request.
+`finalize(through:)` waits until the results of every segment through its time arrive,
+including a segment whose request is in flight.
+A cancelled finalization stops waiting, but the request continues,
+so each segment is sent once.
 The model sends one request at a time, in source order,
 so a long file takes one round trip per segment.
 A segment shorter than 0.1 seconds is not sent,
@@ -440,12 +472,13 @@ and a segment without text gives no result.
 The analysis context's contextual strings become the request's `prompt`,
 and a new context changes the prompt of later requests.
 
-With `.audioTimeRange`, the model asks for `verbose_json` with word times.
+With `.audioTimeRange`, the model asks for `verbose_json` with word times;
+otherwise it asks for `json`.
 Servers return words without the text's punctuation,
 so the model puts each word's time on the matching run of the result's text;
 a word that does not match, such as "ten" for "10", keeps its text without a time.
-A server that answers without words gives results without times,
-with the segment's range.
+A server that answers without words, or with words that cannot be read,
+gives results without times, with the segment's range.
 A server that rejects `verbose_json` or the word granularity,
 as some OpenRouter models do,
 fails the session with the server's message;
@@ -462,8 +495,8 @@ with `SpeechRecognitionError.backendFailure`.
 Its underlying error is the `URLError` of a request that failed on the way,
 or an `OpenAISpeechModelError` with the server's status, message, and headers,
 such as `Retry-After`.
-The model does not retry a request,
-and cancelling the analyzer cancels the request in flight.
+The model does not retry a request, and sends none after a request fails.
+Cancelling the analyzer cancels the request in flight.
 
 ## Speaker diarization
 
@@ -715,11 +748,15 @@ its `--version` selects `2.0-nano` (the default) or `2.0`.
 `--backend openai` sends the audio to the server at `--base-url`
 (default: OpenAI's API) and requires `--model`;
 it reads the API key from the `OPENAI_API_KEY` environment variable
-and sends none when the variable is not set:
+and sends none when the variable is not set.
+It asks for plain text (`json`) unless `--word-times` asks for `verbose_json`
+with word times, which not every model supports.
+With `--live`, it reads the file in 100 ms blocks
+and gives final results, one per segment:
 
 ```console
 $ swift run hear transcribe recording.wav --backend openai \
-    --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en
+    --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en --word-times
 ```
 
 `prepare` is the only command that downloads;
