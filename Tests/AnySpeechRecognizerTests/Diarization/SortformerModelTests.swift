@@ -229,3 +229,61 @@ func int16Input(_ samples: ArraySlice<Float>, start: CMTime?) -> AnalyzerInput {
     }
     return AnalyzerInput(buffer: buffer, bufferStartTime: start)
 }
+
+/// Durations that do not fit a time value are limited when they are converted,
+/// however they enter: decoding, the initializer, or a property.
+/// The conversion runs in a child process, so that a trap fails this test alone.
+@Test func outOfRangePostProcessingDurationsDoNotTrap() async {
+    await #expect(processExitsWith: .success) {
+        typealias PostProcessing = SortformerDiarizationModel.PostProcessing
+        let json = Data(
+            """
+            {"onset": 0.5, "offset": 0.5, "padOnset": 1e300, "padOffset": 1e300,
+             "minimumSpeechDuration": 1e300, "minimumGapDuration": 1e300}
+            """.utf8
+        )
+        let decoded = try JSONDecoder().decode(PostProcessing.self, from: json)
+        _ = decoded.segmenterParameters
+        var built = PostProcessing(
+            onset: 0.5,
+            offset: 0.5,
+            padOnset: .infinity,
+            padOffset: .nan,
+            minimumSpeechDuration: 1e300,
+            minimumGapDuration: -.infinity
+        )
+        _ = built.segmenterParameters
+        built.padOnset = .greatestFiniteMagnitude
+        built.padOffset = .nan
+        _ = built.segmenterParameters
+    }
+}
+
+@Test func postProcessingLimitsItsDurations() throws {
+    typealias PostProcessing = SortformerDiarizationModel.PostProcessing
+    let day = CMTime(value: 86_400 * 16_000, timescale: 16_000)
+    let json = Data(
+        """
+        {"onset": 0.5, "offset": 0.5, "padOnset": 1e300, "padOffset": -1,
+         "minimumSpeechDuration": 0.5, "minimumGapDuration": 86401}
+        """.utf8
+    )
+    let decoded = try JSONDecoder().decode(PostProcessing.self, from: json)
+    #expect(decoded.padOnset == 86_400)
+    #expect(decoded.padOffset == 0)
+    #expect(decoded.minimumSpeechDuration == 0.5)
+    #expect(decoded.minimumGapDuration == 86_400)
+    #expect(decoded.segmenterParameters.padOnset == day)
+
+    var built = PostProcessing(onset: 0.5, offset: 0.5, padOnset: .infinity, padOffset: .nan)
+    #expect(built.padOnset == 86_400)
+    #expect(built.padOffset == 0)
+    built.minimumSpeechDuration = 1e300
+    built.minimumGapDuration = .nan
+    #expect(built.segmenterParameters.minimumDurationOn == day)
+    #expect(built.segmenterParameters.minimumDurationOff == .zero)
+    // A decoded value encodes and decodes to the same value.
+    let copy = try JSONDecoder().decode(PostProcessing.self, from: JSONEncoder().encode(decoded))
+    #expect(copy == decoded)
+    #expect(PostProcessing.callHome.padOnset == 0.229)
+}
