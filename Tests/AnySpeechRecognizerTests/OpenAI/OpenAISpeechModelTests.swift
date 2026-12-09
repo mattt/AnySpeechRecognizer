@@ -817,6 +817,46 @@ struct OpenAISpeechModelTests {
         #expect(session.results.isEmpty)
     }
 
+    /// A finalization whose cutoff rounds to no sample past the buffered audio ends,
+    /// and the rest of the audio is sent once at the next finalization.
+    @Test(.timeLimit(.minutes(1)))
+    func endsAFinalizationThatRoundsToNoSample() async throws {
+        typealias P = PartialFinalization
+        let server = OpenAIStubServer()
+        let executor = OpenAIExecutor(model: model(server))
+        try await executor.prepare(
+            .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
+        )
+        let input = try buffer(count: P.count, start: P.start.seconds)
+        let start = TimedAudioBuffer(buffer: input.buffer, startTime: P.start)
+        let received = Mutex<[SpeechRecognitionResult]>([])
+        let sink = SpeechRecognitionResultSink(
+            publish: { result in received.withLock { $0.append(result) } },
+            volatile: { _ in }
+        )
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        }
+        try await branch.send(.init(audio: start, sourceEnd: start.endTime))
+        await eventually { await executor.inputEnd == start.endTime }
+        let partial = await finishing(within: .seconds(5)) {
+            try await executor.finalize(through: P.time)
+        }
+        guard let partial else {
+            Issue.record("The partial finalization did not end.")
+            return
+        }
+        try partial.get()
+        try await executor.finalize(through: start.endTime)
+        branch.finish()
+        try await analysis.value
+        let results = received.withLock { $0 }
+        #expect(server.requests.count == 2)
+        #expect(results.map(\.range.start) == [P.start, P.start + SegmentedAudio.time(16_000)])
+        #expect(results.last?.range.end == start.endTime)
+    }
+
     /// After a failed request, finalization and later input report the failure
     /// and send nothing more.
     @Test func sendsNothingAfterAFailure() async throws {

@@ -99,7 +99,8 @@ struct SegmentedAudio {
         return first(samples.withUnsafeBufferPointer { segmenter.boundary(in: $0) })
     }
 
-    /// The first segment of the samples before a time, or `nil` when none remain.
+    /// The first segment of the samples before a time,
+    /// or `nil` when no sample starts before the time.
     /// Samples before the time that are longer than one segment are cut at a quiet point.
     func segment(before time: CMTime) -> Segment? {
         guard !samples.isEmpty, time > origin else { return nil }
@@ -109,6 +110,9 @@ struct SegmentedAudio {
             method: .roundTowardPositiveInfinity
         )
         let count = min(Int(offset.value), samples.count)
+        // CoreMedia can find a time later than the origin, but round their difference
+        // to no sample. A segment has at least one sample, so that a loop over segments ends.
+        guard count > 0 else { return nil }
         guard count > segmenter.maximumSamples else { return first(count) }
         return first(samples[..<count].withUnsafeBufferPointer { segmenter.boundary(in: $0) })
     }

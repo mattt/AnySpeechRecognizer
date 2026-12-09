@@ -216,6 +216,44 @@ struct CohereExecutorTests {
         #expect(received.all.map(\.range) == [CMTimeRange(start: .zero, end: audio.endTime)])
     }
 
+    /// A finalization whose cutoff rounds to no sample past the buffered audio ends,
+    /// and the rest of the audio is transcribed once at the next finalization.
+    @Test(.timeLimit(.minutes(1)))
+    func endsAFinalizationThatRoundsToNoSample() async throws {
+        typealias P = PartialFinalization
+        let engine = T.engine("Well um")
+        let executor = try await executor(engine)
+        let received = Received()
+        let sink = SpeechRecognitionResultSink(
+            publish: { result in received.results.withLock { $0.append(result) } },
+            volatile: { _ in }
+        )
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        }
+        let noise = try buffer(T.noise(count: P.count), start: 0)
+        let input = TimedAudioBuffer(buffer: noise.buffer, startTime: P.start)
+        try await branch.send(.init(audio: input, sourceEnd: input.endTime))
+        await eventually { await executor.inputEnd == input.endTime }
+        let partial = await finishing(within: .seconds(5)) {
+            try await executor.finalize(through: P.time)
+        }
+        guard let partial else {
+            Issue.record("The partial finalization did not end.")
+            return
+        }
+        try partial.get()
+        try await executor.finalize(through: input.endTime)
+        branch.finish()
+        try await analysis.value
+        #expect(engine.frameCounts.count == 2)
+        #expect(
+            received.all.map(\.range.start) == [P.start, P.start + SegmentedAudio.time(16_000)]
+        )
+        #expect(received.all.last?.range.end == input.endTime)
+    }
+
     /// Segments with an empty transcript publish nothing.
     @Test func publishesNothingForSilence() async throws {
         let received = try await run(
