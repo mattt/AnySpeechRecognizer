@@ -64,6 +64,8 @@ actor FakeExecutor: SpeechRecognitionExecutor {
     private(set) var format: AVAudioFormat?
     private(set) var contexts: [AnalysisContext] = []
     private var sink: SpeechRecognitionResultSink?
+    /// The input branch of the analysis, once analysis has started.
+    private(set) var branch: AudioBranch?
 
     init(
         snapshots: [SpeechRecognitionResult] = [],
@@ -101,6 +103,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
         analyzeCount += 1
         sink = results
+        branch = input.branch
         await analyzeEntered.open()
         await analyzeGate?.wait()
         try Task.checkCancellation()

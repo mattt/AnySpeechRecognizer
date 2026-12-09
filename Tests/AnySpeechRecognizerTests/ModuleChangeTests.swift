@@ -136,21 +136,27 @@ import Testing
     #expect(await analyzer.preparingEngineCount == 0)
 }
 
-/// A model whose format lookup waits until a test opens its gate or the lookup is cancelled.
+/// A model whose format lookup waits until a test opens its gate.
+/// Cancellation of the lookup also opens the gate, unless the model ignores cancellation.
 private struct SlowFormatModel: SpeechRecognitionModel {
     let modelID = "test/slow-format"
     let capabilities = SpeechRecognitionCapabilities(transcription: .init(), liveInput: true)
     let executor: FakeExecutor
+    var ignoresCancellation = false
     let lookupEntered = Gate()
     let lookup = Gate()
     func makeExecutor() -> any SpeechRecognitionExecutor { executor }
     func compatibleAudioFormats(for request: SpeechRecognitionRequest) async -> [AVAudioFormat] {
         await lookupEntered.open()
         let lookup = lookup
-        await withTaskCancellationHandler {
+        if ignoresCancellation {
             await lookup.wait()
-        } onCancel: {
-            Task { await lookup.open() }
+        } else {
+            await withTaskCancellationHandler {
+                await lookup.wait()
+            } onCancel: {
+                Task { await lookup.open() }
+            }
         }
         return [AudioFormats.monoFloat16k]
     }
@@ -189,4 +195,28 @@ func cancellingAModuleChangeEndsEveryChange(cancellingQueuedCaller: Bool) async 
     for _ in 0 ..< 100 { await Task.yield() }
     #expect(await added.prepareCount == 0)
     #expect(await analyzer.preparingEngineCount == 0)
+}
+
+/// A replacement that is removing a module when the session is cancelled adds no module.
+/// The removal waits for the removed module's analysis, cleanup ends that analysis,
+/// and the replacement then finds the session cancelled before it creates an engine,
+/// so that no engine is registered after cleanup has taken the engines to cancel.
+@Test(.timeLimit(.minutes(1))) func aReplacementCancelledDuringRemovalAddsNoEngine() async throws {
+    let removed = FakeExecutor(analyzeGate: Gate())
+    let added = FakeExecutor()
+    let transcribers = [removed, added].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
+    try await analyzer.prepareToAnalyze(in: nil)
+    try await completing { await removed.analyzeEntered.wait() }
+
+    let replacement = Task { try await analyzer.setModules([transcribers[1]]) }
+    // The removal has ended the module's input and waits for its analysis to return.
+    await eventually { await removed.branch?.isFinished == true }
+    try await completing { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await replacement.value }
+    }
+    #expect(await analyzer.preparingEngineCount == 0)
+    #expect(await added.prepareCount == 0)
+    #expect(await removed.cancelCount == 1)
 }

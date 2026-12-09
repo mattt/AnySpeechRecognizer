@@ -297,6 +297,8 @@ public final actor SpeechAnalyzer {
 
     /// Creates, prepares, and starts engines for new bindings.
     private func addEngines(for bindings: [ModuleBinding], natural: AVAudioFormat?) async throws {
+        // Cleanup cancels the engines that exist when it starts, so none is created after it.
+        try checkUsable()
         var engines: [(any AnalysisEngine, Set<ObjectIdentifier>)] = []
         let natives = bindings.compactMap {
             binding -> (binding: ModuleBinding, member: NativeMember)? in
@@ -313,6 +315,8 @@ public final actor SpeechAnalyzer {
                         return nil
                     }
                 )
+                // The session can end during the wait above.
+                try checkUsable()
                 if let index = slots.firstIndex(where: { $0.engine.id == native.id }) {
                     slots[index].moduleIDs = all
                 }
@@ -346,6 +350,8 @@ public final actor SpeechAnalyzer {
         }
         let context = contextValue
         // If preparation throws, these engines stay here until cleanup takes them.
+        // No suspension separates the last check of the session from this line,
+        // so cleanup has not started yet and takes these engines when it does.
         preparingEngines = engines.map(\.0)
         let prepared = try await withThrowingTaskGroup(
             of: (Int, AVAudioFormat).self,
@@ -827,6 +833,9 @@ public final actor SpeechAnalyzer {
         }
         do {
             try await removeEngines(for: removed)
+            // The session can end during the removal. Cleanup has then taken the engines
+            // to cancel, and would not cancel an engine that is created after it.
+            try checkUsable()
             if !added.isEmpty { try await addEngines(for: added, natural: lastInputFormat) }
         } catch {
             throw await fail(error)
