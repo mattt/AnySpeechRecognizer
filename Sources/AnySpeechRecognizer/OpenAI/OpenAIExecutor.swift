@@ -2,14 +2,29 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import Speech
+import Synchronization
 
 /// Sends one module's input to an OpenAI-compatible server, one segment per request,
 /// and publishes one final result per segment that has text.
+///
+/// Each segment is removed from the input once and becomes one upload,
+/// which the executor owns until it publishes or fails.
+/// Uploads run one at a time, in source order.
+/// Analysis and finalization wait for uploads, and a cancelled wait does not cancel them,
+/// so that a cancelled finalization neither loses a segment nor stops the ones after it.
+/// Only ``cancel()`` cancels uploads.
 actor OpenAIExecutor: SpeechRecognitionExecutor {
+    /// A segment's upload and publication.
+    private struct Upload {
+        let id: Int
+        let range: CMTimeRange
+        let task: Task<Void, any Error>
+    }
+
     let model: OpenAISpeechModel
     private let client: OpenAITranscriptionClient
     private var results: SpeechRecognitionResultSink?
-    /// Input that no request covers yet.
+    /// Input that no upload covers yet.
     private var audio: SegmentedAudio
     /// Whether requests ask for word times.
     private var timesWords = false
@@ -17,9 +32,13 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
     private var prompt: String?
     /// The last character of the latest published text, for spacing between results.
     private var lastCharacter: Character?
-    /// The request and publication of the latest segment.
-    /// Each waits for the one before it, so that requests go one at a time in source order.
+    /// The uploads that have not finished, in source order.
+    private var uploads: [Upload] = []
+    /// The latest upload, which the next one waits for.
     private var latest: Task<Void, any Error>?
+    private var nextID = 0
+    /// The error of the first upload that failed; no upload is sent after it.
+    private var failure: (any Error)?
     private var cancelled = false
 
     init(model: OpenAISpeechModel) {
@@ -83,54 +102,91 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         return strings.isEmpty ? nil : strings.joined(separator: ", ")
     }
 
+    /// Analysis ends without an error after ``cancel()``, which the analyzer also calls
+    /// when it finishes after a time while an upload holds analysis back:
+    /// the analyzer has ended the input then, and nothing failed.
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        do {
+            try await analyzeInput(input, results: results)
+        } catch {
+            if cancelled { return }
+            throw error
+        }
+    }
+
+    private func analyzeInput(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink)
+        async throws
+    {
         self.results = results
         for try await buffer in input {
-            guard !cancelled else { throw CancellationError() }
+            guard !cancelled else { return }
+            if let failure { throw failure }
             // A gap in the input ends the current segment.
-            if audio.startsAfterGap(buffer) { try await transcribe(before: audio.end) }
+            if audio.startsAfterGap(buffer) {
+                try await wait(for: enqueueSegments(before: audio.end))
+            }
             try audio.append(buffer)
-            while let segment = audio.removeCompleteSegment() { try await transcribe(segment) }
+            // Waiting for each upload keeps one request at a time and holds back input.
+            while let segment = audio.removeCompleteSegment() {
+                try await wait(for: enqueue(segment))
+            }
         }
     }
 
+    /// Sends the segments through a time, and waits until the results of every segment
+    /// that starts at or before it are published, including segments already in flight.
     func finalize(through time: CMTime) async throws {
         guard !cancelled else { return }
+        if let failure { throw failure }
         // Finalization is inclusive, so finalize through the sample after `time`.
-        try await transcribe(before: time + SegmentedAudio.time(1))
+        _ = enqueueSegments(before: time + SegmentedAudio.time(1))
+        // Uploads publish in order, so the last one through `time` is the last to wait for.
+        try await wait(for: uploads.last { $0.range.start <= time }?.task)
     }
 
-    private func transcribe(before time: CMTime) async throws {
-        while let segment = audio.removeSegment(before: time) { try await transcribe(segment) }
+    /// Enqueues the uploads of the buffered segments before a time, and returns the last one.
+    private func enqueueSegments(before time: CMTime) -> Task<Void, any Error>? {
+        var last: Task<Void, any Error>?
+        while let segment = audio.removeSegment(before: time) { last = enqueue(segment) }
+        return last
     }
 
-    /// Sends a segment after the segments before it, and publishes its text.
-    ///
-    /// The segment is removed from the input before the request suspends the executor,
-    /// so that another call does not send the same samples again.
-    private func transcribe(_ segment: SegmentedAudio.Segment) async throws {
-        guard !cancelled else { throw CancellationError() }
+    /// Starts a segment's upload after the uploads before it.
+    private func enqueue(_ segment: SegmentedAudio.Segment) -> Task<Void, any Error> {
         let previous = latest
+        let id = nextID
+        nextID += 1
         let task = Task {
-            try await withTaskCancellationHandler {
-                try await previous?.value
-            } onCancel: {
-                previous?.cancel()
+            defer { self.uploads.removeAll { $0.id == id } }
+            _ = await previous?.result
+            do {
+                try await self.send(segment)
+            } catch {
+                if !(error is CancellationError), self.failure == nil { self.failure = error }
+                throw error
             }
-            try await self.send(segment)
         }
         latest = task
+        uploads.append(Upload(id: id, range: segment.range, task: task))
+        return task
+    }
+
+    /// Waits for an upload; cancelling the caller ends the wait but not the upload.
+    private func wait(for upload: Task<Void, any Error>?) async throws {
+        guard let upload else { return }
+        let waiter = CancellableWait()
         try await withTaskCancellationHandler {
-            try await task.value
+            try await waiter.wait(for: upload)
         } onCancel: {
-            task.cancel()
+            waiter.cancel()
         }
     }
 
     private func send(_ segment: SegmentedAudio.Segment) async throws {
+        if let failure { throw failure }
+        guard !cancelled else { throw CancellationError() }
         // Servers reject audio shorter than 0.1 seconds, which holds no word.
         guard segment.samples.count >= AudioSegmenter.windowSamples else { return }
-        guard !cancelled else { throw CancellationError() }
         let transcription = try await client.transcribe(
             segment.samples,
             prompt: prompt,
@@ -145,7 +201,7 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         var attributed = AttributedString(separated ? " " : "")
         attributed += OpenAIWordTiming.attributedText(
             text,
-            words: timesWords ? transcription.words ?? [] : [],
+            words: transcription.words ?? [],
             range: segment.range
         )
         try await results.emit(
@@ -159,9 +215,47 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelled = true
-        latest?.cancel()
+        for upload in uploads { upload.task.cancel() }
         results = nil
         audio.removeAll()
+    }
+}
+
+/// Waits for a task's result, until the waiter is cancelled.
+/// Cancelling the waiter resumes it with `CancellationError` and does not cancel the task.
+final class CancellableWait: Sendable {
+    private enum State {
+        case idle
+        case waiting(CheckedContinuation<Void, any Error>)
+        case done
+    }
+
+    private let state = Mutex(State.idle)
+
+    func wait(for task: Task<Void, any Error>) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            let started = state.withLock { state -> Bool in
+                guard case .idle = state else { return false }
+                state = .waiting(continuation)
+                return true
+            }
+            guard started else {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            Task { [self] in resume(with: await task.result) }
+        }
+    }
+
+    func cancel() { resume(with: .failure(CancellationError())) }
+
+    private func resume(with result: Result<Void, any Error>) {
+        let continuation = state.withLock { state -> CheckedContinuation<Void, any Error>? in
+            defer { state = .done }
+            if case .waiting(let continuation) = state { return continuation }
+            return nil
+        }
+        continuation?.resume(with: result)
     }
 }
 
@@ -172,6 +266,8 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
 enum OpenAIWordTiming {
     /// How many words of the text a match can skip, such as words that the server
     /// wrote differently in `text` and in `words`.
+    /// Each word that did not match since the last match allows two more,
+    /// so that matching catches up after a run of words that differ.
     static let maximumSkippedWords = 3
 
     /// The text with the time of each word that matches it, on the source timeline.
@@ -206,42 +302,65 @@ enum OpenAIWordTiming {
     /// The range of each word in the text, in order, or `nil` for a word that does not match.
     ///
     /// A match ignores case, diacritics, and width,
-    /// does not start or end inside a word of a spaced script,
-    /// and skips at most ``maximumSkippedWords`` words of the text.
+    /// does not start or end inside a word of a script that separates words with spaces,
+    /// and skips at most ``maximumSkippedWords`` words of the text,
+    /// and two more for each word that did not match since the last match.
     static func matches(of words: [String], in text: String) -> [Range<String.Index>?] {
         var cursor = text.startIndex
+        var misses = 0
         return words.map { word in
             let word = word.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !word.isEmpty else { return nil }
+            let skippable = maximumSkippedWords + 2 * misses
             var start = cursor
             while let match = text.range(
                 of: word,
                 options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
                 range: start ..< text.endIndex
             ) {
-                guard wordCount(text[cursor ..< match.lowerBound]) <= maximumSkippedWords else {
-                    break
-                }
+                guard wordCount(text[cursor ..< match.lowerBound]) <= skippable else { break }
                 if isBoundary(in: text, at: match.lowerBound),
                     isBoundary(in: text, at: match.upperBound)
                 {
                     cursor = match.upperBound
+                    misses = 0
                     return match
                 }
                 start = text.index(after: match.lowerBound)
             }
+            misses += 1
             return nil
         }
     }
 
     /// Whether a match can start or end at an index: not between two letters or digits
-    /// of a script that separates words with spaces.
+    /// unless one of them is in a script that does not separate words with spaces.
     private static func isBoundary(in text: String, at index: String.Index) -> Bool {
         guard index > text.startIndex, index < text.endIndex else { return true }
         let before = text[text.index(before: index)]
         let after = text[index]
         guard isWordCharacter(before), isWordCharacter(after) else { return true }
-        return !QwenExecutor.needsSpace(between: before, and: after)
+        return isUnspaced(before) || isUnspaced(after)
+    }
+
+    /// Whether a character is in a script that writes words without spaces between them:
+    /// Chinese, Japanese, Thai, Lao, Khmer, Myanmar, or Tibetan.
+    static func isUnspaced(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x0E00 ... 0x0EFF,  // Thai and Lao
+                0x0F00 ... 0x0FFF,  // Tibetan
+                0x1000 ... 0x109F, 0xAA60 ... 0xAA7F, 0xA9E0 ... 0xA9FF,  // Myanmar
+                0x1780 ... 0x17FF, 0x19E0 ... 0x19FF,  // Khmer
+                0x3000 ... 0x303F,  // CJK symbols and punctuation
+                0x3040 ... 0x30FF, 0x31F0 ... 0x31FF,  // Hiragana and katakana
+                0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF,  // CJK ideographs
+                0x20000 ... 0x323AF,
+                0xFF00 ... 0xFFEF:  // Full-width forms
+                true
+            default: false
+            }
+        }
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {

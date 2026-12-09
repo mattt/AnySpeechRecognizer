@@ -125,7 +125,8 @@ struct OpenAISpeechModelTests {
         #expect(request.headers["Authorization"] == nil)
     }
 
-    /// The model evaluates the key for each request, so a caller can supply a new one.
+    /// The model evaluates the key for each request, so a caller can supply a new one
+    /// between two requests of one session.
     @Test func evaluatesTheKeyForEachRequest() async throws {
         let server = OpenAIStubServer()
         let keys = Mutex(["first", "second"])
@@ -135,8 +136,12 @@ struct OpenAISpeechModelTests {
             model: "m",
             session: server.session
         )
-        _ = try await transcribe(model, [input(frames: 16_000)])
-        _ = try await transcribe(model, [input(frames: 16_000)])
+        // A gap ends the first segment, so one executor sends two requests.
+        let results = try await transcribe(
+            model,
+            [input(frames: 16_000, start: seconds(0)), input(frames: 16_000, start: seconds(5))]
+        )
+        #expect(results.count == 2)
         #expect(server.requests.map { $0.headers["Authorization"] } == ["Bearer first", "Bearer second"])
     }
 
@@ -152,7 +157,9 @@ struct OpenAISpeechModelTests {
     @Test func omitsTheLanguageForDetection() async throws {
         let server = OpenAIStubServer()
         _ = try await transcribe(model(server), [input(frames: 16_000)])
-        #expect(server.requests.first?.field("language") == nil)
+        let request = try #require(server.requests.first)
+        #expect(request.field("model") == "gpt-4o-transcribe")
+        #expect(request.field("language") == nil)
     }
 
     /// The analysis context's contextual strings become the prompt.
@@ -520,19 +527,42 @@ struct OpenAISpeechModelTests {
         #expect(server.requests.isEmpty)
     }
 
-    /// Options that the model cannot send fail before the analyzer reads audio.
+    /// Options that the model cannot send fail before the analyzer reads audio,
+    /// and creating an executor or diagnostics with them does not trap.
     @Test(arguments: [
         OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(5)),
         OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(781)),
+        OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(Int64.max)),
+        OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(Int64.min)),
+        OpenAISpeechModel.Options(maximumSegmentDuration: .zero),
+        OpenAISpeechModel.Options(temperature: .nan),
+        OpenAISpeechModel.Options(temperature: .infinity),
+        OpenAISpeechModel.Options(temperature: -0.1),
+        OpenAISpeechModel.Options(temperature: 1.5),
         OpenAISpeechModel.Options(extraFields: ["response_format": "text"]),
     ])
     func rejectsInvalidOptionsWithoutSending(options: OpenAISpeechModel.Options) async throws {
         let server = OpenAIStubServer()
+        let model = model(server, options: options)
+        _ = model.makeExecutor()
+        let diagnostics = await model.diagnostics()
+        #expect(diagnostics.computeConfiguration.contains("unusable options"))
         let error = await #expect(throws: SpeechRecognitionError.self) {
-            try await transcribe(model(server, options: options), [input(frames: 16_000)])
+            try await transcribe(model, [input(frames: 16_000)])
         }
         #expect(error?.kind == .unsupportedConfiguration)
         #expect(server.requests.isEmpty)
+    }
+
+    /// The limits of the options are valid.
+    @Test(arguments: [
+        OpenAISpeechModel.Options(temperature: 0, maximumSegmentDuration: .seconds(10)),
+        OpenAISpeechModel.Options(temperature: 1, maximumSegmentDuration: .seconds(780)),
+    ])
+    func acceptsTheLimitsOfTheOptions(options: OpenAISpeechModel.Options) async throws {
+        let server = OpenAIStubServer()
+        let results = try await transcribe(model(server, options: options), [input(frames: 16_000)])
+        #expect(results.count == 1)
     }
 
     /// Availability and asset status make no request, and the model has no assets.
@@ -566,10 +596,277 @@ struct OpenAISpeechModelTests {
         #expect(diagnostics.modelID == "whisper-1")
         #expect(diagnostics.modelRepository == "https://example.com/v1/")
         #expect(diagnostics.effectiveLocale == "fr")
-        #expect(diagnostics.computeConfiguration.contains("segments of up to 60 s"))
+        #expect(diagnostics.computeConfiguration.contains("segments of up to 60.0 seconds"))
+        #expect(!diagnostics.computeConfiguration.contains("unusable"))
         let encoded = String(decoding: try! JSONEncoder().encode(diagnostics), as: UTF8.self)
         #expect(!encoded.contains("secret"))
         #expect(!encoded.contains(Self.key))
+    }
+
+    // MARK: - Finalization
+
+    /// An analyzer that reads live input in 100 ms blocks, and collects its results.
+    final class LiveSession: Sendable {
+        let analyzer: SpeechAnalyzer
+        let continuation: AsyncStream<AnalyzerInput>.Continuation
+        private let received = Received()
+        let analysis: Task<Void, any Error>
+        let consumer: Task<Void, any Error>
+
+        init(_ model: OpenAISpeechModel) {
+            let transcriber = SpeechTranscriber(model: model)
+            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+            self.analyzer = analyzer
+            self.continuation = continuation
+            analysis = Task { _ = try await analyzer.analyzeSequence(stream) }
+            let received = received
+            consumer = Task {
+                for try await result in transcriber.results { received.append(result) }
+            }
+        }
+
+        /// Sends blocks of 100 ms.
+        func send(seconds: Int) { send(blocks: seconds * 10) }
+
+        func send(blocks: Int) {
+            for _ in 0 ..< blocks { continuation.yield(input(frames: 1_600)) }
+        }
+
+        var results: [SpeechTranscriber.Result] { received.all }
+    }
+
+    final class Received: Sendable {
+        private let values = Mutex<[SpeechTranscriber.Result]>([])
+        func append(_ result: SpeechTranscriber.Result) { values.withLock { $0.append(result) } }
+        var all: [SpeechTranscriber.Result] { values.withLock { $0 } }
+    }
+
+    /// The model with a 10-second longest segment, whose cut in constant audio is at 5 seconds.
+    func shortSegmentModel(_ server: OpenAIStubServer) -> OpenAISpeechModel {
+        model(server, options: .init(maximumSegmentDuration: .seconds(10)))
+    }
+
+    /// A task's completion, recorded so that a test can tell that it is still waiting.
+    final class Completion: Sendable {
+        private let value = Mutex(false)
+        var isDone: Bool { value.withLock { $0 } }
+        func finish() { value.withLock { $0 = true } }
+    }
+
+    /// `finalize(through:)` waits for the segment that contains its time
+    /// when the segment's request is already in flight.
+    @Test func finalizeWaitsForAnUploadInFlight() async throws {
+        let server = OpenAIStubServer()
+        server.enqueue(.hold)
+        let session = LiveSession(shortSegmentModel(server))
+        // 15 seconds of input cut the first segment, [0, 5), whose request is held.
+        session.send(seconds: 15)
+        await eventually { server.heldCount == 1 }
+        let completion = Completion()
+        let finalization = Task {
+            try await session.analyzer.finalize(through: seconds(3))
+            completion.finish()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!completion.isDone)
+        server.release(.http(status: 200, headers: [:], body: Data(#"{"text":"First."}"#.utf8)))
+        try await finalization.value
+        await eventually { session.results.count == 1 }
+        #expect(texts(session.results) == ["First."])
+        #expect(session.results.first?.range.start == .zero)
+        session.continuation.finish()
+        try await session.analyzer.finalizeAndFinishThroughEndOfInput()
+        try await session.consumer.value
+        #expect(server.requests.count == 2)
+    }
+
+    /// `finalizeAndFinish(through:)` publishes the segment in flight before it finishes.
+    ///
+    /// The input ends before the call, because the analyzer can fail as cancelled
+    /// when it finishes after a time while an input operation still runs.
+    @Test func finalizeAndFinishKeepsAnUploadInFlight() async throws {
+        let server = OpenAIStubServer()
+        server.enqueue(.hold)
+        let session = LiveSession(shortSegmentModel(server))
+        // 14.1 seconds of input are the least that cut the first segment.
+        session.send(blocks: 141)
+        session.continuation.finish()
+        await eventually { server.heldCount == 1 }
+        try await session.analysis.value
+        let completion = Completion()
+        let finish = Task {
+            try await session.analyzer.finalizeAndFinish(through: seconds(3))
+            completion.finish()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!completion.isDone)
+        server.release(.http(status: 200, headers: [:], body: Data(#"{"text":"First."}"#.utf8)))
+        try await finish.value
+        try await session.consumer.value
+        #expect(texts(session.results) == ["First."])
+        #expect(server.stoppedCount == 0)
+    }
+
+    /// Cancelling a finalization ends its wait, but its upload continues and publishes,
+    /// later segments still send, and each sample is sent exactly once.
+    @Test func cancellingAFinalizationKeepsItsUpload() async throws {
+        let server = OpenAIStubServer()
+        server.enqueue(.hold)
+        let session = LiveSession(model(server))
+        // 8 seconds of input are not cut, so the finalization sends [0, 3).
+        session.send(seconds: 8)
+        let finalization = Task { try await session.analyzer.finalize(through: seconds(3)) }
+        await eventually { server.heldCount == 1 }
+        finalization.cancel()
+        await #expect(throws: CancellationError.self) { try await finalization.value }
+        #expect(server.stoppedCount == 0)
+        server.release(.http(status: 200, headers: [:], body: Data(#"{"text":"First."}"#.utf8)))
+        session.send(seconds: 5)
+        session.continuation.finish()
+        try await session.analyzer.finalizeAndFinishThroughEndOfInput()
+        try await session.consumer.value
+        #expect(texts(session.results) == ["First.", " Hello."])
+        let sent = server.requests.compactMap { $0.fields.last?.data.count }.map { ($0 - 44) / 2 }
+        #expect(sent.count == 2)
+        #expect(sent.reduce(0, +) == 13 * 16_000)
+        #expect(session.results.map(\.range.start) == [.zero, session.results[0].range.end])
+        #expect(session.results.last?.range.end == seconds(13))
+        #expect(server.stoppedCount == 0)
+    }
+
+    /// After a failed request, finalization and later input report the failure
+    /// and send nothing more.
+    @Test func sendsNothingAfterAFailure() async throws {
+        let server = OpenAIStubServer()
+        let executor = OpenAIExecutor(model: model(server))
+        try await executor.prepare(
+            .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
+        )
+        server.enqueue(.failure(.networkConnectionLost))
+        await #expect(throws: URLError.self) {
+            _ = try await run(executor, [try buffer(count: 16_000, start: 0)])
+        }
+        await #expect(throws: URLError.self) { try await executor.finalize(through: seconds(1)) }
+        #expect(server.requests.count == 1)
+    }
+
+    // MARK: - Secrets
+
+    static let secret = "sk-synthetic-0000-secret-key-for-tests"
+
+    func failure(
+        from response: OpenAIStubServer.Response
+    ) async throws -> (SpeechRecognitionError, OpenAISpeechModelError) {
+        let server = OpenAIStubServer()
+        server.enqueue(response)
+        let error = try await #require(throws: SpeechRecognitionError.self) {
+            try await transcribe(model(server, apiKey: Self.secret), [input(frames: 16_000)])
+        }
+        return (error, try #require(error.underlyingError as? OpenAISpeechModelError))
+    }
+
+    func expectNoSecret(_ error: SpeechRecognitionError, _ failure: OpenAISpeechModelError) {
+        let texts =
+            [error.message, String(describing: failure), failure.message ?? "", failure.code ?? ""]
+            + failure.headerFields.flatMap { [$0.key, $0.value] }
+            + [failure.body.map { String(decoding: $0, as: UTF8.self) } ?? ""]
+        for text in texts {
+            #expect(!text.contains(Self.secret))
+            #expect(!(text.removingPercentEncoding ?? "").contains(Self.secret))
+        }
+    }
+
+    /// Headers that repeat the key keep their other text, and an encoded copy is left out.
+    @Test func redactsTheKeyFromHeaders() async throws {
+        let encoded = Self.secret.replacingOccurrences(of: "-", with: "%2D")
+        let (error, failure) = try await failure(
+            from: .http(
+                status: 401,
+                headers: ["X-Echo": "Bearer \(Self.secret)", "X-Encoded": encoded, "X-Other": "kept"],
+                body: Data(#"{"error":{"message":"Unauthorized"}}"#.utf8)
+            )
+        )
+        #expect(failure.headerFields["X-Echo"] == "Bearer [redacted]")
+        #expect(failure.headerFields["X-Encoded"] == nil)
+        #expect(failure.headerFields["X-Other"] == "kept")
+        expectNoSecret(error, failure)
+    }
+
+    /// A body that is not UTF-8 is left out, and its message has the key replaced.
+    @Test func redactsTheKeyFromABodyThatIsNotUTF8() async throws {
+        let body = Data([0xFF, 0xFE]) + Data("bad key \(Self.secret)".utf8)
+        let (error, failure) = try await failure(from: .http(status: 401, headers: [:], body: body))
+        #expect(failure.body == nil)
+        #expect(failure.message?.hasSuffix("bad key [redacted]") == true)
+        expectNoSecret(error, failure)
+    }
+
+    /// A key behind JSON escapes is replaced in the decoded message, and the body is left out.
+    @Test func redactsAnEscapedKeyFromJSON() async throws {
+        let escaped = Self.secret.replacingOccurrences(of: "-", with: "\\u002d")
+        let body = #"{"error":{"message":"Bad key \#(escaped)","code":"\#(escaped)"}}"#
+        let (error, failure) = try await failure(
+            from: .http(status: 401, headers: [:], body: Data(body.utf8))
+        )
+        #expect(failure.message == "Bad key [redacted]")
+        #expect(failure.code == "[redacted]")
+        #expect(failure.body == nil)
+        expectNoSecret(error, failure)
+    }
+
+    /// The key is redacted from a long body before its message is shortened.
+    @Test func redactsTheKeyBeforeShortening() async throws {
+        let body = String(repeating: "x", count: 490) + Self.secret
+        let (error, failure) = try await failure(
+            from: .http(status: 500, headers: [:], body: Data(body.utf8))
+        )
+        #expect(failure.message?.contains("sk-synth") == false)
+        expectNoSecret(error, failure)
+    }
+
+    // MARK: - Lenient words
+
+    /// A word that cannot be read is skipped, and the text and the other words remain.
+    @Test func skipsWordsThatCannotBeRead() async throws {
+        let server = OpenAIStubServer()
+        server.enqueueJSON(
+            #"{"text":"Hello there.","words":[{"word":"Hello","start":"0.1"},{"word":"there","start":0.5,"end":0.9}]}"#,
+            #"{"text":"Again.","words":"none"}"#
+        )
+        let results = try await transcribe(
+            model(server),
+            attributeOptions: [.audioTimeRange],
+            [input(frames: 16_000, start: seconds(0)), input(frames: 16_000, start: seconds(5))]
+        )
+        #expect(texts(results) == ["Hello there.", " Again."])
+        #expect(timedWords(results[0].text).map(\.text) == ["there"])
+        #expect(timedWords(results[1].text).isEmpty)
+    }
+
+    /// Without `audioTimeRange`, words in the answer are ignored, even unreadable ones.
+    @Test func ignoresWordsWithoutTimes() async throws {
+        let server = OpenAIStubServer()
+        server.enqueueJSON(#"{"text":"Hello.","words":[{"word":"Hello","start":0,"end":0.5}]}"#)
+        let results = try await transcribe(model(server), [input(frames: 16_000)])
+        #expect(texts(results) == ["Hello."])
+        #expect(timedWords(results[0].text).isEmpty)
+    }
+
+    /// After a run of words that do not match, matching catches up with later exact words.
+    @Test func resynchronizesAfterUnmatchedWords() {
+        let text = "a b c d e f g h i j"
+        let words = ["v", "w", "x", "y", "z", "g", "h"]
+        let matched = OpenAIWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
+        #expect(matched == [nil, nil, nil, nil, nil, "g", "h"])
+    }
+
+    /// Words of Thai, which has no spaces between words, match inside the text.
+    @Test func matchesThaiWords() {
+        let text = "สวัสดีครับ วันนี้อากาศดี"
+        let words = ["สวัสดี", "ครับ", "วันนี้", "อากาศ", "ดี"]
+        let matched = OpenAIWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
+        #expect(matched == words)
     }
 
     // MARK: - Support

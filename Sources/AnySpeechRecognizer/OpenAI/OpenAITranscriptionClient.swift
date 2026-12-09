@@ -11,8 +11,31 @@ struct OpenAITranscriptionClient: Sendable {
         }
 
         let text: String
-        /// The words, or `nil` when the server sent none.
+        /// The words that the server sent and that could be read, in order,
+        /// or `nil` when it sent no array of words.
         let words: [Word]?
+
+        init(text: String, words: [Word]?) {
+            self.text = text
+            self.words = words
+        }
+
+        /// Reads the text, and the words that can be read:
+        /// a word without a valid `word`, `start`, or `end` is skipped,
+        /// and a `words` value that is not an array is ignored.
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            text = try container.decode(String.self, forKey: .text)
+            words = (try? container.decode([LenientWord].self, forKey: .words))?
+                .compactMap(\.word)
+        }
+
+        private enum CodingKeys: String, CodingKey { case text, words }
+
+        private struct LenientWord: Decodable {
+            let word: Word?
+            init(from decoder: any Decoder) throws { word = try? Word(from: decoder) }
+        }
     }
 
     /// The names of the fields that the client sends, which extra fields cannot replace.
@@ -53,32 +76,32 @@ struct OpenAITranscriptionClient: Sendable {
         guard let response = response as? HTTPURLResponse else {
             throw OpenAISpeechModelError(kind: .invalidResponse)
         }
-        let body = Self.redacting(key, in: data)
-        let headers = response.allHeaderFields.reduce(into: [String: String]()) {
-            $0[String(describing: $1.key)] = String(describing: $1.value)
-        }
+        let redactor = SecretRedactor(secret: key)
+        let headers = redactor.headers(response.allHeaderFields)
         guard (200 ..< 300).contains(response.statusCode) else {
-            let failure = Self.failure(in: body)
+            let failure = Self.failure(in: data, redactor: redactor)
             throw OpenAISpeechModelError(
                 kind: .httpError,
                 statusCode: response.statusCode,
                 headerFields: headers,
                 message: failure.message,
                 code: failure.code,
-                body: body
+                body: redactor.body(data)
             )
         }
+        let transcription: Transcription
         do {
-            return try JSONDecoder().decode(Transcription.self, from: data)
+            transcription = try JSONDecoder().decode(Transcription.self, from: data)
         } catch {
             throw OpenAISpeechModelError(
                 kind: .decodingError,
                 statusCode: response.statusCode,
                 headerFields: headers,
-                body: body,
+                body: redactor.body(data),
                 underlyingError: error
             )
         }
+        return timesWords ? transcription : Transcription(text: transcription.text, words: nil)
     }
 
     /// The multipart request for one segment.
@@ -114,14 +137,14 @@ struct OpenAITranscriptionClient: Sendable {
         return request
     }
 
-    /// The message and code of an error response:
+    /// The message and code of an error response, without the secret:
     /// OpenAI's `{"error": {"message": …, "code": …, "type": …}}`,
     /// an `error`, `message`, or `detail` string, or the start of a body that is not JSON.
-    static func failure(in body: Data) -> (message: String?, code: String?) {
+    static func failure(in body: Data, redactor: SecretRedactor) -> (message: String?, code: String?) {
         func string(_ value: Any?) -> String? {
             switch value {
-            case let value as String: value
-            case let value as NSNumber: value.stringValue
+            case let value as String: redactor.text(value)
+            case let value as NSNumber: redactor.text(value.stringValue)
             default: nil
             }
         }
@@ -135,18 +158,79 @@ struct OpenAITranscriptionClient: Sendable {
                 return (message, string(object["code"]))
             }
         }
-        let text = String(decoding: body.prefix(500), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (text.isEmpty ? nil : text, nil)
+        // The whole text is redacted before it is shortened, which could cut the secret.
+        guard let text = redactor.text(String(decoding: body, as: UTF8.self)) else {
+            return (nil, nil)
+        }
+        let start = String(text.prefix(500)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (start.isEmpty ? nil : start, nil)
+    }
+}
+
+/// Removes a secret, such as an API key, from what a server sends back,
+/// so that an error never contains a secret that the server repeats.
+///
+/// Text is checked as it is and percent-decoded,
+/// and a body is also checked in every string that JSON decoding gives.
+/// A value that still contains the secret in a form that cannot be replaced,
+/// such as a JSON escape or percent-encoding, or a body that is not UTF-8, is left out.
+struct SecretRedactor {
+    static let replacement = "[redacted]"
+    let secret: String?
+
+    /// The text with the secret replaced, or `nil` when the secret remains in an encoded form.
+    func text(_ text: String) -> String? {
+        guard let secret, !secret.isEmpty else { return text }
+        let redacted = text.replacingOccurrences(of: secret, with: Self.replacement)
+        return contains(secret, decoding: redacted) ? nil : redacted
     }
 
-    /// The body with each occurrence of the API key replaced,
-    /// so that an error never contains a key that the server repeats.
-    static func redacting(_ key: String?, in body: Data) -> Data {
-        guard let key, !key.isEmpty, let text = String(data: body, encoding: .utf8),
-            text.contains(key)
-        else { return body }
-        return Data(text.replacingOccurrences(of: key, with: "[redacted]").utf8)
+    /// The header fields, each with the secret replaced; a field that keeps it is left out.
+    func headers(_ fields: [AnyHashable: Any]) -> [String: String] {
+        fields.reduce(into: [:]) { headers, field in
+            guard let name = text(String(describing: field.key)),
+                let value = text(String(describing: field.value))
+            else { return }
+            headers[name] = value
+        }
+    }
+
+    /// The body with the secret replaced, or `nil` when it is not UTF-8
+    /// or keeps the secret in an encoded form.
+    func body(_ data: Data) -> Data? {
+        guard let secret, !secret.isEmpty else { return data }
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        let redacted = text.replacingOccurrences(of: secret, with: Self.replacement)
+        guard !contains(secret, decoding: redacted),
+            !Self.strings(inJSON: Data(redacted.utf8)).contains(where: { $0.contains(secret) })
+        else { return nil }
+        return Data(redacted.utf8)
+    }
+
+    /// Whether text contains the secret, as it is or percent-decoded.
+    private func contains(_ secret: String, decoding text: String) -> Bool {
+        text.contains(secret) || (text.removingPercentEncoding?.contains(secret) ?? false)
+    }
+
+    /// Every key and string value in JSON data, or none when it is not JSON.
+    private static func strings(inJSON data: Data) -> [String] {
+        guard let object = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+        else { return [] }
+        var strings: [String] = []
+        func visit(_ value: Any) {
+            switch value {
+            case let value as String: strings.append(value)
+            case let value as [String: Any]:
+                for (key, item) in value {
+                    strings.append(key)
+                    visit(item)
+                }
+            case let value as [Any]: value.forEach(visit)
+            default: break
+            }
+        }
+        visit(object)
+        return strings
     }
 }
 

@@ -17,7 +17,7 @@ import Speech
 ///         apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
 ///         model: "gpt-4o-transcribe"
 ///     ),
-///     attributeOptions: [.audioTimeRange]
+///     attributeOptions: []
 /// )
 /// ```
 ///
@@ -25,16 +25,22 @@ import Speech
 /// ``Options-swift.struct/maximumSegmentDuration``, 60 seconds by default,
 /// and sends each segment as a 16 kHz mono 16-bit WAV file in its own request.
 /// Each request gives one final result with the segment's source range.
-/// Results arrive when a segment is complete: at a cut, at a gap in the input,
-/// or at finalization.
+/// Results arrive when a segment is complete: at a gap in the input, at finalization,
+/// or at a cut, which waits until 4 seconds of audio follow the longest segment.
 /// A segment shorter than 0.1 seconds is not sent, and a segment without text gives no result.
 /// The model sends one request at a time, in source order.
+/// ``SpeechRecognitionExecutor/finalize(through:)`` waits until the results of every segment
+/// through the time are published, including a segment whose request is in flight.
+/// A cancelled finalization stops waiting, but the request continues,
+/// so that each segment is sent once.
 ///
 /// The attribute option `audioTimeRange` asks the server for `verbose_json`
 /// with word times, and puts each word's time on the matching run of the result's text.
+/// Not every model supports that format; according to OpenAI's API reference,
+/// `whisper-1` does and `gpt-4o-transcribe` does not.
 /// A word that does not match the text keeps its text without a time.
-/// A server that answers without words gives results without times,
-/// with the segment's range.
+/// A server that answers without words, or with words that it cannot read,
+/// gives results without times, with the segment's range.
 /// The model does not support volatile or fast results, confidence, alternatives,
 /// or dictation; requests for them fail before the analyzer reads audio.
 ///
@@ -42,10 +48,11 @@ import Speech
 ///
 /// The model has no assets, and checks of its availability make no network request.
 /// A server that cannot be reached, or that answers with an error status,
-/// fails the session when analysis sends audio.
-/// The error is ``SpeechRecognitionError/backendFailure(underlying:)``:
-/// its underlying error is the `URLError` of a request that failed on the way,
-/// or an ``OpenAISpeechModelError`` with the server's status and message.
+/// fails the session when analysis sends audio,
+/// with the `URLError` of a request that failed on the way,
+/// or an ``OpenAISpeechModelError`` with the server's status and message;
+/// the analyzer wraps either in ``SpeechRecognitionError/backendFailure(underlying:)``.
+/// After a failed request, the model sends no more requests.
 /// The model does not retry a request.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
@@ -63,7 +70,9 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         /// A 780-second segment's WAV file is just under the 25 MB that OpenAI accepts.
         public static let supportedSegmentDurations = Duration.seconds(10) ... .seconds(780)
 
-        /// The sampling temperature, between 0 and 1, or `nil` for the server's default.
+        /// The sampling temperature, from 0 through 1, or `nil` for the server's default.
+        /// Another value, including one that is not finite, fails analysis
+        /// before the analyzer reads audio.
         public var temperature: Double?
 
         /// The longest segment of audio that one request sends.
@@ -120,6 +129,10 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     /// The session that sends requests.
     let session: URLSession
 
+    /// Why the options cannot be used, or `nil` when they can.
+    /// The initializer checks them without arithmetic, so that no value traps.
+    let optionsProblem: String?
+
     public var modelID: String { model }
 
     public let capabilities = SpeechRecognitionCapabilities(
@@ -138,7 +151,10 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     ///   - model: The model identifier, such as `"gpt-4o-transcribe"`
     ///     or `"microsoft/mai-transcribe-2.5"`.
     ///   - language: The language of the audio, such as `Locale.Language(identifier: "de")`,
-    ///     or `nil` to let the server detect it. The model sends its ISO 639-1 code.
+    ///     or `nil` to let the server detect it. The model sends its ISO 639-1 code,
+    ///     which OpenAI requires. For a language without one, such as Cantonese,
+    ///     the model sends the locale's code, such as `yue`, which OpenAI rejects
+    ///     but other servers can accept.
     ///   - options: The request options.
     ///   - session: The URL session that sends requests.
     public init(
@@ -159,18 +175,43 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         self.language = language
         self.options = options
         self.session = session
+        optionsProblem = Self.problem(with: options)
+    }
+
+    /// Why options cannot be used, found by comparisons alone, or `nil` when they can.
+    static func problem(with options: Options) -> String? {
+        let duration = options.maximumSegmentDuration
+        guard Options.supportedSegmentDurations.contains(duration) else {
+            return "The longest segment must be 10 to 780 seconds, not \(duration)."
+        }
+        if let temperature = options.temperature,
+            !(temperature.isFinite && (0 ... 1).contains(temperature))
+        {
+            return "The temperature must be from 0 through 1, not \(temperature)."
+        }
+        let conflicts = Set(options.extraFields.keys)
+            .intersection(OpenAITranscriptionClient.fieldNames).sorted()
+        guard conflicts.isEmpty else {
+            return "Extra fields cannot replace the fields that the model sends: "
+                + conflicts.joined(separator: ", ") + "."
+        }
+        return nil
     }
 
     /// The language code to send, such as `de`, or `nil` to let the server detect the language:
-    /// the ISO 639-1 code, or the locale's code for a language that has none.
+    /// the ISO 639-1 code, or the locale's code, such as `yue`, for a language that has none.
     var languageCode: String? {
         guard let code = language?.languageCode else { return nil }
         return code.identifier(.alpha2) ?? code.identifier
     }
 
-    /// The longest segment, in samples at 16 kHz.
+    /// The longest segment, in samples at 16 kHz,
+    /// or the default's when the options cannot be used, which preparation reports.
     var maximumSegmentSamples: Int {
-        let components = options.maximumSegmentDuration.components
+        let duration =
+            optionsProblem == nil
+            ? options.maximumSegmentDuration : Options.defaultMaximumSegmentDuration
+        let components = duration.components
         return Int(components.seconds) * AudioSegmenter.sampleRate
             + Int(Double(components.attoseconds) * 1e-18 * Double(AudioSegmenter.sampleRate))
     }
@@ -187,21 +228,10 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         )
     }
 
-    /// Checks the options that the model does not check when it is created.
+    /// Throws the problem with the options that the initializer found.
     func validateOptions() throws {
-        let duration = options.maximumSegmentDuration
-        guard Options.supportedSegmentDurations.contains(duration) else {
-            throw SpeechRecognitionError.unsupportedConfiguration(
-                "The longest segment must be 10 to 780 seconds, not \(duration)."
-            )
-        }
-        let conflicts = Set(options.extraFields.keys)
-            .intersection(OpenAITranscriptionClient.fieldNames).sorted()
-        guard conflicts.isEmpty else {
-            throw SpeechRecognitionError.unsupportedConfiguration(
-                "Extra fields cannot replace the fields that the model sends: "
-                    + conflicts.joined(separator: ", ") + "."
-            )
+        if let optionsProblem {
+            throw SpeechRecognitionError.unsupportedConfiguration(optionsProblem)
         }
     }
 
@@ -224,13 +254,13 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     /// Reports the server, the model, the language, and the segment length,
     /// without the API key.
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
-        let seconds = Double(maximumSegmentSamples) / Double(AudioSegmenter.sampleRate)
         var settings = [
-            "segments of up to \(seconds.formatted()) s",
+            "segments of up to \(options.maximumSegmentDuration)",
             "one request at a time",
             languageCode.map { "language set to \($0)" } ?? "language detected by the server",
         ]
         if let temperature = options.temperature { settings.append("temperature \(temperature)") }
+        if let optionsProblem { settings.append("unusable options: \(optionsProblem)") }
         if !options.extraFields.isEmpty {
             settings.append("extra fields " + options.extraFields.keys.sorted().joined(separator: ", "))
         }
@@ -264,11 +294,14 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
 /// or a successful answer could not be read.
 ///
 /// A request that fails on the way, such as one that the network drops,
-/// throws the session's `URLError` instead, and a cancelled request throws `CancellationError`.
-/// The analyzer wraps either error in ``SpeechRecognitionError/backendFailure(underlying:)``.
+/// throws the session's `URLError` instead.
+/// The analyzer wraps this error or a `URLError` in
+/// ``SpeechRecognitionError/backendFailure(underlying:)``.
+/// A cancelled request throws `CancellationError`, which the analyzer passes through.
 ///
-/// The error never contains the API key:
-/// a key that the server repeats in its answer is replaced with `[redacted]`.
+/// The error never contains the API key.
+/// A key that the server repeats in its answer is replaced with `[redacted]`,
+/// and a header or body that the model cannot check for the key is left out.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible

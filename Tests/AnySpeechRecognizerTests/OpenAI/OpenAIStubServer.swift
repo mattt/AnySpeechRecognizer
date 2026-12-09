@@ -30,7 +30,7 @@ final class OpenAIStubServer: Sendable {
         case http(status: Int, headers: [String: String], body: Data)
         /// A failure on the way, such as a dropped connection.
         case failure(URLError.Code)
-        /// No answer until the request is stopped.
+        /// No answer until ``OpenAIStubServer/release(_:)`` or until the request is stopped.
         case hold
     }
 
@@ -38,6 +38,7 @@ final class OpenAIStubServer: Sendable {
         var responses: [Response] = []
         var requests: [Request] = []
         var stopped = 0
+        var held: [OpenAIStubProtocol] = []
     }
 
     private static let servers = Mutex<[String: OpenAIStubServer]>([:])
@@ -61,7 +62,8 @@ final class OpenAIStubServer: Sendable {
     }
 
     var requests: [Request] { state.withLock { $0.requests } }
-    /// The number of requests that the session stopped, such as cancelled ones.
+    /// The number of requests that the session stopped before they were answered,
+    /// such as cancelled ones.
     var stoppedCount: Int { state.withLock { $0.stopped } }
 
     /// Queues responses for the next requests, in order.
@@ -91,18 +93,29 @@ final class OpenAIStubServer: Sendable {
                     body: body
                 )
             )
-            guard !state.responses.isEmpty else {
-                return .http(
-                    status: 200,
-                    headers: ["Content-Type": "application/json"],
-                    body: Data(#"{"text":"Hello."}"#.utf8)
-                )
-            }
+            guard !state.responses.isEmpty else { return Self.defaultResponse }
             return state.responses.removeFirst()
         }
     }
 
     fileprivate func stopped() { state.withLock { $0.stopped += 1 } }
+
+    fileprivate func hold(_ stub: OpenAIStubProtocol) { state.withLock { $0.held.append(stub) } }
+
+    /// The number of held requests that wait for an answer.
+    var heldCount: Int { state.withLock { $0.held.count } }
+
+    /// Answers the oldest held request.
+    func release(_ response: Response = OpenAIStubServer.defaultResponse) {
+        let stub = state.withLock { $0.held.isEmpty ? nil : $0.held.removeFirst() }
+        stub?.respond(response)
+    }
+
+    static let defaultResponse = Response.http(
+        status: 200,
+        headers: ["Content-Type": "application/json"],
+        body: Data(#"{"text":"Hello."}"#.utf8)
+    )
 
     private static func read(_ stream: InputStream) -> Data {
         var data = Data()
@@ -119,6 +132,9 @@ final class OpenAIStubServer: Sendable {
 }
 
 final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
+    /// Whether the request was answered or stopped; either ends it.
+    private let ended = Mutex(false)
+
     override class func canInit(with request: URLRequest) -> Bool {
         OpenAIStubServer.server(for: request.url?.host()) != nil
     }
@@ -130,7 +146,22 @@ final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
-        switch server.handle(request) {
+        let response = server.handle(request)
+        if case .hold = response {
+            server.hold(self)
+        } else {
+            respond(response)
+        }
+    }
+
+    fileprivate func respond(_ response: OpenAIStubServer.Response) {
+        // A request ends once: an answer after the session stopped it is dropped.
+        guard
+            ended.withLock({ ended in
+                defer { ended = true }; return !ended
+            })
+        else { return }
+        switch response {
         case .http(let status, let headers, let body):
             let response = HTTPURLResponse(
                 url: request.url!,
@@ -148,8 +179,12 @@ final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
+    /// URLSession also calls this method after an answer, which does not count as stopping.
     override func stopLoading() {
-        OpenAIStubServer.server(for: request.url?.host())?.stopped()
+        let unanswered = ended.withLock { ended in
+            defer { ended = true }; return !ended
+        }
+        if unanswered { OpenAIStubServer.server(for: request.url?.host())?.stopped() }
     }
 }
 
