@@ -757,10 +757,14 @@ public final actor SpeechAnalyzer {
     ///
     /// Added modules receive input after the current buffer.
     /// Removed modules finalize their consumed input and close their results.
+    /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// - Parameter newModules: Package modules.
     /// - Throws: A configuration error, or an error from preparing added modules.
     public func setModules(_ newModules: [any SpeechModule]) async throws {
         try checkUsable()
+        // A preparation in progress has already taken the current modules,
+        // so the change waits for it and then adds and removes engines.
+        if !prepared, let preparation { try await settle(preparation) }
         let newIDs = Set(newModules.map { ObjectIdentifier($0) })
         let kept = bindings.filter { newIDs.contains($0.id) }
         let removed = bindings.filter { !newIDs.contains($0.id) }
