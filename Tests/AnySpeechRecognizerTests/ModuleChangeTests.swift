@@ -115,6 +115,8 @@ import Testing
         #expect(await executor.prepareCount == 1)
         #expect(await executor.cancelCount == 1)
     }
+    // Cleanup took the engines, so the failed analyzer does not keep them.
+    #expect(await analyzer.preparingEngineCount == 0)
 }
 
 /// The same holds when a module that `setModules` adds to a prepared session fails to prepare.
@@ -130,4 +132,5 @@ import Testing
     await analyzer.cancelAndFinishNow()
     #expect(await first.cancelCount == 1)
     #expect(await failing.cancelCount == 1)
+    #expect(await analyzer.preparingEngineCount == 0)
 }

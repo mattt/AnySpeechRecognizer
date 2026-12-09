@@ -79,6 +79,8 @@ public final actor SpeechAnalyzer {
     private(set) var moduleChangeCount = 0
     /// The number of finalizations that wait for the first input, for tests.
     var preparationWaiterCount: Int { preparationWaiters.count }
+    /// The number of engines that the analyzer holds for a preparation, for tests.
+    var preparingEngineCount: Int { preparingEngines.count }
     private let input = Mutex<Task<CMTime?, any Error>?>(nil)
 
     /// An engine with its input branch, converter, and analysis task.
@@ -340,7 +342,7 @@ public final actor SpeechAnalyzer {
             }
         }
         let context = contextValue
-        // If preparation throws, these engines stay here until cleanup cancels them.
+        // If preparation throws, these engines stay here until cleanup takes them.
         preparingEngines = engines.map(\.0)
         let prepared = try await withThrowingTaskGroup(
             of: (Int, AVAudioFormat).self,
@@ -727,7 +729,9 @@ public final actor SpeechAnalyzer {
         preparation?.cancel()
         let slots = slots
         let bindings = bindings
+        // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
         let preparing = preparingEngines
+        preparingEngines.removeAll()
         let task = Task<Void, Never> {
             for slot in slots { slot.input.branch.finish(throwing: error ?? CancellationError()) }
             for binding in bindings { binding.finish(error, error == nil) }
