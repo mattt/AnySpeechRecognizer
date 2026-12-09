@@ -56,6 +56,19 @@ struct ModelOptionsTests {
         _ = try Transcribe.parse(["recording.wav", "--backend", "cohere", "--diarize"])
     }
 
+    /// A base URL needs an http or https scheme, in any case, and a host.
+    @Test func checksTheBaseURL() {
+        func parse(_ url: String) throws -> ModelOptions {
+            try ModelOptions.parse(["--backend", "openai", "--model", "m", "--base-url", url])
+        }
+        for url in ["https://example.test/v1", "HTTPS://example.test/v1", "Http://127.0.0.1:8080/v1"] {
+            #expect(throws: Never.self, "\(url)") { try parse(url) }
+        }
+        for url in ["https:/v1", "https:///v1", "http:example.test", "ftp://example.test/v1", "/v1"] {
+            #expect(throws: (any Error).self, "\(url)") { try parse(url) }
+        }
+    }
+
     @Test func rejectsWordTimesForOtherBackends() {
         #expect(throws: (any Error).self) {
             try ModelOptions.parse(["--backend", "cohere", "--word-times"])

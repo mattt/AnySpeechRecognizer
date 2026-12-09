@@ -110,10 +110,18 @@ struct ModelOptions: ParsableArguments {
             if modelName?.isEmpty ?? true {
                 throw ValidationError("--backend openai requires --model.")
             }
-            if let baseURL, URL(string: baseURL)?.scheme.map({ ["http", "https"].contains($0) }) != true {
-                throw ValidationError("--base-url must be an http or https URL.")
+            if let baseURL, !Self.isServerURL(baseURL) {
+                throw ValidationError("--base-url must be an http or https URL with a host.")
             }
         }
+    }
+
+    /// Whether text is an http or https URL, with the scheme in any case, and has a host.
+    static func isServerURL(_ text: String) -> Bool {
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+            ["http", "https"].contains(scheme)
+        else { return false }
+        return !(url.host(percentEncoded: false) ?? "").isEmpty
     }
 
     /// Checks that speaker turns can be printed: they need word times,
