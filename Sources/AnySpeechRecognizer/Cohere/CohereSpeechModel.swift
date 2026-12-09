@@ -337,12 +337,8 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     let model: CohereSpeechModel
     private var recognizer: CohereRecognizer?
     private var results: SpeechRecognitionResultSink?
-    /// Samples of the current segment that no result covers yet.
-    private var buffered: [Float] = []
-    /// The source time of `buffered[0]`.
-    private var origin = CMTime.zero
-    /// The next expected buffer start.
-    private var expected: CMTime?
+    /// Input that no result covers yet.
+    private var audio = SegmentedAudio(segmenter: CohereSegmenter.segmenter)
     /// The last character of the latest published text, for spacing between results.
     private var lastCharacter: Character?
     /// The emission of the latest result; see `ParakeetExecutor.emission`.
@@ -352,7 +348,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     init(model: CohereSpeechModel) { self.model = model }
 
     /// The end of the latest appended buffer, for tests.
-    var inputEnd: CMTime? { expected }
+    var inputEnd: CMTime? { audio.inputEnd }
 
     func prepare(
         request: SpeechRecognitionRequest,
@@ -417,28 +413,16 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     }
 
     private func append(_ buffer: TimedAudioBuffer) async throws {
-        guard let samples = buffer.buffer.floatChannelData?[0] else {
-            throw SpeechRecognitionError.invalidAudio("Cohere Transcribe requires Float32 samples.")
-        }
         // A gap in the input ends the current segment.
-        if let expected, buffer.startTime > expected + Self.time(1) {
-            try await transcribe(before: origin + Self.time(buffered.count))
-        }
-        if buffered.isEmpty { origin = buffer.startTime }
-        buffered += UnsafeBufferPointer(start: samples, count: Int(buffer.buffer.frameLength))
-        expected = buffer.endTime
-        // A cut waits for audio after it, so that the next segment is not too short.
-        while buffered.count > CohereSegmenter.maximumSamples + CohereSegmenter.minimumSamples {
-            try await transcribeSegment(
-                length: buffered.withUnsafeBufferPointer { CohereSegmenter.boundary(in: $0) }
-            )
-        }
+        if audio.startsAfterGap(buffer) { try await transcribe(before: audio.end) }
+        try audio.append(buffer)
+        while let segment = audio.completeSegment() { try await transcribe(segment) }
     }
 
     func finalize(through time: CMTime) async throws {
         guard !cancelled else { return }
         // Finalization is inclusive, so finalize through the sample after `time`.
-        try await transcribe(before: time + Self.time(1))
+        try await transcribe(before: time + SegmentedAudio.time(1))
     }
 
     /// Transcribes buffered samples before a time.
@@ -446,39 +430,20 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     /// Publishing suspends the executor, and another call can transcribe samples meanwhile,
     /// so each segment is found anew.
     private func transcribe(before time: CMTime) async throws {
-        while !buffered.isEmpty, time > origin {
-            let offset = CMTimeConvertScale(
-                time - origin,
-                timescale: 16_000,
-                method: .roundTowardPositiveInfinity
-            )
-            let count = min(Int(offset.value), buffered.count)
-            guard count > CohereSegmenter.maximumSamples else {
-                try await transcribeSegment(length: count)
-                return
-            }
-            try await transcribeSegment(
-                length: buffered[..<count].withUnsafeBufferPointer {
-                    CohereSegmenter.boundary(in: $0)
-                }
-            )
-        }
+        while let segment = audio.segment(before: time) { try await transcribe(segment) }
     }
 
-    /// Transcribes and removes the first `length` buffered samples, and publishes their text.
-    private func transcribeSegment(length: Int) async throws {
+    /// Transcribes a segment, removes its samples, and publishes its text.
+    ///
+    /// Decoding is synchronous, so the samples stay buffered when it fails or is cancelled,
+    /// and nothing else reads them before they are removed.
+    /// They are removed before publishing suspends the executor,
+    /// so that a finalization that runs meanwhile does not transcribe them again.
+    private func transcribe(_ segment: SegmentedAudio.Segment) async throws {
         guard !cancelled else { throw CancellationError() }
-        let transcript = try transcribe(Array(buffered[..<length]))
-        let range = CMTimeRange(start: origin, duration: Self.time(length))
-        // Update the buffer before publishing suspends the executor, so that a finalization
-        // that runs meanwhile does not transcribe the same samples again.
-        buffered.removeFirst(length)
-        origin = range.end
-        try await publish(transcript, range: range)
-    }
-
-    private static func time(_ samples: Int) -> CMTime {
-        CMTime(value: CMTimeValue(samples), timescale: 16_000)
+        let transcript = try transcribe(segment.samples)
+        audio.remove(segment)
+        try await publish(transcript, range: segment.range)
     }
 
     /// Transcribes one segment, and splits it in two near the middle when decoding reaches the
@@ -489,7 +454,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         guard transcript.reachedContextLimit, samples.count >= CohereSegmenter.splitSamples else {
             return transcript
         }
-        let middle = samples.withUnsafeBufferPointer { CohereSegmenter.middle(of: $0) }
+        let middle = samples.withUnsafeBufferPointer { CohereSegmenter.segmenter.middle(of: $0) }
         return try transcribe(Array(samples[..<middle])).joined(
             with: transcribe(Array(samples[middle...])),
             at: middle
@@ -507,8 +472,8 @@ actor CohereExecutor: SpeechRecognitionExecutor {
             text += AttributedString(transcript.text[end ..< word.range.lowerBound])
             var run = AttributedString(transcript.text[word.range])
             run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = CMTimeRange(
-                start: range.start + Self.time(word.samples.lowerBound),
-                end: range.start + Self.time(word.samples.upperBound)
+                start: range.start + SegmentedAudio.time(word.samples.lowerBound),
+                end: range.start + SegmentedAudio.time(word.samples.upperBound)
             )
             text += run
             end = word.range.upperBound
@@ -536,7 +501,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         cancelled = true
         recognizer = nil
         results = nil
-        buffered = []
+        audio.removeAll()
     }
 }
 

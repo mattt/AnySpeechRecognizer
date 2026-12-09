@@ -17,12 +17,13 @@ struct Prepare: CancellableCommand {
     @OptionGroup(title: "Diarization Options") var diarizer: DiarizerOptions
 
     @concurrent func execute() async throws {
+        let options = model
         let model = model.model()
         let diarizer = diarizer.diarizer(live: results.live)
         // The transcriber's options select the assets, such as Parakeet's live encoder.
         let transcriber = SpeechTranscriber(
             model: model,
-            reportingOptions: results.reportingOptions
+            reportingOptions: options.reportingOptions(results)
         )
         let modules: [any SpeechModule] = [transcriber] + (diarizer.map { [$0] } ?? [])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: modules) {

@@ -3,7 +3,7 @@ import ArgumentParser
 import Foundation
 
 enum Backend: String, CaseIterable, ExpressibleByArgument {
-    case apple, parakeet, qwen, cohere
+    case apple, parakeet, qwen, cohere, openai
 }
 
 /// Options that select a speech recognition model.
@@ -21,8 +21,8 @@ struct ModelOptions: ParsableArguments {
 
     @Option(
         help: ArgumentHelp(
-            "Apple recognition locale (default: en-US), or a language that Qwen3-ASR or "
-                + "Cohere Transcribe must use (default: automatic).",
+            "Apple recognition locale (default: en-US), or a language that Qwen3-ASR, "
+                + "Cohere Transcribe, or an OpenAI-compatible server must use (default: automatic).",
             valueName: "identifier"
         )
     )
@@ -46,7 +46,39 @@ struct ModelOptions: ParsableArguments {
     )
     var modelDirectory: String?
 
+    @Option(
+        help: ArgumentHelp(
+            "The base URL of an OpenAI-compatible API "
+                + "(default: \(OpenAISpeechModel.defaultBaseURL.absoluteString)).",
+            valueName: "url"
+        )
+    )
+    var baseURL: String?
+
+    @Option(
+        name: .customLong("model"),
+        help: ArgumentHelp(
+            "The model that an OpenAI-compatible server runs, such as gpt-4o-transcribe "
+                + "(required for openai). The API key is read from OPENAI_API_KEY.",
+            valueName: "id"
+        )
+    )
+    var modelName: String?
+
+    @Flag(
+        help: """
+            Ask an OpenAI-compatible server for word times (verbose_json), \
+            which not every model supports.
+            """
+    )
+    var wordTimes = false
+
     func validate() throws {
+        if backend != .openai, baseURL != nil || modelName != nil || wordTimes {
+            throw ValidationError(
+                "--base-url, --model, and --word-times apply only to --backend openai."
+            )
+        }
         switch backend {
         case .apple:
             if modelDirectory != nil || version != nil {
@@ -69,7 +101,58 @@ struct ModelOptions: ParsableArguments {
             if let version, CohereSpeechModel.Variant(rawValue: version) == nil {
                 throw ValidationError("Cohere Transcribe variants are \(Self.cohereVariants).")
             }
+        case .openai:
+            if modelDirectory != nil || version != nil {
+                throw ValidationError(
+                    "Model directories and versions do not apply to openai; use --model."
+                )
+            }
+            if modelName?.isEmpty ?? true {
+                throw ValidationError("--backend openai requires --model.")
+            }
+            if let baseURL, !Self.isServerURL(baseURL) {
+                throw ValidationError("--base-url must be an http or https URL with a host.")
+            }
         }
+    }
+
+    /// Whether text is an http or https URL, with the scheme in any case, and has a host.
+    static func isServerURL(_ text: String) -> Bool {
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(),
+            ["http", "https"].contains(scheme)
+        else { return false }
+        return !(url.host(percentEncoded: false) ?? "").isEmpty
+    }
+
+    /// Checks that speaker turns can be printed: they need word times,
+    /// which an OpenAI-compatible server sends only with `--word-times`.
+    /// Without word times, every word would print as one turn of an unknown speaker.
+    func validateSpeakerTurns(diarize: Bool) throws {
+        guard backend == .openai, diarize, !wordTimes else { return }
+        throw ValidationError(
+            "Speaker turns with --backend openai require --word-times, "
+                + "and a server model that returns word times, such as whisper-1. "
+                + "--json writes speaker segments without word times."
+        )
+    }
+
+    /// The transcriber's reporting options.
+    /// An OpenAI-compatible server gives only final results, one per segment,
+    /// so `--live` reads blocks from it without asking for volatile results.
+    func reportingOptions(_ results: ResultOptions) -> Set<SpeechTranscriber.ReportingOption> {
+        var options = results.reportingOptions
+        if backend == .openai { options.remove(.volatileResults) }
+        return options
+    }
+
+    /// The transcriber's attribute options: word times from a local model that reports them,
+    /// and from an OpenAI-compatible server only with `--word-times`.
+    func attributeOptions(for model: any SpeechRecognitionModel)
+        -> Set<SpeechTranscriber.ResultAttributeOption>
+    {
+        if backend == .openai { return wordTimes ? [.audioTimeRange] : [] }
+        let timing = model.capabilities.transcription?.attributeOptions.contains(.audioTimeRange)
+        return timing == true ? [.audioTimeRange] : []
     }
 
     func model() -> any SpeechRecognitionModel {
@@ -94,6 +177,13 @@ struct ModelOptions: ParsableArguments {
                 assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn,
                 language: locale.map { Locale.Language(identifier: $0) }
             )
+        case .openai:
+            OpenAISpeechModel(
+                baseURL: baseURL.flatMap(URL.init(string:)) ?? OpenAISpeechModel.defaultBaseURL,
+                apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
+                model: modelName ?? "",
+                language: locale.map { Locale.Language(identifier: $0) }
+            )
         }
     }
 }
@@ -103,7 +193,7 @@ struct ResultOptions: ParsableArguments {
     @Flag(
         help: """
             Request volatile results, as for live audio; transcribe and evaluate read the file \
-            in 100 ms blocks.
+            in 100 ms blocks. With --backend openai, results stay final, one per segment.
             """
     )
     var live = false

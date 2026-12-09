@@ -184,6 +184,76 @@ struct CohereExecutorTests {
         #expect(engine.frameCounts == [800, 400, 400])
     }
 
+    /// A finalization that is cancelled while it decodes keeps its samples,
+    /// so that a later finalization through the same time publishes the transcript once.
+    @Test func keepsTheSamplesOfACancelledDecoding() async throws {
+        let engine = T.engine("Well um")
+        let executor = try await executor(engine)
+        let received = Received()
+        let sink = SpeechRecognitionResultSink(
+            publish: { result in received.results.withLock { $0.append(result) } },
+            volatile: { _ in }
+        )
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        }
+        let audio = try buffer(T.noise(count: 48_000), start: 0)
+        try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
+        await eventually { await executor.inputEnd == audio.endTime }
+
+        // The finalization runs in its own task, so that cancelling it leaves the test's task running.
+        engine.willPredict = { withUnsafeCurrentTask { $0?.cancel() } }
+        let cancelled = Task { try await executor.finalize(through: audio.endTime) }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        #expect(received.all.isEmpty)
+
+        engine.willPredict = nil
+        try await executor.finalize(through: audio.endTime)
+        branch.finish()
+        try await analysis.value
+        #expect(received.texts == ["Well um"])
+        #expect(received.all.map(\.range) == [CMTimeRange(start: .zero, end: audio.endTime)])
+    }
+
+    /// A finalization whose cutoff rounds to no sample past the buffered audio ends,
+    /// and the rest of the audio is transcribed once at the next finalization.
+    @Test(.timeLimit(.minutes(1)))
+    func endsAFinalizationThatRoundsToNoSample() async throws {
+        typealias P = PartialFinalization
+        let engine = T.engine("Well um")
+        let executor = try await executor(engine)
+        let received = Received()
+        let sink = SpeechRecognitionResultSink(
+            publish: { result in received.results.withLock { $0.append(result) } },
+            volatile: { _ in }
+        )
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        }
+        let noise = try buffer(T.noise(count: P.count), start: 0)
+        let input = TimedAudioBuffer(buffer: noise.buffer, startTime: P.start)
+        try await branch.send(.init(audio: input, sourceEnd: input.endTime))
+        await eventually { await executor.inputEnd == input.endTime }
+        let partial = await finishing(within: .seconds(5)) {
+            try await executor.finalize(through: P.time)
+        }
+        guard let partial else {
+            Issue.record("The partial finalization did not end.")
+            return
+        }
+        try partial.get()
+        try await executor.finalize(through: input.endTime)
+        branch.finish()
+        try await analysis.value
+        #expect(engine.frameCounts.count == 2)
+        #expect(
+            received.all.map(\.range.start) == [P.start, P.start + SegmentedAudio.time(16_000)]
+        )
+        #expect(received.all.last?.range.end == input.endTime)
+    }
+
     /// Segments with an empty transcript publish nothing.
     @Test func publishesNothingForSilence() async throws {
         let received = try await run(

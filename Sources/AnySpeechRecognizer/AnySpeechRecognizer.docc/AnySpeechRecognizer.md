@@ -9,6 +9,7 @@ AnySpeechRecognizer implements ``SpeechAnalyzer-15uy6``, ``SpeechTranscriber-4hz
 with the same call shape as Apple's Speech framework.
 Create a ``SpeechTranscriber-4hzdf`` with a locale for Apple Speech,
 or with a ``SpeechRecognitionModel`` such as ``ParakeetSpeechModel``.
+``OpenAISpeechModel`` sends audio to a server with OpenAI's transcription API.
 Use ``AssetInventory-enum`` to install assets explicitly;
 analysis never downloads.
 Consume each module's results while ``SpeechAnalyzer-15uy6`` reads a file or live input,
@@ -43,6 +44,8 @@ If input or result consumption stops early, call
 - ``ParakeetSpeechModel``
 - ``QwenSpeechModel``
 - ``CohereSpeechModel``
+- ``OpenAISpeechModel``
+- ``OpenAISpeechModelError``
 
 ### Custom providers
 

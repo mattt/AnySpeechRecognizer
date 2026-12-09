@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AnySpeechRecognizer
@@ -255,4 +256,27 @@ func eventually(
         try? await Task.sleep(for: .milliseconds(1))
     }
     Issue.record("Condition was not met in time.", sourceLocation: sourceLocation)
+}
+
+/// Runs an operation in its own task and waits for it up to a limit.
+///
+/// - Returns: The operation's result, or `nil` when it did not finish in time.
+///   The function does not wait for an operation that did not finish,
+///   so that a loop that never suspends cannot hang the test.
+func finishing<T: Sendable>(
+    within limit: Duration,
+    _ operation: @escaping @Sendable () async throws -> T
+) async -> Result<T, any Error>? {
+    let outcome = Mutex<Result<T, any Error>?>(nil)
+    Task.detached {
+        let result: Result<T, any Error>
+        do { result = .success(try await operation()) } catch { result = .failure(error) }
+        outcome.withLock { $0 = result }
+    }
+    let deadline = ContinuousClock.now + limit
+    while ContinuousClock.now < deadline {
+        if let result = outcome.withLock({ $0 }) { return result }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return outcome.withLock { $0 }
 }
