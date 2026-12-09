@@ -370,25 +370,18 @@ enum OpenAIWordTiming {
         words: [OpenAITranscriptionClient.Transcription.Word],
         range: CMTimeRange
     ) -> AttributedString {
-        var attributed = AttributedString()
-        var end = text.startIndex
+        var timed: [(range: Range<String.Index>, time: CMTimeRange)] = []
         var lastStart = CMTime.zero
         for (word, match) in zip(words, matches(of: words.map(\.word), in: text)) {
             guard let match, let time = time(of: word, in: range.duration),
                 time.start >= lastStart
             else { continue }
             lastStart = time.start
-            attributed += AttributedString(text[end ..< match.lowerBound])
-            var run = AttributedString(text[match])
-            run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = CMTimeRange(
-                start: range.start + time.start,
-                end: range.start + time.end
+            timed.append(
+                (match, CMTimeRange(start: range.start + time.start, end: range.start + time.end))
             )
-            attributed += run
-            end = match.upperBound
         }
-        attributed += AttributedString(text[end...])
-        return attributed
+        return TimedText.attributed(text, words: timed)
     }
 
     /// The range of each word in the text, in order, or `nil` for a word that does not match.

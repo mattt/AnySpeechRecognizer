@@ -467,18 +467,18 @@ actor CohereExecutor: SpeechRecognitionExecutor {
             lastCharacter.map { TextSpacing.needsSpace(between: $0, and: first) } ?? false
         lastCharacter = transcript.text.last
         var text = AttributedString(separated ? " " : "")
-        var end = transcript.text.startIndex
-        for word in transcript.words {
-            text += AttributedString(transcript.text[end ..< word.range.lowerBound])
-            var run = AttributedString(transcript.text[word.range])
-            run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = CMTimeRange(
-                start: range.start + SegmentedAudio.time(word.samples.lowerBound),
-                end: range.start + SegmentedAudio.time(word.samples.upperBound)
-            )
-            text += run
-            end = word.range.upperBound
-        }
-        text += AttributedString(transcript.text[end...])
+        text += TimedText.attributed(
+            transcript.text,
+            words: transcript.words.lazy.map { word in
+                (
+                    range: word.range,
+                    time: CMTimeRange(
+                        start: range.start + SegmentedAudio.time(word.samples.lowerBound),
+                        end: range.start + SegmentedAudio.time(word.samples.upperBound)
+                    )
+                )
+            }
+        )
         let result = SpeechRecognitionResult(
             text: text,
             range: range,
