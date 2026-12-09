@@ -17,6 +17,9 @@ The package also has its own runtime for NVIDIA's
 with file and live input, volatile results, and word timing,
 and runtimes for Alibaba's [Qwen3-ASR](#qwen3-asr)
 and Cohere's [Transcribe 2](#cohere-transcribe) models, which transcribe files.
+`OpenAISpeechModel` sends audio instead to a server
+with [OpenAI's transcription API](#openai-compatible-servers),
+such as OpenAI, OpenRouter, Groq, or a local server.
 To use Parakeet, pass a model instead of a locale when you create the transcriber:
 
 ```diff
@@ -214,17 +217,17 @@ or the OS 27 capture and asset input providers.
 
 ## Backends
 
-| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe |
-| --- | --- | --- | --- | --- |
-| `SpeechTranscriber` | Yes | Yes | Yes | Yes |
-| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No |
-| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment |
-| Fast results | Yes | Yes, with less right context | No | No |
-| Alternatives, etiquette replacement | Yes | No | No | No |
-| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames |
-| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No |
-| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set |
-| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache |
+| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe | OpenAI-compatible server |
+| --- | --- | --- | --- | --- | --- |
+| `SpeechTranscriber` | Yes | Yes | Yes | Yes | Yes |
+| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No | No |
+| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment | No; live input gives final results per segment |
+| Fast results | Yes | Yes, with less right context | No | No | No |
+| Alternatives, etiquette replacement | Yes | No | No | No | No |
+| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them |
+| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No |
+| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set |
+| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server |
 
 Requests for an unsupported module or option fail before the analyzer reads audio.
 
@@ -389,6 +392,78 @@ Peak memory is the physical footprint, which includes memory that the GPU uses
 and decides whether a model fits on a device.
 Resident memory counts mapped weights but leaves out much of the GPU's memory.
 The first segment takes longer because the GPU runtime prepares the weights.
+
+### OpenAI-compatible servers
+
+`OpenAISpeechModel` sends audio to a server with OpenAI's transcription API,
+`POST {baseURL}/audio/transcriptions`.
+OpenAI, OpenRouter, Groq, and some local servers implement that API.
+Unlike the other backends, this model sends the audio that the analyzer reads
+to the server at `baseURL`.
+The server decides what the requests cost and how it handles and keeps the audio.
+
+```swift
+let transcriber = SpeechTranscriber(
+    model: OpenAISpeechModel(
+        apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
+        model: "gpt-4o-transcribe",
+        language: Locale.Language(identifier: "en")  // or nil to let the server detect it
+    ),
+    transcriptionOptions: [],
+    reportingOptions: [],
+    attributeOptions: [.audioTimeRange]
+)
+```
+
+The default base URL is OpenAI's, `https://api.openai.com/v1/`.
+For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
+and its model ID, such as `microsoft/mai-transcribe-2.5`.
+The model sends the key as a bearer token with each request;
+a `nil` or empty key, for a local server, sends no `Authorization` header.
+The key never appears in errors or diagnostics.
+`options` sets the temperature, the longest segment,
+and extra form fields for parameters that the model does not send.
+
+The model cuts the input at quiet points into segments of up to 60 seconds,
+because OpenRouter advises splitting recordings longer than about a minute,
+and sends each segment as a 16 kHz mono 16-bit WAV file in its own request.
+`Options.maximumSegmentDuration` changes the longest segment,
+up to 780 seconds, whose file is just under the 25 MB that OpenAI accepts.
+Each request gives one final result with the segment's source range.
+Results arrive when a segment is complete:
+at a cut, at a gap in the input, or at finalization,
+so live input works, but results trail the audio by up to a segment and a request.
+The model sends one request at a time, in source order,
+so a long file takes one round trip per segment.
+A segment shorter than 0.1 seconds is not sent,
+and a segment without text gives no result.
+The analysis context's contextual strings become the request's `prompt`,
+and a new context changes the prompt of later requests.
+
+With `.audioTimeRange`, the model asks for `verbose_json` with word times.
+Servers return words without the text's punctuation,
+so the model puts each word's time on the matching run of the result's text;
+a word that does not match, such as "ten" for "10", keeps its text without a time.
+A server that answers without words gives results without times,
+with the segment's range.
+A server that rejects `verbose_json` or the word granularity,
+as some OpenRouter models do,
+fails the session with the server's message;
+request the transcriber without `.audioTimeRange` for that server.
+Requests for volatile or fast results, confidence, or dictation
+fail with `SpeechRecognitionError.unsupportedConfiguration`
+before the analyzer reads audio.
+
+The model has no assets, and `AssetInventory` and availability checks
+make no network request.
+A server that cannot be reached, or that answers with an error status,
+fails the session when analysis sends audio,
+with `SpeechRecognitionError.backendFailure`.
+Its underlying error is the `URLError` of a request that failed on the way,
+or an `OpenAISpeechModelError` with the server's status, message, and headers,
+such as `Retry-After`.
+The model does not retry a request,
+and cancelling the analyzer cancels the request in flight.
 
 ## Speaker diarization
 
@@ -637,6 +712,16 @@ Every command requires an explicit `--backend`.
 and its `--locale` forces a language, such as `--locale ja`.
 `--backend cohere` takes the same options;
 its `--version` selects `2.0-nano` (the default) or `2.0`.
+`--backend openai` sends the audio to the server at `--base-url`
+(default: OpenAI's API) and requires `--model`;
+it reads the API key from the `OPENAI_API_KEY` environment variable
+and sends none when the variable is not set:
+
+```console
+$ swift run hear transcribe recording.wav --backend openai \
+    --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en
+```
+
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 `--live` reads the file in 100 ms blocks with volatile results,
@@ -757,6 +842,9 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Cohere Transcribe transcribes files only.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
+- `OpenAISpeechModel` is tested only against a stub of the API in the unit tests.
+  It has not been run against OpenAI, OpenRouter, Groq, or a local server,
+  and the opt-in integration tests have not been run.
 - With Apple's analyzer, `finalize(through:)` for the newest audio
   can wait until more input arrives while the input stream stays open.
 - An interrupted download keeps the files that finished,
@@ -787,7 +875,11 @@ Integration tests read their inputs from environment variables:
 `ANYSPEECH_PARAKEET_MODELS` with `ANYSPEECH_PARAKEET_LONG_AUDIO`
 selects the Parakeet tests,
 `ANYSPEECH_QWEN_MODELS` with `ANYSPEECH_QWEN_AUDIO` selects the Qwen3-ASR tests,
-and `ANYSPEECH_COHERE_MODELS` with `ANYSPEECH_COHERE_AUDIO` selects the Cohere Transcribe tests.
+`ANYSPEECH_COHERE_MODELS` with `ANYSPEECH_COHERE_AUDIO` selects the Cohere Transcribe tests,
+and `ANYSPEECH_OPENAI_BASE_URL` with `ANYSPEECH_OPENAI_MODEL` and `ANYSPEECH_OPENAI_AUDIO`
+selects the tests of an OpenAI-compatible server,
+which send `OPENAI_API_KEY` when it is set.
+These tests send the recording to the server, which can charge for them.
 
 The [`Tools`](Tools) directory contains the development tools:
 
