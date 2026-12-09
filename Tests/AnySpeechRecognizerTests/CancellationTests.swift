@@ -163,3 +163,28 @@ import Testing
         _ = await waiting.result
     }
 }
+
+/// A wait on a signal that already failed, or that was already waited on,
+/// completes at once; cancellation that arrives at the same time must not deadlock with it.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async {
+    await expectNoDeadlock {
+        let signal = FailureSignal()
+        if failedFirst { signal.fail(TestFailure.backend) }
+        let release = Mutex(false)
+        let waiting = Task {
+            // The task polls without suspending so that it waits as soon as the race starts.
+            while !release.withLock({ $0 }) {}
+            try await signal.wait()
+        }
+        let delay = Int.random(in: 0 ..< 400)
+        await race(
+            {
+                for _ in 0 ..< delay { _ = release.withLock { $0 } }
+                waiting.cancel()
+            },
+            { release.withLock { $0 = true } }
+        )
+        _ = await waiting.result
+    }
+}
