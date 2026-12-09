@@ -349,7 +349,15 @@ public final actor SpeechAnalyzer {
                     return (index, format)
                 }
             }
-            return try await group.reduce(into: []) { $0.append($1) }
+            // A failure starts cleanup here, before the group waits for the other engines:
+            // an executor can stay in preparation until cleanup cancels it.
+            var formats: [(Int, AVAudioFormat)] = []
+            do {
+                while let format = try await group.next() { formats.append(format) }
+            } catch {
+                throw await fail(error)
+            }
+            return formats
         }
         try checkUsable()
         for (index, format) in prepared.sorted(by: { $0.0 < $1.0 }) {

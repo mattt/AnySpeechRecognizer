@@ -49,23 +49,36 @@ import Testing
     #expect(await analyzer.state == .finished)
 }
 
-/// When one module fails to prepare, cleanup cancels every executor of the session,
-/// including one that prepared without an error.
+/// When one module fails to prepare, cleanup cancels every executor of the session:
+/// one that prepared without an error, and one that is still preparing
+/// and returns only when it is cancelled.
+/// The failure waits until the other executors have entered preparation,
+/// so that the order of the three preparations cannot change the result.
 @Test(.timeLimit(.minutes(1))) func aPreparationFailureCancelsEveryExecutor() async throws {
     let prepared = FakeExecutor()
-    let failing = FakeExecutor(preparationError: .backend)
+    let preparing = FakeExecutor(prepareGate: Gate())
+    let failure = Gate()
+    let failing = FakeExecutor(prepareGate: failure, preparationError: .backend)
     let analyzer = SpeechAnalyzer(
-        modules: [prepared, failing].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+        modules: [prepared, preparing, failing].map {
+            SpeechTranscriber(model: FakeModel(executor: $0))
+        }
     )
+    let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    for executor in [prepared, preparing, failing] {
+        try await completing { await executor.prepareEntered.wait() }
+    }
+    await failure.open()
     let error = await #expect(throws: SpeechRecognitionError.self) {
-        try await analyzer.prepareToAnalyze(in: nil)
+        try await completing { try await preparation.value }
     }
     #expect(error?.underlyingError as? TestFailure == .backend)
     #expect(await analyzer.state == .failed)
-    await analyzer.cancelAndFinishNow()
-    #expect(await prepared.prepareCount == 1)
-    #expect(await prepared.cancelCount == 1)
-    #expect(await failing.cancelCount == 1)
+    try await completing { await analyzer.cancelAndFinishNow() }
+    for executor in [prepared, preparing, failing] {
+        #expect(await executor.prepareCount == 1)
+        #expect(await executor.cancelCount == 1)
+    }
 }
 
 /// The same holds when a module that `setModules` adds to a prepared session fails to prepare.
