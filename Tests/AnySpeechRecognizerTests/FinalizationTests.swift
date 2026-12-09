@@ -236,6 +236,53 @@ struct FinalizationTests {
         continuation.finish()
     }
 
+    /// An executor's error from finalization fails the session with a backend failure,
+    /// as the same error from analysis does, and ends the module's results with it.
+    @Test func aFinalizationErrorFailsTheSession() async throws {
+        let executor = FakeExecutor(finalizationError: .backend)
+        let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let results = Task { try await collect(transcriber) }
+        let (_, file) = try audioFile(frames: 16_000)
+        let time = try #require(try await analyzer.analyzeSequence(from: file))
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await analyzer.finalizeAndFinish(through: time)
+        }
+        #expect(error?.kind == .backendFailure)
+        #expect(error?.underlyingError as? TestFailure == .backend)
+        let resultError = await #expect(throws: SpeechRecognitionError.self) {
+            try await results.value
+        }
+        #expect(resultError?.underlyingError as? TestFailure == .backend)
+        #expect(await analyzer.state == .failed)
+    }
+
+    /// A finalization error fails the session and ends every module's results
+    /// while another module's finalization is still running.
+    @Test func aFinalizationErrorDoesNotWaitForAnotherModule() async throws {
+        let failing = FakeExecutor(finalizationError: .backend)
+        let gate = Gate()
+        let blocked = FakeExecutor(finalizeGate: gate)
+        let transcribers = [failing, blocked].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+        let analyzer = SpeechAnalyzer(modules: transcribers)
+        let results = transcribers.map { transcriber in Task { try await collect(transcriber) } }
+        let (_, file) = try audioFile(frames: 16_000)
+        let time = try #require(try await analyzer.analyzeSequence(from: file))
+        let finalization = Task { try await analyzer.finalize(through: time) }
+        await blocked.finalizeEntered.wait()
+        for result in results {
+            let error = await #expect(throws: SpeechRecognitionError.self) { try await result.value }
+            #expect(error?.underlyingError as? TestFailure == .backend)
+        }
+        #expect(await analyzer.state == .failed)
+        #expect(await !gate.isOpen)
+        await gate.open()
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await finalization.value
+        }
+        #expect(error?.underlyingError as? TestFailure == .backend)
+    }
+
     /// Cancelling the session or the caller's task ends the wait, even when the executor is slow
     /// to stop.
     @Test(arguments: [false, true])

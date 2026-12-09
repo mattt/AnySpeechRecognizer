@@ -44,9 +44,13 @@ struct FakeModel: SpeechRecognitionModel {
 actor FakeExecutor: SpeechRecognitionExecutor {
     let prepareEntered = Gate()
     let analyzeEntered = Gate()
+    let finalizeEntered = Gate()
     let prepareGate: Gate?
     let analyzeGate: Gate?
+    /// Holds finalization until a test opens it; cancellation does not open it.
+    let finalizeGate: Gate?
     let backendError: TestFailure?
+    let finalizationError: TestFailure?
     private var pending: [SpeechRecognitionResult]
     private var deferred: [SpeechRecognitionResult]
     private(set) var prepareCount = 0
@@ -64,13 +68,17 @@ actor FakeExecutor: SpeechRecognitionExecutor {
         deferred: [SpeechRecognitionResult] = [],
         prepareGate: Gate? = nil,
         analyzeGate: Gate? = nil,
-        backendError: TestFailure? = nil
+        finalizeGate: Gate? = nil,
+        backendError: TestFailure? = nil,
+        finalizationError: TestFailure? = nil
     ) {
         self.pending = snapshots
         self.deferred = deferred
         self.prepareGate = prepareGate
         self.analyzeGate = analyzeGate
+        self.finalizeGate = finalizeGate
         self.backendError = backendError
+        self.finalizationError = finalizationError
     }
 
     func prepare(
@@ -103,6 +111,9 @@ actor FakeExecutor: SpeechRecognitionExecutor {
 
     func finalize(through time: CMTime) async throws {
         finalizeTimes.append(time)
+        await finalizeEntered.open()
+        await finalizeGate?.wait()
+        if let finalizationError { throw finalizationError }
         let ready = deferred.filter { $0.range.start <= time }
         deferred.removeAll { $0.range.start <= time }
         for result in ready { try await sink?.emit(result) }
