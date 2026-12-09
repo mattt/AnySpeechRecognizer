@@ -35,11 +35,11 @@ final class SharedPreparation<Value: Sendable>: Sendable {
         let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.withLock { state in
+                let ready: Swift.Result<Value, any Error>? = state.withLock { state in
                     if Task.isCancelled {
-                        continuation.resume(throwing: CancellationError())
+                        return .failure(CancellationError())
                     } else if let cached = state.cached {
-                        continuation.resume(returning: cached)
+                        return .success(cached)
                     } else {
                         state.waiters[id] = continuation
                         if state.task == nil {
@@ -53,26 +53,31 @@ final class SharedPreparation<Value: Sendable>: Sendable {
                                 self.complete(result)
                             }
                         }
+                        return nil
                     }
                 }
+                if let ready { continuation.resume(with: ready) }
             }
         } onCancel: {
-            self.state.withLock { state in
-                if let waiter = state.waiters.removeValue(forKey: id) {
-                    waiter.resume(throwing: CancellationError())
-                }
-                if state.waiters.isEmpty { state.task?.cancel() }
+            // The waiter is resumed and the work is cancelled after the lock is released:
+            // both take a task's status record lock, which a cancellation holds
+            // while its handler waits for this lock.
+            let (waiter, unused) = self.state.withLock { state in
+                let waiter = state.waiters.removeValue(forKey: id)
+                return (waiter, state.waiters.isEmpty ? state.task : nil)
             }
+            waiter?.resume(throwing: CancellationError())
+            unused?.cancel()
         }
     }
 
     private func complete(_ result: Swift.Result<Value, any Error>) {
-        state.withLock { state in
+        let waiters = state.withLock { state in
             state.task = nil
             if retainValue, case .success(let value) = result { state.cached = value }
-            let waiters = state.waiters.values
-            state.waiters.removeAll()
-            for waiter in waiters { waiter.resume(with: result) }
+            defer { state.waiters.removeAll() }
+            return Array(state.waiters.values)
         }
+        for waiter in waiters { waiter.resume(with: result) }
     }
 }

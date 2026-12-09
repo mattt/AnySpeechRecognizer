@@ -280,3 +280,40 @@ func finishing<T: Sendable>(
     }
     return outcome.withLock { $0 }
 }
+
+/// Runs two calls at the same time on dispatch threads and returns when both have returned.
+///
+/// The calls do not run on the cooperative pool, so calls that deadlock do not block it.
+func race(_ first: @escaping @Sendable () -> Void, _ second: @escaping @Sendable () -> Void) async {
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        let group = DispatchGroup()
+        DispatchQueue.global().async(group: group, execute: first)
+        DispatchQueue.global().async(group: group, execute: second)
+        group.notify(queue: .global()) { done.resume() }
+    }
+}
+
+/// Repeats a race until a limit, and records an issue if an iteration does not finish.
+///
+/// A plain time limit cannot end a test whose threads are blocked,
+/// so the iterations run in a task that the test does not wait for.
+func expectNoDeadlock(
+    iterations: Int = 20_000,
+    within limit: Duration = .seconds(30),
+    _ iteration: @escaping @Sendable () async -> Void,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async {
+    let completed = Mutex(0)
+    let outcome = await finishing(within: limit) {
+        for _ in 0 ..< iterations {
+            await iteration()
+            completed.withLock { $0 += 1 }
+        }
+    }
+    if outcome == nil {
+        Issue.record(
+            "The race stopped after \(completed.withLock { $0 }) of \(iterations) iterations.",
+            sourceLocation: sourceLocation
+        )
+    }
+}

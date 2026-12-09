@@ -48,10 +48,16 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
     }
 
     var isFinished: Bool { state.withLock { $0.finished } }
+    /// Whether a consumer is waiting for a result, for tests.
+    var hasWaiter: Bool { state.withLock { $0.waiter != nil } }
+
+    // A continuation is never resumed while the lock is held.
+    // Resuming takes the waiting task's status record lock,
+    // which a cancellation holds while its handler waits for the channel's lock.
 
     func publish(_ result: Element) throws {
         let bytes = result.textByteCount
-        try state.withLock { state in
+        let waiter: CheckedContinuation<Element?, any Error>? = try state.withLock { state in
             if let error = state.error { throw error }
             guard !state.finished else { throw CancellationError() }
             guard bytes <= Self.maximumTextBytes else {
@@ -59,8 +65,7 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
             }
             if let (_, waiter) = state.waiter {
                 state.waiter = nil
-                waiter.resume(returning: result)
-                return
+                return waiter
             }
             state.queue.removeAll { queued in
                 guard !queued.isFinal, Self.supersedes(result, queued) else { return false }
@@ -71,12 +76,14 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
                 state.textBytes + bytes <= Self.maximumTextBytes
             else {
                 // A later result supersedes a skipped volatile result.
-                if !result.isFinal { return }
+                if !result.isFinal { return nil }
                 throw SpeechRecognitionError.bufferOverflow
             }
             state.queue.append(result)
             state.textBytes += bytes
+            return nil
         }
+        waiter?.resume(returning: result)
     }
 
     /// Whether `newer` replaces the unread volatile result `older`.
@@ -86,22 +93,22 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
     }
 
     func finish(throwing error: (any Error)? = nil, discardBuffered: Bool = false) {
-        state.withLock { state in
-            guard !state.finished else { return }
+        let waiter: CheckedContinuation<Element?, any Error>? = state.withLock { state in
+            guard !state.finished else { return nil }
             state.finished = true
             state.error = error
             if error != nil || discardBuffered {
                 state.queue.removeAll()
                 state.textBytes = 0
             }
-            if let (_, waiter) = state.waiter {
-                state.waiter = nil
-                if let error {
-                    waiter.resume(throwing: error)
-                } else {
-                    waiter.resume(returning: nil)
-                }
-            }
+            defer { state.waiter = nil }
+            return state.waiter?.1
+        }
+        guard let waiter else { return }
+        if let error {
+            waiter.resume(throwing: error)
+        } else {
+            waiter.resume(returning: nil)
         }
     }
 
@@ -109,34 +116,37 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
         let id = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.withLock { state in
+                let ready: Result<Element?, any Error>? = state.withLock { state in
                     if Task.isCancelled {
-                        continuation.resume(throwing: CancellationError())
+                        return .failure(CancellationError())
                     } else if let error = state.error {
-                        continuation.resume(throwing: error)
+                        return .failure(error)
                     } else if !state.queue.isEmpty {
                         let result = state.queue.removeFirst()
                         state.textBytes -= result.textByteCount
-                        continuation.resume(returning: result)
+                        return .success(result)
                     } else if state.finished {
-                        continuation.resume(returning: nil)
+                        return .success(nil)
                     } else if state.waiter != nil {
-                        continuation.resume(
-                            throwing: SpeechRecognitionError.invalidSessionState(
+                        return .failure(
+                            SpeechRecognitionError.invalidSessionState(
                                 "Concurrent next() calls are unsupported."
                             )
                         )
                     } else {
                         state.waiter = (id, continuation)
+                        return nil
                     }
                 }
+                if let ready { continuation.resume(with: ready) }
             }
         } onCancel: {
-            self.state.withLock { state in
-                guard let (waitingID, waiter) = state.waiter, waitingID == id else { return }
+            let waiter: CheckedContinuation<Element?, any Error>? = self.state.withLock { state in
+                guard let (waitingID, waiter) = state.waiter, waitingID == id else { return nil }
                 state.waiter = nil
-                waiter.resume(throwing: CancellationError())
+                return waiter
             }
+            waiter?.resume(throwing: CancellationError())
         }
     }
 }
