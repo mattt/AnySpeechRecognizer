@@ -348,7 +348,9 @@ public struct OpenAISpeechModelError: Error, Sendable, CustomStringConvertible, 
     /// The server's error code or type, such as `invalid_api_key`, if it sent one.
     public let code: String?
 
-    /// The response's body, when it was read.
+    /// The response's body, with the API key replaced, or `nil` when it was not read.
+    /// With an API key, a body that keeps the key in an encoded form,
+    /// that is not UTF-8, or that starts as JSON but does not parse, is `nil`.
     public let body: Data?
 
     /// The error that caused this one, such as a decoding error's.

@@ -441,7 +441,10 @@ The model sends the key as a bearer token with each request;
 a `nil` or empty key, for a local server, sends no `Authorization` header.
 The key never appears in errors or diagnostics:
 a key that the server repeats is replaced with `[redacted]`,
-and a header or body that keeps it in an encoded form is left out.
+and a header that keeps it in an encoded form is left out.
+A body that keeps it in an encoded form, or that starts as JSON but does not parse,
+is left out, and so is the start of that body,
+which an error otherwise shows as its message.
 `options` sets the temperature, from 0 through 1, the longest segment,
 and extra form fields for parameters that the model does not send,
 whose names cannot contain control characters.

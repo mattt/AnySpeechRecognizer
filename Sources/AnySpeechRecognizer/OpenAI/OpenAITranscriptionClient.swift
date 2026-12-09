@@ -192,10 +192,12 @@ struct OpenAITranscriptionClient: Sendable {
 /// Removes a secret, such as an API key, from what a server sends back,
 /// so that an error never contains a secret that the server repeats.
 ///
-/// Text is checked as it is and percent-decoded,
+/// Text is checked as it is, percent-decoded, and with JSON string escapes decoded,
 /// and a body is also checked in every string that JSON decoding gives.
 /// A value that still contains the secret in a form that cannot be replaced,
-/// such as a JSON escape or percent-encoding, or a body that is not UTF-8, is left out.
+/// such as a JSON escape or percent-encoding, is left out.
+/// So is a body that is not UTF-8, or that starts as JSON but does not parse,
+/// because a truncated document can hide the secret from the JSON check.
 struct SecretRedactor {
     static let replacement = "[redacted]"
     let secret: String?
@@ -217,27 +219,64 @@ struct SecretRedactor {
         }
     }
 
-    /// The body with the secret replaced, or `nil` when it is not UTF-8
-    /// or keeps the secret in an encoded form.
+    /// The body with the secret replaced, or `nil` when it is not UTF-8,
+    /// starts as JSON but does not parse, or keeps the secret in an encoded form.
     func body(_ data: Data) -> Data? {
         guard let secret, !secret.isEmpty else { return data }
         guard let text = String(data: data, encoding: .utf8) else { return nil }
         let redacted = text.replacingOccurrences(of: secret, with: Self.replacement)
-        guard !contains(secret, decoding: redacted),
-            !Self.strings(inJSON: Data(redacted.utf8)).contains(where: { $0.contains(secret) })
-        else { return nil }
+        guard !contains(secret, decoding: redacted) else { return nil }
+        let isJSON = redacted.drop { $0.isWhitespace }.first.map { "{[\"".contains($0) } ?? false
+        if isJSON {
+            guard let strings = Self.strings(inJSON: Data(redacted.utf8)),
+                !strings.contains(where: { $0.contains(secret) })
+            else { return nil }
+        }
         return Data(redacted.utf8)
     }
 
-    /// Whether text contains the secret, as it is or percent-decoded.
+    /// Whether text contains the secret: as it is, percent-decoded,
+    /// or with JSON string escapes decoded.
     private func contains(_ secret: String, decoding text: String) -> Bool {
         text.contains(secret) || (text.removingPercentEncoding?.contains(secret) ?? false)
+            || Self.decodingEscapes(text).contains(secret)
     }
 
-    /// Every key and string value in JSON data, or none when it is not JSON.
-    private static func strings(inJSON data: Data) -> [String] {
+    /// Text with each JSON string escape, such as `\u002d` or `\/`, replaced by its character.
+    /// An escape that does not form a character is removed.
+    static func decodingEscapes(_ text: String) -> String {
+        guard text.contains("\\") else { return text }
+        var scalars = Substring(text).unicodeScalars
+        var decoded = String.UnicodeScalarView()
+        while let scalar = scalars.popFirst() {
+            guard scalar == "\\", let escape = scalars.popFirst() else {
+                decoded.append(scalar)
+                continue
+            }
+            switch escape {
+            case "u":
+                let digits = String(String.UnicodeScalarView(scalars.prefix(4)))
+                guard digits.count == 4, let value = UInt32(digits, radix: 16) else {
+                    decoded.append(escape)
+                    continue
+                }
+                scalars.removeFirst(4)
+                if let character = Unicode.Scalar(value) { decoded.append(character) }
+            case "b": decoded.append("\u{8}")
+            case "f": decoded.append("\u{C}")
+            case "n": decoded.append("\n")
+            case "r": decoded.append("\r")
+            case "t": decoded.append("\t")
+            default: decoded.append(escape)
+            }
+        }
+        return String(decoded)
+    }
+
+    /// Every key and string value in JSON data, or `nil` when it is not JSON.
+    private static func strings(inJSON data: Data) -> [String]? {
         guard let object = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        else { return [] }
+        else { return nil }
         var strings: [String] = []
         func visit(_ value: Any) {
             switch value {

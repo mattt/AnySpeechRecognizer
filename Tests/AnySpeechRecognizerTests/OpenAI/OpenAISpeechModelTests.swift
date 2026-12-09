@@ -894,7 +894,9 @@ struct OpenAISpeechModelTests {
         let texts =
             [
                 error.message, String(describing: error), error.localizedDescription,
+                error.errorDescription ?? "",
                 String(describing: failure), failure.errorDescription ?? "",
+                failure.localizedDescription,
                 failure.message ?? "", failure.code ?? "",
             ]
             + failure.headerFields.flatMap { [$0.key, $0.value] }
@@ -951,16 +953,35 @@ struct OpenAISpeechModelTests {
         expectNoSecret(error, failure)
     }
 
-    /// A body of an unfamiliar shape that keeps the key behind a JSON escape
-    /// gives no message and no body.
-    @Test func leavesOutAnUnfamiliarBodyThatKeepsTheKey() async throws {
-        let escaped = Self.secret.replacingOccurrences(of: "-", with: "\\u002d")
-        let body = #"{"detail":[{"loc":["header","authorization"],"msg":"Bad key \#(escaped)"}]}"#
+    /// The shapes of error bodies that keep the key behind a JSON escape.
+    enum EscapedKeyBody: CaseIterable, Sendable {
+        /// A complete body of an unfamiliar shape.
+        case unfamiliar
+        /// A body that ends before its JSON document is complete.
+        case truncated
+        /// A complete body whose recognized message is safe, with the key in another field.
+        case recognizedMessage
+
+        var text: String {
+            let key = OpenAISpeechModelTests.secret.replacingOccurrences(of: "-", with: "\\u002d")
+            return switch self {
+            case .unfamiliar:
+                #"{"detail":[{"loc":["header","authorization"],"msg":"Bad key \#(key)"}]}"#
+            case .truncated: #"{"detail":[{"loc":["header"],"msg":"Bad key \#(key)"#
+            case .recognizedMessage: #"{"error":{"message":"Unauthorized","param":"\#(key)"}}"#
+            }
+        }
+    }
+
+    /// A body that keeps the key behind a JSON escape, whether or not it parses,
+    /// is left out with its preview; the status and a safely decoded message remain.
+    @Test(arguments: EscapedKeyBody.allCases)
+    func leavesOutABodyThatKeepsTheKey(body: EscapedKeyBody) async throws {
         let (error, failure) = try await failure(
-            from: .http(status: 422, headers: [:], body: Data(body.utf8))
+            from: .http(status: 422, headers: [:], body: Data(body.text.utf8))
         )
         #expect(failure.statusCode == 422)
-        #expect(failure.message == nil)
+        #expect(failure.message == (body == .recognizedMessage ? "Unauthorized" : nil))
         #expect(failure.body == nil)
         expectNoSecret(error, failure)
     }
