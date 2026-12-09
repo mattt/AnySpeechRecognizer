@@ -62,6 +62,10 @@ struct OpenAITranscriptionClient: Sendable {
         "temperature",
     ]
 
+    /// The most bytes of a response that the client reads and can keep in an error.
+    /// A transcription of the longest segment is far smaller.
+    static let maximumResponseBytes = 4 * 1024 * 1024
+
     let url: URL
     let apiKey: @Sendable () -> String?
     let session: URLSession
@@ -82,10 +86,13 @@ struct OpenAITranscriptionClient: Sendable {
     {
         let key = apiKey().flatMap { $0.isEmpty ? nil : $0 }
         let request = makeRequest(samples, prompt: prompt, timesWords: timesWords, key: key)
-        let data: Data
+        // The body is `nil` when it is larger than the limit.
+        let data: Data?
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            let bytes: URLSession.AsyncBytes
+            (bytes, response) = try await session.bytes(for: request)
+            data = try await Self.read(bytes, expectedLength: response.expectedContentLength)
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw error
@@ -96,7 +103,16 @@ struct OpenAITranscriptionClient: Sendable {
         }
         let redactor = SecretRedactor(secret: key)
         let headers = redactor.headers(response.allHeaderFields)
-        guard (200 ..< 300).contains(response.statusCode) else {
+        let succeeded = (200 ..< 300).contains(response.statusCode)
+        guard let data else {
+            throw OpenAISpeechModelError(
+                kind: succeeded ? .decodingError : .httpError,
+                statusCode: response.statusCode,
+                headerFields: headers,
+                message: "The response is larger than \(Self.maximumResponseBytes) bytes."
+            )
+        }
+        guard succeeded else {
             let failure = Self.failure(in: data, redactor: redactor)
             throw OpenAISpeechModelError(
                 kind: .httpError,
@@ -120,6 +136,28 @@ struct OpenAITranscriptionClient: Sendable {
             )
         }
         return timesWords ? transcription : Transcription(text: transcription.text, words: nil)
+    }
+
+    /// Reads a response's body up to ``maximumResponseBytes``.
+    ///
+    /// - Returns: The body, or `nil` when it is larger than the limit.
+    ///   The request is then cancelled, and the rest of the body is not read.
+    static func read(_ bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data? {
+        let limit = maximumResponseBytes
+        guard expectedLength <= Int64(limit) else {
+            bytes.task.cancel()
+            return nil
+        }
+        var body: [UInt8] = []
+        body.reserveCapacity(Int(max(0, expectedLength)))
+        for try await byte in bytes {
+            guard body.count < limit else {
+                bytes.task.cancel()
+                return nil
+            }
+            body.append(byte)
+        }
+        return Data(body)
     }
 
     /// The multipart request for one segment.

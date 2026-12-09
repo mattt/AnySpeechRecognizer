@@ -470,6 +470,34 @@ struct OpenAISpeechModelTests {
         #expect(server.requests.count == 1)
     }
 
+    /// A response larger than the limit is not read to its end or kept in the error.
+    @Test(arguments: [500, 200]) func doesNotKeepAnOversizedResponse(status: Int) async throws {
+        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let (_, failure) = try await failure(
+            from: .http(
+                status: status,
+                headers: ["Retry-After": "7"],
+                body: Data(repeating: UInt8(ascii: "a"), count: limit + 1)
+            )
+        )
+        #expect(failure.kind == (status == 200 ? .decodingError : .httpError))
+        #expect(failure.statusCode == status)
+        #expect(failure.headerFields["Retry-After"] == "7")
+        #expect(failure.body == nil)
+        #expect(failure.message == "The response is larger than \(limit) bytes.")
+    }
+
+    /// A response of exactly the limit is read and kept.
+    @Test func keepsAResponseOfTheLargestSize() async throws {
+        let body = Data(
+            repeating: UInt8(ascii: "a"),
+            count: OpenAITranscriptionClient.maximumResponseBytes
+        )
+        let (_, failure) = try await failure(from: .http(status: 500, headers: [:], body: body))
+        #expect(failure.kind == .httpError)
+        #expect(failure.body == body)
+    }
+
     /// The error never contains the key, even when the server repeats it.
     @Test func redactsTheKeyFromErrors() async throws {
         let server = OpenAIStubServer()
