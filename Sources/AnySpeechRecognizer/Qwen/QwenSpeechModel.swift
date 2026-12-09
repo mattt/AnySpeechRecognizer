@@ -436,7 +436,7 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     private func publish(_ text: String, range: CMTimeRange) async throws {
         guard let results, !text.isEmpty else { return }
         let separated =
-            lastCharacter.map { Self.needsSpace(between: $0, and: text.first!) } ?? false
+            lastCharacter.map { TextSpacing.needsSpace(between: $0, and: text.first!) } ?? false
         lastCharacter = text.last
         let result = SpeechRecognitionResult(
             text: AttributedString(separated ? " " + text : text),
@@ -459,26 +459,7 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     /// Joins the transcripts of adjacent segments.
     static func join(_ first: String, _ second: String) -> String {
         guard let last = first.last, let next = second.first else { return first + second }
-        return needsSpace(between: last, and: next) ? first + " " + second : first + second
-    }
-
-    /// Whether text that ends with one character and continues with another needs a space:
-    /// not around Chinese characters, kana, or full-width punctuation, which are not spaced.
-    static func needsSpace(between last: Character, and next: Character) -> Bool {
-        func isUnspaced(_ character: Character) -> Bool {
-            character.unicodeScalars.contains { scalar in
-                switch scalar.value {
-                case 0x3000 ... 0x303F,  // CJK symbols and punctuation
-                    0x3040 ... 0x30FF,  // Hiragana and katakana
-                    0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF,  // CJK ideographs
-                    0x20000 ... 0x2FA1F,
-                    0xFF00 ... 0xFFEF:  // Full-width forms
-                    true
-                default: false
-                }
-            }
-        }
-        return !last.isWhitespace && !next.isWhitespace && !isUnspaced(last) && !isUnspaced(next)
+        return TextSpacing.needsSpace(between: last, and: next) ? first + " " + second : first + second
     }
 
     func cancel() async {

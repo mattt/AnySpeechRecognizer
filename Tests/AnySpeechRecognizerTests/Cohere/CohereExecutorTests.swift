@@ -254,6 +254,22 @@ struct CohereExecutorTests {
         #expect(received.all.last?.range.end == input.endTime)
     }
 
+    /// The halves of a split segment are joined with a space, except in unspaced scripts.
+    /// Full-width Latin letters are spaced as Latin text is.
+    @Test(arguments: [
+        ("Hello.", "World", "Hello. World"),
+        ("ＦＯＯ", "ＢＡＲ", "ＦＯＯ ＢＡＲ"),
+        ("你好。", "世界", "你好。世界"),
+        ("你好！", "Hello", "你好！Hello"),
+        ("ｺﾝﾆﾁﾊ", "ｾｶｲ", "ｺﾝﾆﾁﾊｾｶｲ"),
+    ])
+    func spacesTextBetweenTheHalvesOfASegment(first: String, second: String, joined: String) {
+        func transcript(_ text: String) -> CohereRecognizer.Transcript {
+            .init(text: text, words: [], reachedContextLimit: false)
+        }
+        #expect(transcript(first).joined(with: transcript(second), at: 16_000).text == joined)
+    }
+
     /// Segments with an empty transcript publish nothing.
     @Test func publishesNothingForSilence() async throws {
         let received = try await run(

@@ -372,6 +372,11 @@ struct OpenAISpeechModelTests {
         #expect(try await combinedTranscript(["one ", "two", "three."]) == "one two three.")
         #expect(try await combinedTranscript(["今日は", "いい天気", "です。"]) == "今日はいい天気です。")
         #expect(try await combinedTranscript(["สวัสดี", "ครับ", " ok"]) == "สวัสดีครับ ok")
+        #expect(try await combinedTranscript(["ｺﾝﾆﾁﾊ", "ｾｶｲ", "你好！"]) == "ｺﾝﾆﾁﾊｾｶｲ你好！")
+        #expect(try await combinedTranscript(["你好！", "Hello", "world"]) == "你好！Hello world")
+        // A full-width symbol between words is spaced as a Latin symbol is.
+        #expect(try await combinedTranscript(["Ａ", "＋", "Ｂ"]) == "Ａ ＋ Ｂ")
+        #expect(try await combinedTranscript(["１", "＝", "１"]) == "１ ＝ １")
     }
 
     // MARK: - Segments

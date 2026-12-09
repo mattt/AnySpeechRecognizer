@@ -231,7 +231,7 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         let separated =
             lastCharacter.map { previous in
                 endsWithSeparator || response.first?.isWhitespace == true
-                    || !(OpenAIWordTiming.isUnspaced(previous) || OpenAIWordTiming.isUnspaced(first))
+                    || TextSpacing.needsSpace(between: previous, and: first)
             } ?? false
         lastCharacter = last
         endsWithSeparator = response.last?.isWhitespace == true
@@ -370,25 +370,18 @@ enum OpenAIWordTiming {
         words: [OpenAITranscriptionClient.Transcription.Word],
         range: CMTimeRange
     ) -> AttributedString {
-        var attributed = AttributedString()
-        var end = text.startIndex
+        var timed: [(range: Range<String.Index>, time: CMTimeRange)] = []
         var lastStart = CMTime.zero
         for (word, match) in zip(words, matches(of: words.map(\.word), in: text)) {
             guard let match, let time = time(of: word, in: range.duration),
                 time.start >= lastStart
             else { continue }
             lastStart = time.start
-            attributed += AttributedString(text[end ..< match.lowerBound])
-            var run = AttributedString(text[match])
-            run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = CMTimeRange(
-                start: range.start + time.start,
-                end: range.start + time.end
+            timed.append(
+                (match, CMTimeRange(start: range.start + time.start, end: range.start + time.end))
             )
-            attributed += run
-            end = match.upperBound
         }
-        attributed += AttributedString(text[end...])
-        return attributed
+        return TimedText.attributed(text, words: timed)
     }
 
     /// The range of each word in the text, in order, or `nil` for a word that does not match.
@@ -432,27 +425,7 @@ enum OpenAIWordTiming {
         let before = text[text.index(before: index)]
         let after = text[index]
         guard isWordCharacter(before), isWordCharacter(after) else { return true }
-        return isUnspaced(before) || isUnspaced(after)
-    }
-
-    /// Whether a character is in a script that writes words without spaces between them:
-    /// Chinese, Japanese, Thai, Lao, Khmer, Myanmar, or Tibetan.
-    static func isUnspaced(_ character: Character) -> Bool {
-        character.unicodeScalars.contains { scalar in
-            switch scalar.value {
-            case 0x0E00 ... 0x0EFF,  // Thai and Lao
-                0x0F00 ... 0x0FFF,  // Tibetan
-                0x1000 ... 0x109F, 0xAA60 ... 0xAA7F, 0xA9E0 ... 0xA9FF,  // Myanmar
-                0x1780 ... 0x17FF, 0x19E0 ... 0x19FF,  // Khmer
-                0x3000 ... 0x303F,  // CJK symbols and punctuation
-                0x3040 ... 0x30FF, 0x31F0 ... 0x31FF,  // Hiragana and katakana
-                0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF,  // CJK ideographs
-                0x20000 ... 0x323AF,
-                0xFF66 ... 0xFF9F:  // Half-width katakana
-                true
-            default: false
-            }
-        }
+        return TextSpacing.isUnspaced(before) || TextSpacing.isUnspaced(after)
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {

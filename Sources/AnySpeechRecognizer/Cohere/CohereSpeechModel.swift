@@ -464,21 +464,21 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     private func publish(_ transcript: CohereRecognizer.Transcript, range: CMTimeRange) async throws {
         guard let results, let first = transcript.text.first else { return }
         let separated =
-            lastCharacter.map { QwenExecutor.needsSpace(between: $0, and: first) } ?? false
+            lastCharacter.map { TextSpacing.needsSpace(between: $0, and: first) } ?? false
         lastCharacter = transcript.text.last
         var text = AttributedString(separated ? " " : "")
-        var end = transcript.text.startIndex
-        for word in transcript.words {
-            text += AttributedString(transcript.text[end ..< word.range.lowerBound])
-            var run = AttributedString(transcript.text[word.range])
-            run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self] = CMTimeRange(
-                start: range.start + SegmentedAudio.time(word.samples.lowerBound),
-                end: range.start + SegmentedAudio.time(word.samples.upperBound)
-            )
-            text += run
-            end = word.range.upperBound
-        }
-        text += AttributedString(transcript.text[end...])
+        text += TimedText.attributed(
+            transcript.text,
+            words: transcript.words.lazy.map { word in
+                (
+                    range: word.range,
+                    time: CMTimeRange(
+                        start: range.start + SegmentedAudio.time(word.samples.lowerBound),
+                        end: range.start + SegmentedAudio.time(word.samples.upperBound)
+                    )
+                )
+            }
+        )
         let result = SpeechRecognitionResult(
             text: text,
             range: range,
@@ -510,7 +510,7 @@ extension CohereRecognizer.Transcript {
     func joined(with other: Self, at offset: Int) -> Self {
         let separator: String =
             if let last = text.last, let next = other.text.first,
-                QwenExecutor.needsSpace(between: last, and: next)
+                TextSpacing.needsSpace(between: last, and: next)
             { " " } else { "" }
         // The character offsets of the joined text are found again, because joining text can
         // change where its characters end.
