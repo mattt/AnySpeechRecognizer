@@ -75,6 +75,9 @@ public final actor SpeechAnalyzer {
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
     /// The last module change, which the next one waits for.
     private var moduleChange: Task<Void, any Error>?
+    /// The module changes that have not ended, by the order of their calls.
+    /// Cleanup cancels them: the last change alone does not cancel the changes before it.
+    private var pendingModuleChanges: [Int: Task<Void, any Error>] = [:]
     /// The number of module changes that callers have requested, for tests.
     private(set) var moduleChangeCount = 0
     /// The number of finalizations that wait for the first input, for tests.
@@ -727,6 +730,9 @@ public final actor SpeechAnalyzer {
         let active = input.withLock { $0 }
         active?.cancel()
         preparation?.cancel()
+        // A change that is preparing a module stops, and so does each change queued behind it.
+        // A cancelled preparation does not reach its executor, which cleanup cancels below.
+        for change in pendingModuleChanges.values { change.cancel() }
         let slots = slots
         let bindings = bindings
         // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
@@ -785,12 +791,15 @@ public final actor SpeechAnalyzer {
         // A change that overlapped another could remove a module before the other change
         // installed it, so each change waits for the change before it.
         let previous = moduleChange
+        moduleChangeCount += 1
+        let id = moduleChangeCount
         let change = Task {
+            defer { self.pendingModuleChanges[id] = nil }
             _ = await previous?.result
             try await self.applyModules(newModules)
         }
         moduleChange = change
-        moduleChangeCount += 1
+        pendingModuleChanges[id] = change
         try await withTaskCancellationHandler {
             try await change.value
         } onCancel: {

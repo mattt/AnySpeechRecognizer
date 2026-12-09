@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreMedia
 import Foundation
 import Testing
@@ -132,5 +133,60 @@ import Testing
     await analyzer.cancelAndFinishNow()
     #expect(await first.cancelCount == 1)
     #expect(await failing.cancelCount == 1)
+    #expect(await analyzer.preparingEngineCount == 0)
+}
+
+/// A model whose format lookup waits until a test opens its gate or the lookup is cancelled.
+private struct SlowFormatModel: SpeechRecognitionModel {
+    let modelID = "test/slow-format"
+    let capabilities = SpeechRecognitionCapabilities(transcription: .init(), liveInput: true)
+    let executor: FakeExecutor
+    let lookupEntered = Gate()
+    let lookup = Gate()
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+    func compatibleAudioFormats(for request: SpeechRecognitionRequest) async -> [AVAudioFormat] {
+        await lookupEntered.open()
+        let lookup = lookup
+        await withTaskCancellationHandler {
+            await lookup.wait()
+        } onCancel: {
+            Task { await lookup.open() }
+        }
+        return [AudioFormats.monoFloat16k]
+    }
+}
+
+/// Cleanup cancels the module change that is running, and the changes queued behind it.
+/// Cancelling a caller while its change waits for a format lookup ends every call,
+/// and the added module's executor does not prepare after cleanup has cancelled it.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func cancellingAModuleChangeEndsEveryChange(cancellingQueuedCaller: Bool) async throws {
+    let kept = FakeExecutor()
+    let added = FakeExecutor()
+    let model = SlowFormatModel(executor: added)
+    let transcribers = [
+        SpeechTranscriber(model: FakeModel(executor: kept)), SpeechTranscriber(model: model),
+    ]
+    let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
+    try await analyzer.prepareToAnalyze(in: nil)
+
+    let addition = Task { try await analyzer.setModules(transcribers) }
+    try await completing { await model.lookupEntered.wait() }
+    let removal = Task { try await analyzer.setModules([transcribers[0]]) }
+    await eventually { await analyzer.moduleChangeCount == 2 }
+
+    (cancellingQueuedCaller ? removal : addition).cancel()
+    await eventually { await analyzer.state == .cancelled }
+    try await completing { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await addition.value }
+    }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await removal.value }
+    }
+    // A lookup that returns late finds its change cancelled.
+    await model.lookup.open()
+    for _ in 0 ..< 100 { await Task.yield() }
+    #expect(await added.prepareCount == 0)
     #expect(await analyzer.preparingEngineCount == 0)
 }
