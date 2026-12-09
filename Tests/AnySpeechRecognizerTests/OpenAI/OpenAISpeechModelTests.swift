@@ -208,6 +208,24 @@ struct OpenAISpeechModelTests {
         #expect(request.fields.last?.name == "file")
     }
 
+    /// Accepted extra field names reach the server exactly as written, each in its own field.
+    @Test func sendsExtraFieldNamesExactly() async throws {
+        let server = OpenAIStubServer()
+        let names = ["vendor.option", "x-vendor_mode", "list[]", "list[0]", "Mode", "mode", "A1"]
+        let fields = Dictionary(uniqueKeysWithValues: names.map { ($0, "value of \($0)") })
+        _ = try await transcribe(
+            model(server, options: .init(extraFields: fields)),
+            [input(frames: 16_000)]
+        )
+        let request = try #require(server.requests.first)
+        let body = String(decoding: request.body, as: UTF8.self)
+        for name in names {
+            #expect(body.contains("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n"))
+            #expect(request.fields.filter { $0.name == name }.count == 1)
+            #expect(request.field(name) == "value of \(name)")
+        }
+    }
+
     // MARK: - Responses
 
     /// Without `audioTimeRange`, requests ask for `json` and results have no times.
@@ -543,6 +561,13 @@ struct OpenAISpeechModelTests {
         OpenAISpeechModel.Options(extraFields: ["name\u{0}": "value"]),
         OpenAISpeechModel.Options(extraFields: ["a\r\nX-Header: b": "value"]),
         OpenAISpeechModel.Options(extraFields: ["name\u{7F}": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["vendor\\field": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["name\\": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["a\"b": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["a%22b": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["two words": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["café": "value"]),
     ])
     func rejectsInvalidOptionsWithoutSending(options: OpenAISpeechModel.Options) async throws {
         let server = OpenAIStubServer()

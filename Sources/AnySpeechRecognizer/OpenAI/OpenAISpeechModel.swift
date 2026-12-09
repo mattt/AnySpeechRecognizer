@@ -91,8 +91,10 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         /// Additional form fields to send with every request,
         /// for parameters that this type does not model, such as vendor-specific options.
         ///
-        /// A field with the name of a field that the model sends,
-        /// such as `model` or `response_format`, or a name with a control character,
+        /// A name is one or more ASCII letters, digits, and the characters `_`, `-`, `.`,
+        /// `[`, and `]`, which the request sends exactly as written.
+        /// Another name, or the name of a field that the model sends,
+        /// such as `model` or `response_format`,
         /// fails analysis before the analyzer reads audio.
         public var extraFields: [String: String]
 
@@ -192,10 +194,8 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
             return "The temperature must be from 0 through 1, not \(temperature)."
         }
         let names = options.extraFields.keys
-        if names.contains(where: { name in
-            name.unicodeScalars.contains { $0.properties.generalCategory == .control }
-        }) {
-            return "Extra field names cannot contain control characters."
+        guard names.allSatisfy(MultipartForm.isValidName) else {
+            return "Extra field names must be ASCII letters, digits, and the characters _ - . [ ]."
         }
         let conflicts = Set(names)
             .intersection(OpenAITranscriptionClient.fieldNames).sorted()

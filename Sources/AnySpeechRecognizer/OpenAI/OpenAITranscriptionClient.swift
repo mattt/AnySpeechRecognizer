@@ -302,18 +302,34 @@ struct MultipartForm {
 
     var contentType: String { "multipart/form-data; boundary=\(boundary)" }
 
+    /// Whether a field name is one that the form writes exactly as it is:
+    /// one or more ASCII letters, digits, and the characters `_`, `-`, `.`, `[`, and `]`.
+    /// A quoted parameter needs no escape for these, and parsers do not change them.
+    static func isValidName(_ name: String) -> Bool {
+        !name.isEmpty
+            && name.unicodeScalars.allSatisfy { scalar in
+                scalar.isASCII
+                    && (scalar.properties.isAlphabetic || ("0" ... "9").contains(scalar)
+                        || "_-.[]".unicodeScalars.contains(scalar))
+            }
+    }
+
+    /// Appends a field whose name ``isValidName(_:)`` accepts.
     mutating func append(_ name: String, _ value: String) {
+        assert(Self.isValidName(name))
         body.append(Data("--\(boundary)\r\n".utf8))
-        body.append(Data("Content-Disposition: form-data; name=\"\(Self.escape(name))\"\r\n\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n".utf8))
         body.append(Data("\(value)\r\n".utf8))
     }
 
+    /// Appends a file whose field name and filename ``isValidName(_:)`` accepts.
     mutating func appendFile(_ name: String, filename: String, contentType: String, data: Data) {
+        assert(Self.isValidName(name) && Self.isValidName(filename))
         body.append(Data("--\(boundary)\r\n".utf8))
         body.append(
             Data(
-                ("Content-Disposition: form-data; name=\"\(Self.escape(name))\"; "
-                    + "filename=\"\(Self.escape(filename))\"\r\n").utf8
+                "Content-Disposition: form-data; name=\"\(name)\"; filename=\"\(filename)\"\r\n"
+                    .utf8
             )
         )
         body.append(Data("Content-Type: \(contentType)\r\n\r\n".utf8))
@@ -323,12 +339,6 @@ struct MultipartForm {
 
     func finished() -> Data { body + Data("--\(boundary)--\r\n".utf8) }
 
-    /// Escapes a name as browsers do in form data.
-    private static func escape(_ name: String) -> String {
-        name.replacingOccurrences(of: "\r", with: "%0D")
-            .replacingOccurrences(of: "\n", with: "%0A")
-            .replacingOccurrences(of: "\"", with: "%22")
-    }
 }
 
 /// Encodes mono Float32 samples as a 16-bit PCM WAV file.

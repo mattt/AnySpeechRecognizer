@@ -446,8 +446,9 @@ A body that keeps it in an encoded form, or that starts as JSON but does not par
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
 `options` sets the temperature, from 0 through 1, the longest segment,
-and extra form fields for parameters that the model does not send,
-whose names cannot contain control characters.
+and extra form fields for parameters that the model does not send.
+An extra field's name is one or more ASCII letters, digits, and the characters
+`_`, `-`, `.`, `[`, and `]`, which the request sends exactly as written.
 Options outside these limits fail before the analyzer reads audio.
 The model sends a language's ISO 639-1 code, which OpenAI requires.
 For a language without one, such as Cantonese,
