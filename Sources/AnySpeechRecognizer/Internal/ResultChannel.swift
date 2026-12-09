@@ -173,17 +173,33 @@ public struct SpeechModuleResults<Element: Sendable>: AsyncSequence, Sendable {
     }
 
     /// An iterator that fails if another iterator already owns the sequence.
+    ///
+    /// After the iterator throws an error or returns `nil`, it returns `nil`.
     public struct AsyncIterator: AsyncIteratorProtocol {
         fileprivate let pull: @Sendable () async throws -> Element?
         fileprivate let permitted: Bool
+        private var terminated = false
+
+        fileprivate init(pull: @escaping @Sendable () async throws -> Element?, permitted: Bool) {
+            self.pull = pull
+            self.permitted = permitted
+        }
 
         public mutating func next() async throws -> Element? {
-            guard permitted else {
-                throw SpeechRecognitionError.invalidSessionState(
-                    "A module permits only one result iterator."
-                )
+            guard !terminated else { return nil }
+            do {
+                guard permitted else {
+                    throw SpeechRecognitionError.invalidSessionState(
+                        "A module permits only one result iterator."
+                    )
+                }
+                let element = try await pull()
+                terminated = element == nil
+                return element
+            } catch {
+                terminated = true
+                throw error
             }
-            return try await pull()
         }
     }
 }

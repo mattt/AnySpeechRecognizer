@@ -191,7 +191,8 @@ If the session already failed, it keeps the original error.
 
 When a session fails, each module's results end with the error.
 A consumer first reads the results that the module published before the failure,
-and then receives the error.
+and then receives the error once.
+After the error, the iterator returns `nil`.
 
 ### Differences from Apple's Speech framework
 

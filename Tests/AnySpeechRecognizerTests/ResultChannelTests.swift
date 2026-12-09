@@ -75,8 +75,26 @@ private typealias Channel = ResultChannel<SpeechTranscriber.Result>
     #expect(try await channel.next() == volatile)
     #expect(try await channel.next() == final)
     await #expect(throws: TestFailure.backend) { try await channel.next() }
-    await #expect(throws: TestFailure.backend) { try await channel.next() }
     #expect(throws: TestFailure.backend) { try channel.publish(final) }
+}
+
+/// A result iterator delivers a buffered result, throws the session's error once,
+/// and then returns `nil`, as `AsyncIteratorProtocol` requires after an error.
+@Test func resultIteratorReturnsNilAfterItThrows() async throws {
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let result = SpeechTranscriber.Result(snapshot())
+    try transcriber.channel.publish(result)
+    transcriber.channel.finish(throwing: TestFailure.backend)
+    var iterator = transcriber.results.makeAsyncIterator()
+    #expect(try await iterator.next() == result)
+    await #expect(throws: TestFailure.backend) { try await iterator.next() }
+    #expect(try await iterator.next() == nil)
+    #expect(try await iterator.next() == nil)
+
+    // An iterator that is not permitted throws once as well.
+    var second = transcriber.results.makeAsyncIterator()
+    await #expect(throws: SpeechRecognitionError.self) { try await second.next() }
+    #expect(try await second.next() == nil)
 }
 
 /// Cancellation discards unread results, with or without an explicit request to discard them.
@@ -109,4 +127,5 @@ private typealias Channel = ResultChannel<SpeechTranscriber.Result>
     #expect(try await iterator.next().map { String($0.text.characters) } == "Hello.")
     let error = await #expect(throws: SpeechRecognitionError.self) { try await iterator.next() }
     #expect(error?.underlyingError as? TestFailure == .backend)
+    #expect(try await iterator.next() == nil)
 }
