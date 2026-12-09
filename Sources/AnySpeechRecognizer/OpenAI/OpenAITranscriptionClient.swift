@@ -139,7 +139,8 @@ struct OpenAITranscriptionClient: Sendable {
 
     /// The message and code of an error response, without the secret:
     /// OpenAI's `{"error": {"message": …, "code": …, "type": …}}`,
-    /// an `error`, `message`, or `detail` string, or the start of a body that is not JSON.
+    /// an `error`, `message`, or `detail` string, or else the start of the body,
+    /// which is left out when the secret remains in it in an encoded form.
     static func failure(in body: Data, redactor: SecretRedactor) -> (message: String?, code: String?) {
         func string(_ value: Any?) -> String? {
             switch value {
@@ -158,11 +159,14 @@ struct OpenAITranscriptionClient: Sendable {
                 return (message, string(object["code"]))
             }
         }
-        // The whole text is redacted before it is shortened, which could cut the secret.
-        guard let text = redactor.text(String(decoding: body, as: UTF8.self)) else {
+        // The start of the text is shown only when the whole text passes the check of a body,
+        // which also looks for the secret behind JSON escapes, and is redacted first,
+        // because shortening could cut the secret.
+        guard let cleared = redactor.body(Data(String(decoding: body, as: UTF8.self).utf8)) else {
             return (nil, nil)
         }
-        let start = String(text.prefix(500)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = String(String(decoding: cleared, as: UTF8.self).prefix(500))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         return (start.isEmpty ? nil : start, nil)
     }
 }

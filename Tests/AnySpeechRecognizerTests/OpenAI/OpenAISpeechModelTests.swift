@@ -766,14 +766,28 @@ struct OpenAISpeechModelTests {
         return (error, try #require(error.underlyingError as? OpenAISpeechModelError))
     }
 
+    /// Checks that no public text of an error contains the secret:
+    /// as it is, percent-decoded, or with JSON `\u` escapes decoded.
     func expectNoSecret(_ error: SpeechRecognitionError, _ failure: OpenAISpeechModelError) {
         let texts =
-            [error.message, String(describing: failure), failure.message ?? "", failure.code ?? ""]
+            [
+                error.message, String(describing: error), error.localizedDescription,
+                String(describing: failure), failure.errorDescription ?? "",
+                failure.message ?? "", failure.code ?? "",
+            ]
             + failure.headerFields.flatMap { [$0.key, $0.value] }
             + [failure.body.map { String(decoding: $0, as: UTF8.self) } ?? ""]
         for text in texts {
             #expect(!text.contains(Self.secret))
             #expect(!(text.removingPercentEncoding ?? "").contains(Self.secret))
+            #expect(!Self.decodingUnicodeEscapes(text).contains(Self.secret))
+        }
+    }
+
+    /// Text with each `\uXXXX` escape replaced by its character.
+    static func decodingUnicodeEscapes(_ text: String) -> String {
+        text.replacing(/\\u([0-9A-Fa-f]{4})/) { match in
+            UInt32(match.1, radix: 16).flatMap(Unicode.Scalar.init).map { String($0) } ?? ""
         }
     }
 
@@ -813,6 +827,30 @@ struct OpenAISpeechModelTests {
         #expect(failure.code == "[redacted]")
         #expect(failure.body == nil)
         expectNoSecret(error, failure)
+    }
+
+    /// A body of an unfamiliar shape that keeps the key behind a JSON escape
+    /// gives no message and no body.
+    @Test func leavesOutAnUnfamiliarBodyThatKeepsTheKey() async throws {
+        let escaped = Self.secret.replacingOccurrences(of: "-", with: "\\u002d")
+        let body = #"{"detail":[{"loc":["header","authorization"],"msg":"Bad key \#(escaped)"}]}"#
+        let (error, failure) = try await failure(
+            from: .http(status: 422, headers: [:], body: Data(body.utf8))
+        )
+        #expect(failure.statusCode == 422)
+        #expect(failure.message == nil)
+        #expect(failure.body == nil)
+        expectNoSecret(error, failure)
+    }
+
+    /// A body of an unfamiliar shape without the key is the message.
+    @Test func showsAnUnfamiliarBodyWithoutTheKey() async throws {
+        let body = #"{"detail":[{"msg":"Field required"}]}"#
+        let (error, failure) = try await failure(
+            from: .http(status: 422, headers: [:], body: Data(body.utf8))
+        )
+        #expect(failure.message == body)
+        #expect(error.message.contains("Field required"))
     }
 
     /// The key is redacted from a long body before its message is shortened.
