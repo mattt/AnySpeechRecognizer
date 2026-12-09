@@ -73,6 +73,10 @@ public final actor SpeechAnalyzer {
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    /// The last module change, which the next one waits for.
+    private var moduleChange: Task<Void, any Error>?
+    /// The number of module changes that callers have requested, for tests.
+    private(set) var moduleChangeCount = 0
     /// The number of finalizations that wait for the first input, for tests.
     var preparationWaiterCount: Int { preparationWaiters.count }
     private let input = Mutex<Task<CMTime?, any Error>?>(nil)
@@ -767,9 +771,30 @@ public final actor SpeechAnalyzer {
     /// Added modules receive input after the current buffer.
     /// Removed modules finalize their consumed input and close their results.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
+    /// Changes apply one at a time, in the order of the calls:
+    /// a change waits until the change before it has prepared and installed its modules.
+    /// Cancelling the task that calls this method cancels the session.
     /// - Parameter newModules: Package modules.
     /// - Throws: A configuration error, or an error from preparing added modules.
     public func setModules(_ newModules: [any SpeechModule]) async throws {
+        try checkUsable()
+        // A change that overlapped another could remove a module before the other change
+        // installed it, so each change waits for the change before it.
+        let previous = moduleChange
+        let change = Task {
+            _ = await previous?.result
+            try await self.applyModules(newModules)
+        }
+        moduleChange = change
+        moduleChangeCount += 1
+        try await withTaskCancellationHandler {
+            try await change.value
+        } onCancel: {
+            Task { await self.cancelAndFinishNow() }
+        }
+    }
+
+    private func applyModules(_ newModules: [any SpeechModule]) async throws {
         try checkUsable()
         // A preparation in progress has already taken the current modules,
         // so the change waits for it and then adds and removes engines.

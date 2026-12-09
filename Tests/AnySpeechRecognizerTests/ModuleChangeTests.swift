@@ -20,8 +20,9 @@ import Testing
     let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
     await kept.prepareEntered.wait()
     let change = Task { try await analyzer.setModules([transcribers[0], transcribers[2]]) }
-    // The change either returns or waits for the preparation; it must not be lost.
-    for _ in 0 ..< 100 { await Task.yield() }
+    // The change has reached the analyzer while the preparation is still suspended.
+    await eventually { await analyzer.moduleChangeCount == 1 }
+    #expect(await !gate.isOpen)
     await gate.open()
     try await preparation.value
     try await change.value
@@ -46,6 +47,41 @@ import Testing
     #expect(texts(results.0) == ["Kept."])
     #expect(results.1.isEmpty)
     #expect(texts(results.2) == ["Added."])
+    #expect(await analyzer.state == .finished)
+}
+
+/// A module that one change adds and the next change removes, while the module is still
+/// preparing, is installed and then removed: it receives no input, and its results end.
+@Test(.timeLimit(.minutes(1))) func aModuleRemovedWhileItPreparesReceivesNoInput() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = Gate()
+    let kept = FakeExecutor(snapshots: [snapshot("Kept.")])
+    let removed = FakeExecutor(snapshots: [snapshot("Removed.")], prepareGate: gate)
+    let transcribers = [kept, removed].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
+    try await analyzer.prepareToAnalyze(in: nil)
+
+    let addition = Task { try await analyzer.setModules(transcribers) }
+    try await completing { await removed.prepareEntered.wait() }
+    let removal = Task { try await analyzer.setModules([transcribers[0]]) }
+    await eventually { await analyzer.moduleChangeCount == 2 }
+    #expect(await !gate.isOpen)
+    await gate.open()
+    try await completing { try await addition.value }
+    try await completing { try await removal.value }
+    #expect(await analyzer.modules.count == 1)
+
+    let results = try await completing {
+        async let results = (collect(transcribers[0]), collect(transcribers[1]))
+        _ = try await analyzer.analyzeSequence(from: file)
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+        return try await results
+    }
+    #expect(texts(results.0) == ["Kept."])
+    #expect(results.1.isEmpty)
+    #expect(await removed.prepareCount == 1)
+    #expect(await removed.pulledFrames == 0)
     #expect(await analyzer.state == .finished)
 }
 
