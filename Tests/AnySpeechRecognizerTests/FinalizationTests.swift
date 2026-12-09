@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AnySpeechRecognizer
@@ -371,6 +372,61 @@ struct FinalizationTests {
         #expect(try await collect(transcriber).isEmpty)
         #expect(await executor.finalizedTimes == [seconds(1)])
         continuation.finish()
+    }
+
+    /// Cancelling a finalization that is queued behind another ends its wait at once.
+    /// The earlier finalization continues, and the cancelled one does not reach the executor.
+    @Test(.timeLimit(.minutes(1))) func cancellingAQueuedFinalizationDoesNotWaitForItsPredecessor()
+        async throws
+    {
+        let gate = Gate()
+        let executor = FakeExecutor(finalizeGate: gate)
+        let analyzer = SpeechAnalyzer(
+            modules: [SpeechTranscriber(model: FakeModel(executor: executor))]
+        )
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        for _ in 0 ..< 2 { continuation.yield(input(frames: 16_000)) }
+        let first = Task { try await analyzer.finalize(through: seconds(1)) }
+        await executor.finalizeEntered.wait()
+        let engine = try #require(await analyzer.engines.first as? ExecutorEngine)
+        let second = Task { try await analyzer.finalize(through: seconds(2)) }
+        await eventually { await engine.queue.count == 2 }
+
+        second.cancel()
+        let cancelled = await finishing(within: .seconds(5)) { try await second.value }
+        #expect(throws: CancellationError.self) { try #require(cancelled).get() }
+        #expect(await !gate.isOpen)
+        #expect(await analyzer.state == .analyzing)
+
+        await gate.open()
+        try await first.value
+        try await analyzer.finalize(through: seconds(2))
+        #expect(await executor.finalizeTimes == [seconds(1), seconds(2)])
+        continuation.finish()
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+    }
+
+    /// A cancelled request keeps its place in the queue:
+    /// the request after it still waits for the request before it.
+    @Test(.timeLimit(.minutes(1))) func aCancelledRequestDoesNotReorderTheQueue() async throws {
+        var queue = FinalizationQueue()
+        let gate = Gate()
+        let order = Mutex<[String]>([])
+        let first = queue.enqueue {
+            await gate.wait()
+            order.withLock { $0.append("first") }
+        }
+        let second = queue.enqueue { order.withLock { $0.append("second") } }
+        let third = queue.enqueue { order.withLock { $0.append("third") } }
+        second.cancel()
+        for _ in 0 ..< 100 { await Task.yield() }
+        #expect(order.withLock { $0 }.isEmpty)
+        await gate.open()
+        try await first.value
+        await #expect(throws: CancellationError.self) { try await second.value }
+        try await third.value
+        #expect(order.withLock { $0 } == ["first", "third"])
     }
 
     /// An executor whose own task reads ahead has asked for more input, so finalization does

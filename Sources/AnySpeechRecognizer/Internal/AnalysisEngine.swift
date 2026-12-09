@@ -39,6 +39,11 @@ protocol AnalysisEngine: AnyObject, Sendable {
 }
 
 /// Serializes finalization requests so each waits for the previous one.
+///
+/// A cancelled request keeps its place: it still ends after the previous request,
+/// so that the next request cannot start early, but it does not run its work.
+/// A caller that must not wait for the previous request ends its own wait
+/// with ``wait(for:)``.
 struct FinalizationQueue {
     private var tail: Task<Void, any Error>?
     /// The number of requests so far, for tests.
@@ -50,11 +55,22 @@ struct FinalizationQueue {
         let previous = tail
         let task = Task {
             _ = await previous?.result
+            try Task.checkCancellation()
             try await body()
         }
         tail = task
         count += 1
         return task
+    }
+
+    /// Waits for a request. Cancelling the caller cancels the request and ends the wait,
+    /// without waiting for the requests before it.
+    static func wait(for task: Task<Void, any Error>) async throws {
+        try await withTaskCancellationHandler {
+            try await CancellableWait.value(of: task)
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
@@ -210,11 +226,7 @@ actor ExecutorEngine: AnalysisEngine {
             guard let self, try await self.needsFinalization(through: time) else { return }
             try await executor.finalize(through: time)
         }
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        try await FinalizationQueue.wait(for: task)
     }
 
     /// - Throws: `CancellationError` if the session ended first.

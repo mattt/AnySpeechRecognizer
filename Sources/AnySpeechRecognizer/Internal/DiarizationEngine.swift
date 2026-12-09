@@ -167,11 +167,7 @@ actor DiarizationEngine: AnalysisEngine {
             guard let self, try await self.needsFinalization(through: time) else { return }
             try await executor.finalize(through: time)
         }
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        try await FinalizationQueue.wait(for: task)
     }
 
     /// - Throws: `CancellationError` if the session ended first.
