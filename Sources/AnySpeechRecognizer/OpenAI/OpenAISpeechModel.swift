@@ -27,6 +27,8 @@ import Speech
 /// Each request gives one final result with the segment's source range.
 /// Results arrive when a segment is complete: at a gap in the input, at finalization,
 /// or at a cut, which waits until 4 seconds of audio follow the longest segment.
+/// So, with the default segment length, live input is cut when more than 64 seconds wait;
+/// each request also takes time, and a slow request delays the requests after it.
 /// A segment shorter than 0.1 seconds is not sent, and a segment without text gives no result.
 /// The model sends one request at a time, in source order.
 /// ``SpeechRecognitionExecutor/finalize(through:)`` waits until the results of every segment
@@ -90,7 +92,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         /// for parameters that this type does not model, such as vendor-specific options.
         ///
         /// A field with the name of a field that the model sends,
-        /// such as `model` or `response_format`,
+        /// such as `model` or `response_format`, or a name with a control character,
         /// fails analysis before the analyzer reads audio.
         public var extraFields: [String: String]
 
@@ -189,7 +191,13 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         {
             return "The temperature must be from 0 through 1, not \(temperature)."
         }
-        let conflicts = Set(options.extraFields.keys)
+        let names = options.extraFields.keys
+        if names.contains(where: { name in
+            name.unicodeScalars.contains { $0.properties.generalCategory == .control }
+        }) {
+            return "Extra field names cannot contain control characters."
+        }
+        let conflicts = Set(names)
             .intersection(OpenAITranscriptionClient.fieldNames).sorted()
         guard conflicts.isEmpty else {
             return "Extra fields cannot replace the fields that the model sends: "

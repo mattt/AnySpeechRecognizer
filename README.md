@@ -443,7 +443,8 @@ The key never appears in errors or diagnostics:
 a key that the server repeats is replaced with `[redacted]`,
 and a header or body that keeps it in an encoded form is left out.
 `options` sets the temperature, from 0 through 1, the longest segment,
-and extra form fields for parameters that the model does not send.
+and extra form fields for parameters that the model does not send,
+whose names cannot contain control characters.
 Options outside these limits fail before the analyzer reads audio.
 The model sends a language's ISO 639-1 code, which OpenAI requires.
 For a language without one, such as Cantonese,
@@ -460,7 +461,10 @@ Results arrive when a segment is complete:
 at a gap in the input, at finalization,
 or at a cut, which waits until 4 seconds of audio follow the longest segment.
 Live input works, but with the default segment length,
-a result can trail its audio by up to 64 seconds and the time of a request.
+the model cuts live input only when more than 64 seconds of audio wait.
+Each request also takes time, and the model reads no more input
+until a request that analysis sends is answered,
+so a slow server can delay later results further.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
 A cancelled finalization stops waiting, but the request continues,
@@ -919,6 +923,8 @@ selects the Parakeet tests,
 and `ANYSPEECH_OPENAI_BASE_URL` with `ANYSPEECH_OPENAI_MODEL` and `ANYSPEECH_OPENAI_AUDIO`
 selects the tests of an OpenAI-compatible server,
 which send `OPENAI_API_KEY` when it is set.
+`ANYSPEECH_OPENAI_WORD_TIMES=1` adds the test of word times,
+for a server model that returns them, such as `whisper-1`.
 These tests send the recording to the server, which can charge for them.
 
 The [`Tools`](Tools) directory contains the development tools:

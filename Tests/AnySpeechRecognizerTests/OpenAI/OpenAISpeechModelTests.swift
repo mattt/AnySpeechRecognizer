@@ -540,6 +540,9 @@ struct OpenAISpeechModelTests {
         OpenAISpeechModel.Options(temperature: -0.1),
         OpenAISpeechModel.Options(temperature: 1.5),
         OpenAISpeechModel.Options(extraFields: ["response_format": "text"]),
+        OpenAISpeechModel.Options(extraFields: ["name\u{0}": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["a\r\nX-Header: b": "value"]),
+        OpenAISpeechModel.Options(extraFields: ["name\u{7F}": "value"]),
     ])
     func rejectsInvalidOptionsWithoutSending(options: OpenAISpeechModel.Options) async throws {
         let server = OpenAIStubServer()
