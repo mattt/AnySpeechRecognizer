@@ -120,7 +120,7 @@ struct OpenAITranscriptionClient: Sendable {
                 headerFields: headers,
                 message: failure.message,
                 code: failure.code,
-                body: redactor.body(data)
+                body: Self.keptBody(data, redactor: redactor)
             )
         }
         let transcription: Transcription
@@ -131,7 +131,7 @@ struct OpenAITranscriptionClient: Sendable {
                 kind: .decodingError,
                 statusCode: response.statusCode,
                 headerFields: headers,
-                body: redactor.body(data),
+                body: Self.keptBody(data, redactor: redactor),
                 underlyingError: error
             )
         }
@@ -193,17 +193,28 @@ struct OpenAITranscriptionClient: Sendable {
         return request
     }
 
+    /// The body for an error, with the secret replaced.
+    ///
+    /// Replacing a short secret can make the body larger than the response was,
+    /// so a redacted body larger than ``maximumResponseBytes`` is left out.
+    static func keptBody(_ body: Data, redactor: SecretRedactor) -> Data? {
+        redactor.body(body).flatMap { $0.count <= maximumResponseBytes ? $0 : nil }
+    }
+
     /// The message and code of an error response, without the secret:
     /// OpenAI's `{"error": {"message": …, "code": …, "type": …}}`,
     /// an `error`, `message`, or `detail` string, or else the start of the body,
     /// which is left out when the secret remains in it in an encoded form.
     static func failure(in body: Data, redactor: SecretRedactor) -> (message: String?, code: String?) {
         func string(_ value: Any?) -> String? {
-            switch value {
-            case let value as String: redactor.text(value)
-            case let value as NSNumber: redactor.text(value.stringValue)
-            default: nil
-            }
+            let text: String? =
+                switch value {
+                case let value as String: redactor.text(value)
+                case let value as NSNumber: redactor.text(value.stringValue)
+                default: nil
+                }
+            // Replacing a short secret can make a message larger than the response was.
+            return text.flatMap { $0.utf8.count <= maximumResponseBytes ? $0 : nil }
         }
         if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             if let error = object["error"] as? [String: Any] {

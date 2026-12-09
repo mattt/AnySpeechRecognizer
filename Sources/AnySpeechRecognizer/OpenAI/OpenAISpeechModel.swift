@@ -350,7 +350,8 @@ public struct OpenAISpeechModelError: Error, Sendable, CustomStringConvertible, 
     public let code: String?
 
     /// The response's body, with the API key replaced, or `nil` when it was not read.
-    /// A body larger than 4 MiB is not read to its end and is `nil`.
+    /// A body larger than 4 MiB is not read to its end and is `nil`,
+    /// and so is a body that is larger than 4 MiB after the API key is replaced.
     /// With an API key, a body that keeps the key in an encoded form,
     /// that is not UTF-8, or that starts as JSON but does not parse, is `nil`.
     public let body: Data?
