@@ -162,10 +162,13 @@ actor DiarizationEngine: AnalysisEngine {
 
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         let executor = executor
+        let events = events
         let task = queue.enqueue { [weak self] in
             try await branch.waitUntilProcessed(through: time)
             guard let self, try await self.needsFinalization(through: time) else { return }
-            try await executor.finalize(through: time)
+            try await FinalizationQueue.reportingFailure(to: events) {
+                try await executor.finalize(through: time)
+            }
         }
         try await FinalizationQueue.wait(for: task)
     }

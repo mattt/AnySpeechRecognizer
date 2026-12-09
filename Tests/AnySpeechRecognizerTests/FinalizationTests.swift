@@ -21,6 +21,11 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
     private let releasesOnCancel: Bool
     /// Holds each `cancel()` call open, after it has released the held buffer.
     private let cancellationGate: Gate?
+    /// Opens when a finalization has reached the executor.
+    let finalizing = Gate()
+    /// Holds each finalization open.
+    private let finalizationGate: Gate?
+    private let finalizationError: TestFailure?
     private(set) var branch: AudioBranch?
     private(set) var handledThrough = CMTime.zero
     /// The audio handled at the start of each finalization, by time.
@@ -30,12 +35,16 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
         holding heldBuffer: Int,
         then ending: Ending = .resume,
         releasesOnCancel: Bool = true,
-        holdingCancellation cancellationGate: Gate? = nil
+        holdingCancellation cancellationGate: Gate? = nil,
+        holdingFinalization finalizationGate: Gate? = nil,
+        finalizationError: TestFailure? = nil
     ) {
         self.heldBuffer = heldBuffer
         self.ending = ending
         self.releasesOnCancel = releasesOnCancel
         self.cancellationGate = cancellationGate
+        self.finalizationGate = finalizationGate
+        self.finalizationError = finalizationError
     }
 
     func prepare(
@@ -84,6 +93,9 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
 
     func finalize(through time: CMTime) async throws {
         finalizations.append((time, handledThrough))
+        await finalizing.open()
+        await finalizationGate?.wait()
+        if let finalizationError { throw finalizationError }
     }
 
     func cancelAnalysis(before time: CMTime) async {}
@@ -423,9 +435,57 @@ struct FinalizationTests {
         let finish = Task { try await analyzer.finish(after: seconds(1)) }
         // The analysis returns while the executor's cancellation is still in progress.
         try await completing { await executor.exited.wait() }
+        // The input has already ended, whatever the schedule of the tasks that follow.
+        #expect(try #require(await executor.branch).isFinished)
         await cancellation.open()
         await #expect(throws: Never.self) { try await completing { try await finish.value } }
         #expect(await analyzer.state == .finished)
+        continuation.finish()
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// Cancelling a finalization ends the caller's wait at once, but the executor's work continues.
+    /// When that work then fails, no caller waits for its error, so the work fails the session.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aCancelledFinalizationStillReportsABackendFailure(diarization: Bool) async throws {
+        let gate = Gate()
+        let executor = SteppingExecutor(
+            holding: 0,
+            holdingFinalization: gate,
+            finalizationError: .backend
+        )
+        let module: any SpeechModule
+        let results: Task<Void, any Error>
+        if diarization {
+            let diarizer = SpeakerDiarizer(model: SteppingDiarizationModel(executor: executor))
+            module = diarizer
+            results = Task { for try await _ in diarizer.results {} }
+        } else {
+            let transcriber = SpeechTranscriber(model: SteppingModel(executor: executor))
+            module = transcriber
+            results = Task { for try await _ in transcriber.results {} }
+        }
+        let analyzer = SpeechAnalyzer(modules: [module])
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        let finalization = Task { try await analyzer.finalize(through: seconds(1)) }
+        try await completing { await executor.finalizing.wait() }
+
+        finalization.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await finalization.value }
+        }
+        #expect(await analyzer.state == .analyzing)
+        #expect(await !gate.isOpen)
+
+        await gate.open()
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await completing { try await results.value }
+        }
+        #expect(error?.kind == .backendFailure)
+        #expect(error?.underlyingError as? TestFailure == .backend)
+        #expect(await analyzer.state == .failed)
         continuation.finish()
         await analyzer.cancelAndFinishNow()
     }

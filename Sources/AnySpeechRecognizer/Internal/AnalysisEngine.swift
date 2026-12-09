@@ -63,6 +63,22 @@ struct FinalizationQueue {
         return task
     }
 
+    /// Runs an executor's finalization, and fails the session when it throws a backend error.
+    ///
+    /// A cancelled caller has stopped waiting for the request, and the next request ignores
+    /// its result, so the request reports the failure itself.
+    static func reportingFailure(
+        to events: EngineEvents,
+        _ finalize: @Sendable () async throws -> Void
+    ) async throws {
+        do {
+            try await finalize()
+        } catch {
+            if !(error is CancellationError) { await events.fail(error) }
+            throw error
+        }
+    }
+
     /// Waits for a request. Cancelling the caller cancels the request and ends the wait,
     /// without waiting for the requests before it.
     static func wait(for task: Task<Void, any Error>) async throws {
@@ -221,10 +237,13 @@ actor ExecutorEngine: AnalysisEngine {
 
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         let executor = executor
+        let events = events
         let task = queue.enqueue { [weak self] in
             try await branch.waitUntilProcessed(through: time)
             guard let self, try await self.needsFinalization(through: time) else { return }
-            try await executor.finalize(through: time)
+            try await FinalizationQueue.reportingFailure(to: events) {
+                try await executor.finalize(through: time)
+            }
         }
         try await FinalizationQueue.wait(for: task)
     }
