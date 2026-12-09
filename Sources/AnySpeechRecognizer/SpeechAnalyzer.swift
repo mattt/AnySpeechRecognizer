@@ -567,7 +567,10 @@ public final actor SpeechAnalyzer {
             }
         } catch {
             if let failure { throw failure }
-            throw error
+            // A cancelled call leaves the session as it is; a backend error fails it,
+            // as the same error would during analysis.
+            if error is CancellationError { throw error }
+            throw await fail(error)
         }
         try checkUsable()
     }

@@ -236,6 +236,27 @@ struct FinalizationTests {
         continuation.finish()
     }
 
+    /// An executor's error from finalization fails the session with a backend failure,
+    /// as the same error from analysis does, and ends the module's results with it.
+    @Test func aFinalizationErrorFailsTheSession() async throws {
+        let executor = FakeExecutor(finalizationError: .backend)
+        let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let results = Task { try await collect(transcriber) }
+        let (_, file) = try audioFile(frames: 16_000)
+        let time = try #require(try await analyzer.analyzeSequence(from: file))
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await analyzer.finalizeAndFinish(through: time)
+        }
+        #expect(error?.kind == .backendFailure)
+        #expect(error?.underlyingError as? TestFailure == .backend)
+        let resultError = await #expect(throws: SpeechRecognitionError.self) {
+            try await results.value
+        }
+        #expect(resultError?.underlyingError as? TestFailure == .backend)
+        #expect(await analyzer.state == .failed)
+    }
+
     /// Cancelling the session or the caller's task ends the wait, even when the executor is slow
     /// to stop.
     @Test(arguments: [false, true])
