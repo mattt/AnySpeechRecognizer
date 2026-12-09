@@ -445,6 +445,8 @@ and a header that keeps it in an encoded form is left out.
 A body that keeps it in an encoded form, or that starts as JSON but does not parse,
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
+The model reads at most 4 MiB of a response;
+it stops a larger response, and the error has a message about the size and no body.
 `options` sets the temperature, from 0 through 1, the longest segment,
 and extra form fields for parameters that the model does not send.
 An extra field's name is one or more ASCII letters, digits, and the characters

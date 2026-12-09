@@ -475,6 +475,88 @@ struct OpenAISpeechModelTests {
         #expect(server.requests.count == 1)
     }
 
+    /// A response larger than the limit is not read to its end or kept in the error.
+    @Test(arguments: [500, 200]) func doesNotKeepAnOversizedResponse(status: Int) async throws {
+        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let (_, failure) = try await failure(
+            from: .http(
+                status: status,
+                headers: ["Retry-After": "7"],
+                body: Data(repeating: UInt8(ascii: "a"), count: limit + 1)
+            )
+        )
+        #expect(failure.kind == (status == 200 ? .decodingError : .httpError))
+        #expect(failure.statusCode == status)
+        #expect(failure.headerFields["Retry-After"] == "7")
+        #expect(failure.body == nil)
+        #expect(failure.message == "The response is larger than \(limit) bytes.")
+    }
+
+    /// The client stops a response at the first byte over the limit.
+    /// It does not wait for the end of a body that the server never ends.
+    @Test(.timeLimit(.minutes(1))) func stopsAnOversizedResponseThatNeverEnds() async throws {
+        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let server = OpenAIStubServer()
+        server.enqueue(
+            .unfinished(
+                status: 500,
+                headers: [:],
+                body: Data(repeating: UInt8(ascii: "a"), count: limit + 1)
+            )
+        )
+        let model = model(server, apiKey: Self.secret)
+        let outcome = await finishing(within: .seconds(30)) {
+            try await self.transcribe(model, [input(frames: 16_000)])
+        }
+        guard let outcome else {
+            Issue.record("The client waited for the end of an oversized response.")
+            return
+        }
+        let error = try #require(throws: SpeechRecognitionError.self) { try outcome.get() }
+        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
+        #expect(failure.kind == .httpError)
+        #expect(failure.statusCode == 500)
+        #expect(failure.body == nil)
+        await eventually { server.stoppedCount == 1 }
+    }
+
+    /// Replacing a key that the server repeats can make a body or a message
+    /// larger than the limit; the error then leaves it out.
+    @Test(arguments: [false, true]) func doesNotKeepARedactedBodyOverTheLimit(json: Bool)
+        async throws
+    {
+        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let key = "sk"
+        #expect(key.count < SecretRedactor.replacement.count)
+        let repeated = String(repeating: key, count: limit / key.count - 32)
+        // The plain text starts with a word, because a body that starts as JSON must parse.
+        let body = Data(
+            (json ? #"{"error":{"message":"\#(repeated)"}}"# : "Rejected: \(repeated)").utf8
+        )
+        #expect(body.count <= limit)
+        let server = OpenAIStubServer()
+        server.enqueue(.http(status: 500, headers: [:], body: body))
+        let error = try await #require(throws: SpeechRecognitionError.self) {
+            try await transcribe(model(server, apiKey: key), [input(frames: 16_000)])
+        }
+        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
+        #expect(failure.kind == .httpError)
+        #expect(failure.statusCode == 500)
+        #expect(failure.body == nil)
+        #expect((failure.message ?? "").utf8.count <= 500 * SecretRedactor.replacement.count)
+    }
+
+    /// A response of exactly the limit is read and kept.
+    @Test func keepsAResponseOfTheLargestSize() async throws {
+        let body = Data(
+            repeating: UInt8(ascii: "a"),
+            count: OpenAITranscriptionClient.maximumResponseBytes
+        )
+        let (_, failure) = try await failure(from: .http(status: 500, headers: [:], body: body))
+        #expect(failure.kind == .httpError)
+        #expect(failure.body == body)
+    }
+
     /// The error never contains the key, even when the server repeats it.
     @Test func redactsTheKeyFromErrors() async throws {
         let server = OpenAIStubServer()

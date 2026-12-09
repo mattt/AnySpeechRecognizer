@@ -62,6 +62,10 @@ struct OpenAITranscriptionClient: Sendable {
         "temperature",
     ]
 
+    /// The most bytes of a response that the client reads and can keep in an error.
+    /// A transcription of the longest segment is far smaller.
+    static let maximumResponseBytes = 4 * 1024 * 1024
+
     let url: URL
     let apiKey: @Sendable () -> String?
     let session: URLSession
@@ -82,10 +86,13 @@ struct OpenAITranscriptionClient: Sendable {
     {
         let key = apiKey().flatMap { $0.isEmpty ? nil : $0 }
         let request = makeRequest(samples, prompt: prompt, timesWords: timesWords, key: key)
-        let data: Data
+        // The body is `nil` when it is larger than the limit.
+        let data: Data?
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            let bytes: URLSession.AsyncBytes
+            (bytes, response) = try await session.bytes(for: request)
+            data = try await Self.read(bytes, expectedLength: response.expectedContentLength)
         } catch {
             if Task.isCancelled { throw CancellationError() }
             throw error
@@ -96,7 +103,16 @@ struct OpenAITranscriptionClient: Sendable {
         }
         let redactor = SecretRedactor(secret: key)
         let headers = redactor.headers(response.allHeaderFields)
-        guard (200 ..< 300).contains(response.statusCode) else {
+        let succeeded = (200 ..< 300).contains(response.statusCode)
+        guard let data else {
+            throw OpenAISpeechModelError(
+                kind: succeeded ? .decodingError : .httpError,
+                statusCode: response.statusCode,
+                headerFields: headers,
+                message: "The response is larger than \(Self.maximumResponseBytes) bytes."
+            )
+        }
+        guard succeeded else {
             let failure = Self.failure(in: data, redactor: redactor)
             throw OpenAISpeechModelError(
                 kind: .httpError,
@@ -104,7 +120,7 @@ struct OpenAITranscriptionClient: Sendable {
                 headerFields: headers,
                 message: failure.message,
                 code: failure.code,
-                body: redactor.body(data)
+                body: Self.keptBody(data, redactor: redactor)
             )
         }
         let transcription: Transcription
@@ -115,11 +131,33 @@ struct OpenAITranscriptionClient: Sendable {
                 kind: .decodingError,
                 statusCode: response.statusCode,
                 headerFields: headers,
-                body: redactor.body(data),
+                body: Self.keptBody(data, redactor: redactor),
                 underlyingError: error
             )
         }
         return timesWords ? transcription : Transcription(text: transcription.text, words: nil)
+    }
+
+    /// Reads a response's body up to ``maximumResponseBytes``.
+    ///
+    /// - Returns: The body, or `nil` when it is larger than the limit.
+    ///   The request is then cancelled, and the rest of the body is not read.
+    static func read(_ bytes: URLSession.AsyncBytes, expectedLength: Int64) async throws -> Data? {
+        let limit = maximumResponseBytes
+        guard expectedLength <= Int64(limit) else {
+            bytes.task.cancel()
+            return nil
+        }
+        var body: [UInt8] = []
+        body.reserveCapacity(Int(max(0, expectedLength)))
+        for try await byte in bytes {
+            guard body.count < limit else {
+                bytes.task.cancel()
+                return nil
+            }
+            body.append(byte)
+        }
+        return Data(body)
     }
 
     /// The multipart request for one segment.
@@ -155,17 +193,28 @@ struct OpenAITranscriptionClient: Sendable {
         return request
     }
 
+    /// The body for an error, with the secret replaced.
+    ///
+    /// Replacing a short secret can make the body larger than the response was,
+    /// so a redacted body larger than ``maximumResponseBytes`` is left out.
+    static func keptBody(_ body: Data, redactor: SecretRedactor) -> Data? {
+        redactor.body(body).flatMap { $0.count <= maximumResponseBytes ? $0 : nil }
+    }
+
     /// The message and code of an error response, without the secret:
     /// OpenAI's `{"error": {"message": …, "code": …, "type": …}}`,
     /// an `error`, `message`, or `detail` string, or else the start of the body,
     /// which is left out when the secret remains in it in an encoded form.
     static func failure(in body: Data, redactor: SecretRedactor) -> (message: String?, code: String?) {
         func string(_ value: Any?) -> String? {
-            switch value {
-            case let value as String: redactor.text(value)
-            case let value as NSNumber: redactor.text(value.stringValue)
-            default: nil
-            }
+            let text: String? =
+                switch value {
+                case let value as String: redactor.text(value)
+                case let value as NSNumber: redactor.text(value.stringValue)
+                default: nil
+                }
+            // Replacing a short secret can make a message larger than the response was.
+            return text.flatMap { $0.utf8.count <= maximumResponseBytes ? $0 : nil }
         }
         if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
             if let error = object["error"] as? [String: Any] {

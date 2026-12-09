@@ -32,6 +32,9 @@ final class OpenAIStubServer: Sendable {
         case failure(URLError.Code)
         /// No answer until ``OpenAIStubServer/release(_:)`` or until the request is stopped.
         case hold
+        /// The start of an HTTP response whose body never ends:
+        /// the server sends the status, the headers, and these bytes, and then nothing.
+        case unfinished(status: Int, headers: [String: String], body: Data)
     }
 
     private struct State {
@@ -147,10 +150,19 @@ final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         let response = server.handle(request)
-        if case .hold = response {
-            server.hold(self)
-        } else {
-            respond(response)
+        switch response {
+        case .hold: server.hold(self)
+        case .unfinished(let status, let headers, let body):
+            // The request does not end, so that stopping it counts as stopped.
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: headers
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: body)
+        case .http, .failure: respond(response)
         }
     }
 
@@ -174,7 +186,7 @@ final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         case .failure(let code):
             client?.urlProtocol(self, didFailWithError: URLError(code))
-        case .hold:
+        case .hold, .unfinished:
             break
         }
     }
