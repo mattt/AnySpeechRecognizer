@@ -287,3 +287,29 @@ func int16Input(_ samples: ArraySlice<Float>, start: CMTime?) -> AnalyzerInput {
     #expect(copy == decoded)
     #expect(PostProcessing.callHome.padOnset == 0.229)
 }
+
+/// A duration that is assigned to a property is limited as one that is passed to the
+/// initializer is, so that a value is the same after encoding and decoding.
+@Test func postProcessingLimitsAnAssignedDuration() throws {
+    typealias PostProcessing = SortformerDiarizationModel.PostProcessing
+    var changed = PostProcessing.none
+    changed.padOnset = -1
+    changed.padOffset = .nan
+    changed.minimumSpeechDuration = 1e300
+    changed.minimumGapDuration = 0.25
+    #expect(changed.padOnset == 0)
+    #expect(changed.padOffset == 0)
+    #expect(changed.minimumSpeechDuration == 86_400)
+    #expect(changed.minimumGapDuration == 0.25)
+    let copy = try JSONDecoder().decode(PostProcessing.self, from: JSONEncoder().encode(changed))
+    #expect(copy == changed)
+    #expect(
+        changed
+            == PostProcessing(
+                onset: 0.5,
+                offset: 0.5,
+                minimumSpeechDuration: 86_400,
+                minimumGapDuration: 0.25
+            )
+    )
+}
