@@ -563,14 +563,19 @@ public final actor SpeechAnalyzer {
                         try await slot.engine.finalize(through: time, branch: slot.input.branch)
                     }
                 }
-                try await group.waitForAll()
+                // A cancelled call leaves the session as it is; a backend error fails it,
+                // as the same error would during analysis, before the group waits for
+                // the other modules.
+                do {
+                    while try await group.next() != nil {}
+                } catch {
+                    if error is CancellationError { throw error }
+                    throw await fail(error)
+                }
             }
         } catch {
             if let failure { throw failure }
-            // A cancelled call leaves the session as it is; a backend error fails it,
-            // as the same error would during analysis.
-            if error is CancellationError { throw error }
-            throw await fail(error)
+            throw error
         }
         try checkUsable()
     }
