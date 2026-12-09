@@ -612,17 +612,31 @@ struct OpenAISpeechModelTests {
         private let received = Received()
         let analysis: Task<Void, any Error>
         let consumer: Task<Void, any Error>
+        /// Reads the results of a sibling module, when the session has one.
+        let siblingConsumer: Task<Void, any Error>?
+        /// Whether the OpenAI module's results and the sibling's results have ended.
+        let resultsEnded = Completion()
+        let siblingResultsEnded = Completion()
 
-        init(_ model: OpenAISpeechModel) {
+        init(_ model: OpenAISpeechModel, sibling: SpeechTranscriber? = nil) {
             let transcriber = SpeechTranscriber(model: model)
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            let analyzer = SpeechAnalyzer(modules: [transcriber] + (sibling.map { [$0] } ?? []))
             let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
             self.analyzer = analyzer
             self.continuation = continuation
             analysis = Task { _ = try await analyzer.analyzeSequence(stream) }
             let received = received
+            let resultsEnded = resultsEnded
             consumer = Task {
+                defer { resultsEnded.finish() }
                 for try await result in transcriber.results { received.append(result) }
+            }
+            let siblingResultsEnded = siblingResultsEnded
+            siblingConsumer = sibling.map { sibling in
+                Task {
+                    defer { siblingResultsEnded.finish() }
+                    for try await _ in sibling.results {}
+                }
             }
         }
 
@@ -733,6 +747,71 @@ struct OpenAISpeechModelTests {
         #expect(session.results.map(\.range.start) == [.zero, session.results[0].range.end])
         #expect(session.results.last?.range.end == seconds(13))
         #expect(server.stoppedCount == 0)
+    }
+
+    /// What starts the upload that fails.
+    enum UploadStart: CaseIterable, Sendable { case analysis, finalization }
+
+    /// A failed upload fails the session when the upload ends:
+    /// every module's results end with the error without more input or another call,
+    /// whether analysis or a finalization whose wait was cancelled started the upload,
+    /// and whether the input is still open or has ended.
+    /// Later input and calls report the failure and send nothing.
+    @Test(arguments: UploadStart.allCases, [false, true])
+    func aFailedUploadFailsTheSession(start: UploadStart, inputEnds: Bool) async throws {
+        let server = OpenAIStubServer()
+        server.enqueue(.hold)
+        let sibling = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let session = LiveSession(shortSegmentModel(server), sibling: sibling)
+        switch start {
+        case .analysis:
+            // 15 seconds of input cut the first segment, [0, 5), whose upload analysis waits for.
+            session.send(seconds: 15)
+            await eventually { server.heldCount == 1 }
+        case .finalization:
+            // 8 seconds of input are not cut, so the finalization sends [0, 3).
+            session.send(seconds: 8)
+            let finalization = Task { try await session.analyzer.finalize(through: seconds(3)) }
+            await eventually { server.heldCount == 1 }
+            finalization.cancel()
+            await #expect(throws: CancellationError.self) { try await finalization.value }
+        }
+        if inputEnds { session.continuation.finish() }
+        try await Task.sleep(for: .milliseconds(100))
+        server.release(
+            .http(
+                status: 500,
+                headers: [:],
+                body: Data(#"{"error":{"message":"The server failed."}}"#.utf8)
+            )
+        )
+
+        await eventually { session.resultsEnded.isDone && session.siblingResultsEnded.isDone }
+        guard session.resultsEnded.isDone, session.siblingResultsEnded.isDone else {
+            // The results stayed open; end the session so that the test does not hang.
+            session.continuation.finish()
+            await session.analyzer.cancelAndFinishNow()
+            return
+        }
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await session.consumer.value
+        }
+        #expect(error?.kind == .backendFailure)
+        #expect((error?.underlyingError as? OpenAISpeechModelError)?.statusCode == 500)
+        await #expect(throws: SpeechRecognitionError.self) {
+            try await session.siblingConsumer?.value
+        }
+
+        if !inputEnds {
+            session.send(seconds: 15)
+            session.continuation.finish()
+        }
+        await #expect(throws: (any Error).self) {
+            try await session.analyzer.finalizeAndFinishThroughEndOfInput()
+        }
+        _ = try? await session.analysis.value
+        #expect(server.requests.count == 1)
+        #expect(session.results.isEmpty)
     }
 
     /// After a failed request, finalization and later input report the failure
@@ -946,7 +1025,14 @@ struct OpenAISpeechModelTests {
         }
         let end = try #require(buffers.last).endTime
         await eventually { await executor.inputEnd == end }
-        try await executor.finalize(through: end)
+        do {
+            try await executor.finalize(through: end)
+        } catch {
+            // Close the input and join analysis on both paths.
+            branch.finish()
+            _ = try? await analysis.value
+            throw error
+        }
         branch.finish()
         try await analysis.value
         return received.withLock { $0 }

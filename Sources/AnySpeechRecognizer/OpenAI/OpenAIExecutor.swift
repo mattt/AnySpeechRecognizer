@@ -13,6 +13,8 @@ import Synchronization
 /// Analysis and finalization wait for uploads, and a cancelled wait does not cancel them,
 /// so that a cancelled finalization neither loses a segment nor stops the ones after it.
 /// Only ``cancel()`` cancels uploads.
+/// When an upload fails, analysis throws its error at once, also while it waits for input,
+/// so that the analyzer fails the session without more input or another call.
 actor OpenAIExecutor: SpeechRecognitionExecutor {
     /// A segment's upload and publication.
     private struct Upload {
@@ -39,6 +41,8 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
     private var nextID = 0
     /// The error of the first upload that failed; no upload is sent after it.
     private var failure: (any Error)?
+    /// Tells the running analysis about the first upload that fails.
+    private var failureSignal: FailureSignal?
     private var cancelled = false
 
     init(model: OpenAISpeechModel) {
@@ -102,22 +106,33 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         return strings.isEmpty ? nil : strings.joined(separator: ", ")
     }
 
+    /// Analysis throws the error of the first upload that fails, when the upload fails,
+    /// and ends when the input ends and the uploads finish.
+    ///
     /// Analysis ends without an error after ``cancel()``, which the analyzer also calls
     /// when it finishes after a time while an upload holds analysis back:
     /// the analyzer has ended the input then, and nothing failed.
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        self.results = results
+        let signal = FailureSignal()
+        if let failure { signal.fail(failure) }
+        failureSignal = signal
+        defer { failureSignal = nil }
         do {
-            try await analyzeInput(input, results: results)
+            // The input ends first, or an upload fails first and cancels reading the input.
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask { try await self.analyzeInput(input) }
+                group.addTask { try await signal.wait() }
+                try await group.next()
+                group.cancelAll()
+            }
         } catch {
             if cancelled { return }
             throw error
         }
     }
 
-    private func analyzeInput(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink)
-        async throws
-    {
-        self.results = results
+    private func analyzeInput(_ input: SpeechAnalysisInput) async throws {
         for try await buffer in input {
             guard !cancelled else { return }
             if let failure { throw failure }
@@ -131,6 +146,8 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
                 try await wait(for: enqueue(segment))
             }
         }
+        // An upload that a finalization started can still fail.
+        try await wait(for: latest)
     }
 
     /// Sends the segments through a time, and waits until the results of every segment
@@ -162,13 +179,20 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
             do {
                 try await self.send(segment)
             } catch {
-                if !(error is CancellationError), self.failure == nil { self.failure = error }
+                self.record(error)
                 throw error
             }
         }
         latest = task
         uploads.append(Upload(id: id, range: segment.range, task: task))
         return task
+    }
+
+    /// Records the first upload error, other than cancellation, and tells analysis about it.
+    private func record(_ error: any Error) {
+        guard !(error is CancellationError), failure == nil else { return }
+        failure = error
+        failureSignal?.fail(error)
     }
 
     /// Waits for an upload; cancelling the caller ends the wait but not the upload.
@@ -218,6 +242,61 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         for upload in uploads { upload.task.cancel() }
         results = nil
         audio.removeAll()
+    }
+}
+
+/// Waits until an upload fails, and throws its error.
+/// Cancelling the waiter ends the wait without an error.
+final class FailureSignal: Sendable {
+    private enum State {
+        case idle
+        case waiting(CheckedContinuation<Void, any Error>)
+        case failed(any Error)
+        case stopped
+    }
+
+    private let state = Mutex(State.idle)
+
+    func wait() async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.withLock { state in
+                    switch state {
+                    case .idle: state = .waiting(continuation)
+                    case .failed(let error): continuation.resume(throwing: error)
+                    case .waiting, .stopped: continuation.resume()
+                    }
+                }
+            }
+        } onCancel: {
+            let continuation = state.withLock { state -> CheckedContinuation<Void, any Error>? in
+                switch state {
+                case .idle:
+                    state = .stopped
+                    return nil
+                case .waiting(let continuation):
+                    state = .stopped
+                    return continuation
+                case .failed, .stopped: return nil
+                }
+            }
+            continuation?.resume()
+        }
+    }
+
+    func fail(_ error: any Error) {
+        let continuation = state.withLock { state -> CheckedContinuation<Void, any Error>? in
+            switch state {
+            case .idle:
+                state = .failed(error)
+                return nil
+            case .waiting(let continuation):
+                state = .failed(error)
+                return continuation
+            case .failed, .stopped: return nil
+            }
+        }
+        continuation?.resume(throwing: error)
     }
 }
 
