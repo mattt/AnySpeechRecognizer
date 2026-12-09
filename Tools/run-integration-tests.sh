@@ -8,6 +8,11 @@
 #           ANYSPEECH_QWEN_AUDIO=<speech file>
 # Cohere:   ANYSPEECH_COHERE_MODELS=<directory from Tools/CohereConversion/convert.py>
 #           ANYSPEECH_COHERE_AUDIO=<speech file>
+# OpenAI:   ANYSPEECH_OPENAI_BASE_URL=<base URL of an OpenAI-compatible API>
+#           ANYSPEECH_OPENAI_MODEL=<model ID>
+#           ANYSPEECH_OPENAI_AUDIO=<speech file>
+#           OPENAI_API_KEY=<key> (optional; sent when set)
+#           These tests send the audio to the server.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,9 +29,12 @@ fi
 if [ -n "${ANYSPEECH_COHERE_MODELS:-}" ]; then
     filters+=(--filter CohereAnalyzer)
 fi
+if [ -n "${ANYSPEECH_OPENAI_BASE_URL:-}" ]; then
+    filters+=(--filter OpenAIAnalyzer)
+fi
 if [ "${#filters[@]}" -eq 0 ]; then
     echo "error: Set ANYSPEECH_INTEGRATION_AUDIO, ANYSPEECH_PARAKEET_MODELS," \
-        "ANYSPEECH_QWEN_MODELS, or ANYSPEECH_COHERE_MODELS." >&2
+        "ANYSPEECH_QWEN_MODELS, ANYSPEECH_COHERE_MODELS, or ANYSPEECH_OPENAI_BASE_URL." >&2
     exit 1
 fi
 exec xcrun swift test --no-parallel "${filters[@]}"

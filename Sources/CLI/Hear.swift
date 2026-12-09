@@ -13,7 +13,8 @@ struct Hear: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "hear",
         abstract:
-            "Recognize speech in local audio files with Apple, Parakeet, Qwen3-ASR, or Cohere models.",
+            "Recognize speech in local audio files with Apple, Parakeet, Qwen3-ASR, or Cohere models, "
+            + "or with an OpenAI-compatible server.",
         discussion: "SIGINT and SIGTERM cancel the operation and wait for analyzer cleanup.",
         subcommands: [Status.self, Prepare.self, Transcribe.self, Evaluate.self]
     )

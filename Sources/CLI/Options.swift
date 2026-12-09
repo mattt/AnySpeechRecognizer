@@ -3,7 +3,7 @@ import ArgumentParser
 import Foundation
 
 enum Backend: String, CaseIterable, ExpressibleByArgument {
-    case apple, parakeet, qwen, cohere
+    case apple, parakeet, qwen, cohere, openai
 }
 
 /// Options that select a speech recognition model.
@@ -21,8 +21,8 @@ struct ModelOptions: ParsableArguments {
 
     @Option(
         help: ArgumentHelp(
-            "Apple recognition locale (default: en-US), or a language that Qwen3-ASR or "
-                + "Cohere Transcribe must use (default: automatic).",
+            "Apple recognition locale (default: en-US), or a language that Qwen3-ASR, "
+                + "Cohere Transcribe, or an OpenAI-compatible server must use (default: automatic).",
             valueName: "identifier"
         )
     )
@@ -46,7 +46,29 @@ struct ModelOptions: ParsableArguments {
     )
     var modelDirectory: String?
 
+    @Option(
+        help: ArgumentHelp(
+            "The base URL of an OpenAI-compatible API "
+                + "(default: \(OpenAISpeechModel.defaultBaseURL.absoluteString)).",
+            valueName: "url"
+        )
+    )
+    var baseURL: String?
+
+    @Option(
+        name: .customLong("model"),
+        help: ArgumentHelp(
+            "The model that an OpenAI-compatible server runs, such as gpt-4o-transcribe "
+                + "(required for openai). The API key is read from OPENAI_API_KEY.",
+            valueName: "id"
+        )
+    )
+    var modelName: String?
+
     func validate() throws {
+        if backend != .openai, baseURL != nil || modelName != nil {
+            throw ValidationError("--base-url and --model apply only to --backend openai.")
+        }
         switch backend {
         case .apple:
             if modelDirectory != nil || version != nil {
@@ -68,6 +90,18 @@ struct ModelOptions: ParsableArguments {
         case .cohere:
             if let version, CohereSpeechModel.Variant(rawValue: version) == nil {
                 throw ValidationError("Cohere Transcribe variants are \(Self.cohereVariants).")
+            }
+        case .openai:
+            if modelDirectory != nil || version != nil {
+                throw ValidationError(
+                    "Model directories and versions do not apply to openai; use --model."
+                )
+            }
+            if modelName?.isEmpty ?? true {
+                throw ValidationError("--backend openai requires --model.")
+            }
+            if let baseURL, URL(string: baseURL)?.scheme.map({ ["http", "https"].contains($0) }) != true {
+                throw ValidationError("--base-url must be an http or https URL.")
             }
         }
     }
@@ -92,6 +126,13 @@ struct ModelOptions: ParsableArguments {
                 variant: version.flatMap(CohereSpeechModel.Variant.init(rawValue:))
                     ?? .transcribe2Nano,
                 assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn,
+                language: locale.map { Locale.Language(identifier: $0) }
+            )
+        case .openai:
+            OpenAISpeechModel(
+                baseURL: baseURL.flatMap(URL.init(string:)) ?? OpenAISpeechModel.defaultBaseURL,
+                apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
+                model: modelName ?? "",
                 language: locale.map { Locale.Language(identifier: $0) }
             )
         }
