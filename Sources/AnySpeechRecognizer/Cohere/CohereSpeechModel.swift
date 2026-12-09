@@ -416,7 +416,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         // A gap in the input ends the current segment.
         if audio.startsAfterGap(buffer) { try await transcribe(before: audio.end) }
         try audio.append(buffer)
-        while let segment = audio.removeCompleteSegment() { try await transcribe(segment) }
+        while let segment = audio.completeSegment() { try await transcribe(segment) }
     }
 
     func finalize(through time: CMTime) async throws {
@@ -428,15 +428,22 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     /// Transcribes buffered samples before a time.
     ///
     /// Publishing suspends the executor, and another call can transcribe samples meanwhile,
-    /// so each segment is removed before it is published.
+    /// so each segment is found anew.
     private func transcribe(before time: CMTime) async throws {
-        while let segment = audio.removeSegment(before: time) { try await transcribe(segment) }
+        while let segment = audio.segment(before: time) { try await transcribe(segment) }
     }
 
-    /// Transcribes a segment and publishes its text.
+    /// Transcribes a segment, removes its samples, and publishes its text.
+    ///
+    /// Decoding is synchronous, so the samples stay buffered when it fails or is cancelled,
+    /// and nothing else reads them before they are removed.
+    /// They are removed before publishing suspends the executor,
+    /// so that a finalization that runs meanwhile does not transcribe them again.
     private func transcribe(_ segment: SegmentedAudio.Segment) async throws {
         guard !cancelled else { throw CancellationError() }
-        try await publish(transcribe(segment.samples), range: segment.range)
+        let transcript = try transcribe(segment.samples)
+        audio.remove(segment)
+        try await publish(transcript, range: segment.range)
     }
 
     /// Transcribes one segment, and splits it in two near the middle when decoding reaches the

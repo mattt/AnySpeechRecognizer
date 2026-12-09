@@ -51,8 +51,10 @@ struct AudioSegmenter: Sendable, Hashable {
 
 /// 16 kHz mono samples that wait to be cut into segments, with their source times.
 ///
-/// An executor appends input, removes each segment before it transcribes the segment,
-/// and transcribes the segment on the source timeline.
+/// An executor appends input, reads the next segment, and removes the segment
+/// before anything else can read it: before the executor suspends.
+/// An executor that transcribes synchronously removes the segment after it transcribes it,
+/// so that a failed or cancelled transcription keeps the samples for a later attempt.
 /// A segment ends at a cut, at a gap in the input, or at finalization.
 struct SegmentedAudio {
     /// Samples and their source range.
@@ -90,16 +92,16 @@ struct SegmentedAudio {
         inputEnd = buffer.endTime
     }
 
-    /// Removes the first segment when it ends at a cut and enough audio follows the cut
-    /// that the next segment is not too short, or returns `nil`.
-    mutating func removeCompleteSegment() -> Segment? {
+    /// The first segment when it ends at a cut and enough audio follows the cut
+    /// that the next segment is not too short, or `nil`.
+    func completeSegment() -> Segment? {
         guard samples.count > segmenter.maximumSamples + segmenter.minimumSamples else { return nil }
-        return removeFirst(samples.withUnsafeBufferPointer { segmenter.boundary(in: $0) })
+        return first(samples.withUnsafeBufferPointer { segmenter.boundary(in: $0) })
     }
 
-    /// Removes the first segment of the samples before a time, or returns `nil` when none remain.
+    /// The first segment of the samples before a time, or `nil` when none remain.
     /// Samples before the time that are longer than one segment are cut at a quiet point.
-    mutating func removeSegment(before time: CMTime) -> Segment? {
+    func segment(before time: CMTime) -> Segment? {
         guard !samples.isEmpty, time > origin else { return nil }
         let offset = CMTimeConvertScale(
             time - origin,
@@ -107,23 +109,40 @@ struct SegmentedAudio {
             method: .roundTowardPositiveInfinity
         )
         let count = min(Int(offset.value), samples.count)
-        guard count > segmenter.maximumSamples else { return removeFirst(count) }
-        return removeFirst(
-            samples[..<count].withUnsafeBufferPointer { segmenter.boundary(in: $0) }
-        )
+        guard count > segmenter.maximumSamples else { return first(count) }
+        return first(samples[..<count].withUnsafeBufferPointer { segmenter.boundary(in: $0) })
+    }
+
+    /// Removes the samples of a segment that `completeSegment()` or `segment(before:)`
+    /// returned, when no other change came between.
+    mutating func remove(_ segment: Segment) {
+        precondition(segment.range.start == origin && segment.samples.count <= samples.count)
+        samples.removeFirst(segment.samples.count)
+        origin = segment.range.end
+    }
+
+    /// Removes and returns the first complete segment, or returns `nil`.
+    mutating func removeCompleteSegment() -> Segment? {
+        guard let segment = completeSegment() else { return nil }
+        remove(segment)
+        return segment
+    }
+
+    /// Removes and returns the first segment before a time, or returns `nil`.
+    mutating func removeSegment(before time: CMTime) -> Segment? {
+        guard let segment = segment(before: time) else { return nil }
+        remove(segment)
+        return segment
     }
 
     /// Discards every sample.
     mutating func removeAll() { samples = [] }
 
-    private mutating func removeFirst(_ count: Int) -> Segment {
-        let segment = Segment(
+    private func first(_ count: Int) -> Segment {
+        Segment(
             samples: Array(samples[..<count]),
             range: CMTimeRange(start: origin, duration: Self.time(count))
         )
-        samples.removeFirst(count)
-        origin = segment.range.end
-        return segment
     }
 
     static func time(_ samples: Int) -> CMTime {

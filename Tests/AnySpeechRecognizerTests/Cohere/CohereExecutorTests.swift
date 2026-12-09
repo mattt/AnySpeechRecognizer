@@ -184,6 +184,38 @@ struct CohereExecutorTests {
         #expect(engine.frameCounts == [800, 400, 400])
     }
 
+    /// A finalization that is cancelled while it decodes keeps its samples,
+    /// so that a later finalization through the same time publishes the transcript once.
+    @Test func keepsTheSamplesOfACancelledDecoding() async throws {
+        let engine = T.engine("Well um")
+        let executor = try await executor(engine)
+        let received = Received()
+        let sink = SpeechRecognitionResultSink(
+            publish: { result in received.results.withLock { $0.append(result) } },
+            volatile: { _ in }
+        )
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        }
+        let audio = try buffer(T.noise(count: 48_000), start: 0)
+        try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
+        await eventually { await executor.inputEnd == audio.endTime }
+
+        engine.willPredict = { withUnsafeCurrentTask { $0?.cancel() } }
+        await #expect(throws: CancellationError.self) {
+            try await executor.finalize(through: audio.endTime)
+        }
+        #expect(received.all.isEmpty)
+
+        engine.willPredict = nil
+        try await executor.finalize(through: audio.endTime)
+        branch.finish()
+        try await analysis.value
+        #expect(received.texts == ["Well um"])
+        #expect(received.all.map(\.range) == [CMTimeRange(start: .zero, end: audio.endTime)])
+    }
+
     /// Segments with an empty transcript publish nothing.
     @Test func publishesNothingForSilence() async throws {
         let received = try await run(

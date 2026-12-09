@@ -13,6 +13,8 @@ final class FakeCohereEngine: CohereInferenceEngine, @unchecked Sendable {
     let configuration: CohereModelConfiguration
     let scripts: [[Int]]
     var endless: Int?
+    /// Runs before each prediction, such as to cancel the task that decodes.
+    var willPredict: (() -> Void)?
     /// The tokens of each segment's sequence.
     private(set) var sequences: [[Int]] = []
     /// The valid frame count of each segment.
@@ -33,6 +35,7 @@ final class FakeCohereEngine: CohereInferenceEngine, @unchecked Sendable {
     }
 
     func predict(after token: Int) throws -> Int {
+        willPredict?()
         sequences[sequences.count - 1].append(token)
         let sequence = sequences.last!
         precondition(sequence.count <= configuration.contextLength)
