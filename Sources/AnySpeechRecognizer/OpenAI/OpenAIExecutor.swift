@@ -34,6 +34,8 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
     private var prompt: String?
     /// The last character of the latest published text, for spacing between results.
     private var lastCharacter: Character?
+    /// Whether the latest response ended with whitespace, which separates it from the next.
+    private var endsWithSeparator = false
     /// The uploads that have not finished, in source order.
     private var uploads: [Upload] = []
     /// The latest upload, which the next one waits for.
@@ -217,11 +219,22 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
             timesWords: timesWords
         )
         guard !cancelled, let results else { throw CancellationError() }
-        let text = transcription.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let first = text.first else { return }
+        let response = transcription.text
+        let text = response.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = text.first, let last = text.last else {
+            // A response of whitespace alone still separates the texts around it.
+            if !response.isEmpty { endsWithSeparator = true }
+            return
+        }
+        // A separator that a response sends at the boundary is kept;
+        // otherwise, texts are separated unless the boundary is in an unspaced script.
         let separated =
-            lastCharacter.map { QwenExecutor.needsSpace(between: $0, and: first) } ?? false
-        lastCharacter = text.last
+            lastCharacter.map { previous in
+                endsWithSeparator || response.first?.isWhitespace == true
+                    || !(OpenAIWordTiming.isUnspaced(previous) || OpenAIWordTiming.isUnspaced(first))
+            } ?? false
+        lastCharacter = last
+        endsWithSeparator = response.last?.isWhitespace == true
         var attributed = AttributedString(separated ? " " : "")
         attributed += OpenAIWordTiming.attributedText(
             text,

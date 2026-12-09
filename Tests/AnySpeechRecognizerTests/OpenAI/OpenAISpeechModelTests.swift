@@ -350,6 +350,30 @@ struct OpenAISpeechModelTests {
         #expect(texts(results) == ["First.", " Second."])
     }
 
+    /// The combined transcript of three responses.
+    func combinedTranscript(_ responses: [String]) async throws -> String {
+        let server = OpenAIStubServer()
+        for text in responses {
+            server.enqueueJSON(String(decoding: try JSONEncoder().encode(["text": text]), as: UTF8.self))
+        }
+        let results = try await transcribe(
+            model(server),
+            responses.indices.map { input(frames: 16_000, start: seconds(5 * Double($0))) }
+        )
+        #expect(server.requests.count == responses.count)
+        return texts(results).joined()
+    }
+
+    /// A space that a response sends at the boundary separates the words around it,
+    /// and without one, words are separated unless the boundary is in a script
+    /// that writes words without spaces. Full-width Latin letters are spaced.
+    @Test func separatesWordsBetweenResponses() async throws {
+        #expect(try await combinedTranscript(["ＦＯＯ ", " ＢＡＲ", "ＢＡＺ"]) == "ＦＯＯ ＢＡＲ ＢＡＺ")
+        #expect(try await combinedTranscript(["one ", "two", "three."]) == "one two three.")
+        #expect(try await combinedTranscript(["今日は", "いい天気", "です。"]) == "今日はいい天気です。")
+        #expect(try await combinedTranscript(["สวัสดี", "ครับ", " ok"]) == "สวัสดีครับ ok")
+    }
+
     // MARK: - Segments
 
     /// Long input is cut at quiet points into one request and one result per segment,
