@@ -43,7 +43,7 @@ struct CohereRecognizerTests {
         var samples = T.noise(count: reference.seconds * CohereSegmenter.sampleRate)[...]
         var lengths: [Int] = []
         while samples.count > CohereSegmenter.maximumSamples {
-            lengths.append(samples.withUnsafeBufferPointer { CohereSegmenter.boundary(in: $0) })
+            lengths.append(samples.withUnsafeBufferPointer { CohereSegmenter.segmenter.boundary(in: $0) })
             samples = samples.dropFirst(lengths.last!)
         }
         #expect(lengths + [samples.count] == reference.lengths)
@@ -52,7 +52,7 @@ struct CohereRecognizerTests {
     @Test func leavesNoShortSegment() {
         for seconds in [35.1, 36, 38, 39] {
             let samples = T.noise(count: Int(seconds * 16_000))
-            let cut = samples.withUnsafeBufferPointer { CohereSegmenter.boundary(in: $0) }
+            let cut = samples.withUnsafeBufferPointer { CohereSegmenter.segmenter.boundary(in: $0) }
             #expect(cut <= CohereSegmenter.maximumSamples)
             #expect(samples.count - cut >= CohereSegmenter.minimumSamples)
         }
@@ -63,7 +63,7 @@ struct CohereRecognizerTests {
     func splitsIntoLongParts(seconds: Int) {
         // Equal energies, of which the first is the quietest.
         let samples = [Float](repeating: 0, count: seconds * 16_000)
-        let middle = samples.withUnsafeBufferPointer { CohereSegmenter.middle(of: $0) }
+        let middle = samples.withUnsafeBufferPointer { CohereSegmenter.segmenter.middle(of: $0) }
         #expect(middle >= CohereSegmenter.minimumSamples)
         #expect(samples.count - middle >= CohereSegmenter.minimumSamples)
     }

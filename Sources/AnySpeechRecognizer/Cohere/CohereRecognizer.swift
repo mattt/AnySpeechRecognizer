@@ -99,54 +99,23 @@ final class CohereRecognizer {
     }
 }
 
-/// Chooses where to split long audio into segments, as the feature extractor in transformers
-/// does: where the quietest 100 ms of the last 5 of 35 seconds starts.
+/// Where Cohere Transcribe cuts long audio into segments, as the feature extractor in
+/// transformers does: where the quietest 100 ms of the last 5 of 35 seconds starts.
 enum CohereSegmenter {
-    static let sampleRate = 16_000
+    static let sampleRate = AudioSegmenter.sampleRate
     /// The longest segment.
     static let maximumSamples = 35 * sampleRate
-    /// How much of the end of the longest segment is searched for a quiet point.
-    static let searchSamples = 5 * sampleRate
     /// The length of the windows whose loudness is compared.
-    static let windowSamples = sampleRate / 10
+    static let windowSamples = AudioSegmenter.windowSamples
     /// The shortest segment that a cut leaves. The model card advises against automatic
     /// language identification on shorter clips.
     static let minimumSamples = 4 * sampleRate
     /// The shortest segment that is split when its transcript does not fit the context.
     static let splitSamples = 2 * minimumSamples
-
-    /// The sample at which to end the first segment of audio that is longer than one segment.
-    static func boundary(in samples: UnsafeBufferPointer<Float>) -> Int {
-        let end = min(maximumSamples, samples.count - minimumSamples)
-        return quietest(in: samples, range: end - searchSamples ..< end)
-    }
-
-    /// The sample at which to split a segment of at least `splitSamples` in two: a quiet point
-    /// in the middle half that leaves `minimumSamples` on both sides.
-    static func middle(of samples: UnsafeBufferPointer<Float>) -> Int {
-        let start = max(samples.count / 4, minimumSamples)
-        let end = min(samples.count * 3 / 4, samples.count - minimumSamples)
-        return quietest(in: samples, range: start ..< end)
-    }
-
-    /// The start of the window with the least energy in a range, or the middle of a short range.
-    static func quietest(in samples: UnsafeBufferPointer<Float>, range: Range<Int>) -> Int {
-        guard range.count > windowSamples else { return (range.lowerBound + range.upperBound) / 2 }
-        var quietest = range.lowerBound
-        var least = Float.infinity
-        for start in stride(
-            from: range.lowerBound,
-            to: range.upperBound - windowSamples,
-            by: windowSamples
-        ) {
-            let energy = samples[start ..< start + windowSamples].reduce(0) { $0 + $1 * $1 }
-            if energy < least {
-                least = energy
-                quietest = start
-            }
-        }
-        return quietest
-    }
+    static let segmenter = AudioSegmenter(
+        maximumSamples: maximumSamples,
+        minimumSamples: minimumSamples
+    )
 }
 
 /// The noise that the feature extractor in transformers adds to samples: PyTorch's normally
