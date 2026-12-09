@@ -189,6 +189,10 @@ and waits for cleanup.
 The active input operation throws `CancellationError`.
 If the session already failed, it keeps the original error.
 
+When a session fails, each module's results end with the error.
+A consumer first reads the results that the module published before the failure,
+and then receives the error.
+
 ### Differences from Apple's Speech framework
 
 The package has its own analyzer, module, and result types that match Apple's,

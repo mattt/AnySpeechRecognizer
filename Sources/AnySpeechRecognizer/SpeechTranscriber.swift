@@ -155,6 +155,8 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
     /// The buffer holds at most 256 results and 4 MiB of UTF-8 text.
     /// An unread volatile result is replaced when a newer result supersedes it.
     /// Final results are never dropped; overflow fails the session instead.
+    /// When the session fails, the sequence delivers the results that are already published
+    /// and then throws the error.
     /// If iteration stops early, explicitly cancel the analyzer.
     public var results: Results { Results(channel: channel) }
 
