@@ -195,6 +195,20 @@ struct QwenExecutorTests {
         #expect(QwenExecutor.join("ｺﾝﾆﾁﾊ", "ｾｶｲ") == "ｺﾝﾆﾁﾊｾｶｲ")
     }
 
+    /// Full-width sentence punctuation and brackets are not spaced;
+    /// full-width symbols, such as mathematical and currency signs, are spaced.
+    @Test func spacesFullWidthSymbolsButNotPunctuation() {
+        for punctuation in "！＂＇（），．：；？［］｛｝｟｠｡｢｣､･" {
+            #expect(TextSpacing.isUnspaced(punctuation), "\(punctuation)")
+        }
+        for symbol in "＃＄％＆＊＋－／＜＝＞＠＼＾＿｀｜～￠￡￥" {
+            #expect(!TextSpacing.isUnspaced(symbol), "\(symbol)")
+        }
+        #expect(QwenExecutor.join("Ａ", "＋") == "Ａ ＋")
+        #expect(QwenExecutor.join("＋", "Ｂ") == "＋ Ｂ")
+        #expect(QwenExecutor.join("你好，", "world") == "你好，world")
+    }
+
     /// Volatile and fast results, word timing, confidence, and dictation fail preparation
     /// before the executor loads models.
     @Test(arguments: [

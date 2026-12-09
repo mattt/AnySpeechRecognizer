@@ -36,6 +36,14 @@ import Speech
 /// A cancelled finalization stops waiting, but the request continues,
 /// so that each segment is sent once.
 ///
+/// The model trims the whitespace around each segment's text and separates
+/// the results of adjacent segments with one space.
+/// It adds no space when either character at the boundary is in a script
+/// that writes words without spaces (Chinese, Japanese, Thai, Lao, Khmer, Myanmar, or Tibetan),
+/// or is Chinese or Japanese punctuation, including full-width sentence punctuation,
+/// quotation marks, and brackets: `你好！` and `Hello` give `你好！Hello`.
+/// Full-width Latin letters, digits, and symbols are spaced: `Ａ`, `＋`, and `Ｂ` give `Ａ ＋ Ｂ`.
+///
 /// The attribute option `audioTimeRange` asks the server for `verbose_json`
 /// with word times, and puts each word's time on the matching run of the result's text.
 /// Not every model supports that format; according to OpenAI's API reference,
