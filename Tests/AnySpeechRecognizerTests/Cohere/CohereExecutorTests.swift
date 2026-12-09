@@ -202,10 +202,10 @@ struct CohereExecutorTests {
         try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
         await eventually { await executor.inputEnd == audio.endTime }
 
+        // The finalization runs in its own task, so that cancelling it leaves the test's task running.
         engine.willPredict = { withUnsafeCurrentTask { $0?.cancel() } }
-        await #expect(throws: CancellationError.self) {
-            try await executor.finalize(through: audio.endTime)
-        }
+        let cancelled = Task { try await executor.finalize(through: audio.endTime) }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
         #expect(received.all.isEmpty)
 
         engine.willPredict = nil
