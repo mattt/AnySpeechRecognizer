@@ -231,7 +231,7 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         let separated =
             lastCharacter.map { previous in
                 endsWithSeparator || response.first?.isWhitespace == true
-                    || !(OpenAIWordTiming.isUnspaced(previous) || OpenAIWordTiming.isUnspaced(first))
+                    || TextSpacing.needsSpace(between: previous, and: first)
             } ?? false
         lastCharacter = last
         endsWithSeparator = response.last?.isWhitespace == true
@@ -432,27 +432,7 @@ enum OpenAIWordTiming {
         let before = text[text.index(before: index)]
         let after = text[index]
         guard isWordCharacter(before), isWordCharacter(after) else { return true }
-        return isUnspaced(before) || isUnspaced(after)
-    }
-
-    /// Whether a character is in a script that writes words without spaces between them:
-    /// Chinese, Japanese, Thai, Lao, Khmer, Myanmar, or Tibetan.
-    static func isUnspaced(_ character: Character) -> Bool {
-        character.unicodeScalars.contains { scalar in
-            switch scalar.value {
-            case 0x0E00 ... 0x0EFF,  // Thai and Lao
-                0x0F00 ... 0x0FFF,  // Tibetan
-                0x1000 ... 0x109F, 0xAA60 ... 0xAA7F, 0xA9E0 ... 0xA9FF,  // Myanmar
-                0x1780 ... 0x17FF, 0x19E0 ... 0x19FF,  // Khmer
-                0x3000 ... 0x303F,  // CJK symbols and punctuation
-                0x3040 ... 0x30FF, 0x31F0 ... 0x31FF,  // Hiragana and katakana
-                0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF,  // CJK ideographs
-                0x20000 ... 0x323AF,
-                0xFF66 ... 0xFF9F:  // Half-width katakana
-                true
-            default: false
-            }
-        }
+        return TextSpacing.isUnspaced(before) || TextSpacing.isUnspaced(after)
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {
