@@ -193,7 +193,10 @@ When a session fails, the results of each module that are still open end with th
 A consumer first reads the results that are still in the buffer,
 and then receives the error once.
 After the error, the iterator returns `nil`.
-Results that ended before the failure stay ended without an error,
+The first end that a module's results record is final.
+Results that ended with an error deliver that error,
+also to a consumer that starts to read after the end.
+Results that ended without an error stay that way when the session fails later,
 for example when a module finishes and its backend then fails while it shuts down.
 
 ### Differences from Apple's Speech framework
