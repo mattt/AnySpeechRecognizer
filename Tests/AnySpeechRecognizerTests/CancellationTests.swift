@@ -140,32 +140,33 @@ import Testing
 {
     await expectNoDeadlock {
         let work = SharedPreparation<Int>(retainValue: false)
-        let release = Mutex(false)
+        // The work waits suspended, so that it holds no cooperative thread
+        // while the test starts the race.
+        let release = Latch()
         let waiting = Task {
             try await work.value {
-                // The work polls without suspending so that it completes
-                // as soon as the race starts.
-                while !release.withLock({ $0 }) {}
+                await release.wait()
                 return 42
             }
         }
-        while work.waiterCount == 0 { await Task.yield() }
+        while work.waiterCount == 0 || !release.hasWaiter { await Task.yield() }
         // Completion takes longer to reach the lock than cancellation does,
         // so cancellation starts after a short delay of a random length.
-        let delay = Int.random(in: 0 ..< 400)
+        let delay = Int.random(in: 0 ..< 4_000)
         await race(
             {
-                for _ in 0 ..< delay { _ = release.withLock { $0 } }
+                for _ in 0 ..< delay { _ = release.hasWaiter }
                 waiting.cancel()
             },
-            { release.withLock { $0 = true } }
+            { release.open() }
         )
         _ = await waiting.result
     }
 }
 
-/// A wait on a signal that already failed, or that was already waited on,
-/// completes at once; cancellation that arrives at the same time must not deadlock with it.
+/// A wait on a signal that already failed completes at once,
+/// and a wait on an idle signal suspends until cancellation ends it.
+/// Cancellation that arrives at the same time as either wait must not deadlock with it.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async {
     await expectNoDeadlock {

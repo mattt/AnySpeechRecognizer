@@ -263,22 +263,57 @@ func eventually(
 /// - Returns: The operation's result, or `nil` when it did not finish in time.
 ///   The function does not wait for an operation that did not finish,
 ///   so that a loop that never suspends cannot hang the test.
+///   A dispatch timer measures the limit, so the wait itself holds no cooperative thread.
 func finishing<T: Sendable>(
     within limit: Duration,
     _ operation: @escaping @Sendable () async throws -> T
 ) async -> Result<T, any Error>? {
-    let outcome = Mutex<Result<T, any Error>?>(nil)
-    Task.detached {
-        let result: Result<T, any Error>
-        do { result = .success(try await operation()) } catch { result = .failure(error) }
-        outcome.withLock { $0 = result }
+    let waiter = Mutex<CheckedContinuation<Result<T, any Error>?, Never>?>(nil)
+    return await withCheckedContinuation { continuation in
+        waiter.withLock { $0 = continuation }
+        let settle: @Sendable (Result<T, any Error>?) -> Void = { result in
+            waiter.withLock { waiter in
+                defer { waiter = nil }
+                return waiter
+            }?.resume(returning: result)
+        }
+        Task.detached {
+            do { settle(.success(try await operation())) } catch { settle(.failure(error)) }
+        }
+        let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { settle(nil) }
     }
-    let deadline = ContinuousClock.now + limit
-    while ContinuousClock.now < deadline {
-        if let result = outcome.withLock({ $0 }) { return result }
-        try? await Task.sleep(for: .milliseconds(5))
+}
+
+/// A gate that a task waits at without holding a thread, and that any thread can open.
+///
+/// The wait ignores cancellation, so that only ``open()`` releases the waiting task.
+final class Latch: Sendable {
+    private struct State {
+        var isOpen = false
+        var waiter: CheckedContinuation<Void, Never>?
     }
-    return outcome.withLock { $0 }
+    private let state = Mutex(State())
+
+    var hasWaiter: Bool { state.withLock { $0.waiter != nil } }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let isOpen = state.withLock { state in
+                if !state.isOpen { state.waiter = continuation }
+                return state.isOpen
+            }
+            if isOpen { continuation.resume() }
+        }
+    }
+
+    func open() {
+        state.withLock { state in
+            state.isOpen = true
+            defer { state.waiter = nil }
+            return state.waiter
+        }?.resume()
+    }
 }
 
 /// Runs two calls at the same time on dispatch threads and returns when both have returned.
