@@ -15,9 +15,10 @@ struct Status: CancellableCommand {
     @OptionGroup(title: "Diarization Options") var diarizer: DiarizerOptions
 
     @concurrent func execute() async throws {
+        let options = model
         let model = model.model()
         let request = SpeechRecognitionRequest.transcription(
-            .init(reportingOptions: results.reportingOptions)
+            .init(reportingOptions: options.reportingOptions(results))
         )
         print(String(describing: await model.availability(for: request)))
         if let diarizer = diarizer.diarizer(live: results.live) {

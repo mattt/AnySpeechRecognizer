@@ -65,9 +65,19 @@ struct ModelOptions: ParsableArguments {
     )
     var modelName: String?
 
+    @Flag(
+        help: """
+            Ask an OpenAI-compatible server for word times (verbose_json), \
+            which not every model supports.
+            """
+    )
+    var wordTimes = false
+
     func validate() throws {
-        if backend != .openai, baseURL != nil || modelName != nil {
-            throw ValidationError("--base-url and --model apply only to --backend openai.")
+        if backend != .openai, baseURL != nil || modelName != nil || wordTimes {
+            throw ValidationError(
+                "--base-url, --model, and --word-times apply only to --backend openai."
+            )
         }
         switch backend {
         case .apple:
@@ -104,6 +114,25 @@ struct ModelOptions: ParsableArguments {
                 throw ValidationError("--base-url must be an http or https URL.")
             }
         }
+    }
+
+    /// The transcriber's reporting options.
+    /// An OpenAI-compatible server gives only final results, one per segment,
+    /// so `--live` reads blocks from it without asking for volatile results.
+    func reportingOptions(_ results: ResultOptions) -> Set<SpeechTranscriber.ReportingOption> {
+        var options = results.reportingOptions
+        if backend == .openai { options.remove(.volatileResults) }
+        return options
+    }
+
+    /// The transcriber's attribute options: word times from a local model that reports them,
+    /// and from an OpenAI-compatible server only with `--word-times`.
+    func attributeOptions(for model: any SpeechRecognitionModel)
+        -> Set<SpeechTranscriber.ResultAttributeOption>
+    {
+        if backend == .openai { return wordTimes ? [.audioTimeRange] : [] }
+        let timing = model.capabilities.transcription?.attributeOptions.contains(.audioTimeRange)
+        return timing == true ? [.audioTimeRange] : []
     }
 
     func model() -> any SpeechRecognitionModel {
@@ -144,7 +173,7 @@ struct ResultOptions: ParsableArguments {
     @Flag(
         help: """
             Request volatile results, as for live audio; transcribe and evaluate read the file \
-            in 100 ms blocks.
+            in 100 ms blocks. With --backend openai, results stay final, one per segment.
             """
     )
     var live = false

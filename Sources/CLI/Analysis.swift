@@ -25,6 +25,7 @@ struct Analysis {
         json: Bool,
         cacheState: String
     ) async throws -> Analysis {
+        let options = model
         let model = model.model()
         let diarizer = diarizer.diarizer(live: results.live)
         let file: AVAudioFile
@@ -39,12 +40,10 @@ struct Analysis {
             frames: file.length,
             durationSeconds: Double(file.length) / file.processingFormat.sampleRate
         )
-        // Request word timing from models that report it; Qwen3-ASR reports none.
-        let timing = model.capabilities.transcription?.attributeOptions.contains(.audioTimeRange)
         let transcriber = SpeechTranscriber(
             model: model,
-            reportingOptions: results.reportingOptions,
-            attributeOptions: timing == true ? [.audioTimeRange] : []
+            reportingOptions: options.reportingOptions(results),
+            attributeOptions: options.attributeOptions(for: model)
         )
         let modules: [any SpeechModule] = [transcriber] + (diarizer.map { [$0] } ?? [])
         let analyzer = SpeechAnalyzer(modules: modules)
