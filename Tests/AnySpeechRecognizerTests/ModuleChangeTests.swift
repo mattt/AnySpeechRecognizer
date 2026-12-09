@@ -48,3 +48,37 @@ import Testing
     #expect(texts(results.2) == ["Added."])
     #expect(await analyzer.state == .finished)
 }
+
+/// When one module fails to prepare, cleanup cancels every executor of the session,
+/// including one that prepared without an error.
+@Test(.timeLimit(.minutes(1))) func aPreparationFailureCancelsEveryExecutor() async throws {
+    let prepared = FakeExecutor()
+    let failing = FakeExecutor(preparationError: .backend)
+    let analyzer = SpeechAnalyzer(
+        modules: [prepared, failing].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    )
+    let error = await #expect(throws: SpeechRecognitionError.self) {
+        try await analyzer.prepareToAnalyze(in: nil)
+    }
+    #expect(error?.underlyingError as? TestFailure == .backend)
+    #expect(await analyzer.state == .failed)
+    await analyzer.cancelAndFinishNow()
+    #expect(await prepared.prepareCount == 1)
+    #expect(await prepared.cancelCount == 1)
+    #expect(await failing.cancelCount == 1)
+}
+
+/// The same holds when a module that `setModules` adds to a prepared session fails to prepare.
+@Test(.timeLimit(.minutes(1))) func aFailureToPrepareAnAddedModuleCancelsItsExecutor() async throws {
+    let first = FakeExecutor()
+    let failing = FakeExecutor(preparationError: .backend)
+    let transcribers = [first, failing].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
+    try await analyzer.prepareToAnalyze(in: nil)
+    await #expect(throws: SpeechRecognitionError.self) {
+        try await analyzer.setModules(transcribers)
+    }
+    await analyzer.cancelAndFinishNow()
+    #expect(await first.cancelCount == 1)
+    #expect(await failing.cancelCount == 1)
+}

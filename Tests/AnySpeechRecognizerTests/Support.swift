@@ -51,6 +51,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
     /// Holds finalization until a test opens it; cancellation does not open it.
     let finalizeGate: Gate?
     let backendError: TestFailure?
+    let preparationError: TestFailure?
     let finalizationError: TestFailure?
     private var pending: [SpeechRecognitionResult]
     private var deferred: [SpeechRecognitionResult]
@@ -71,6 +72,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
         analyzeGate: Gate? = nil,
         finalizeGate: Gate? = nil,
         backendError: TestFailure? = nil,
+        preparationError: TestFailure? = nil,
         finalizationError: TestFailure? = nil
     ) {
         self.pending = snapshots
@@ -79,6 +81,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
         self.analyzeGate = analyzeGate
         self.finalizeGate = finalizeGate
         self.backendError = backendError
+        self.preparationError = preparationError
         self.finalizationError = finalizationError
     }
 
@@ -92,6 +95,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
         await prepareEntered.open()
         await prepareGate?.wait()
         try Task.checkCancellation()
+        if let preparationError { throw preparationError }
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {

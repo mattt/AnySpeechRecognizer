@@ -336,8 +336,8 @@ public final actor SpeechAnalyzer {
             }
         }
         let context = contextValue
+        // If preparation throws, these engines stay here until cleanup cancels them.
         preparingEngines = engines.map(\.0)
-        defer { preparingEngines.removeAll() }
         let prepared = try await withThrowingTaskGroup(
             of: (Int, AVAudioFormat).self,
             returning: [(Int, AVAudioFormat)].self
@@ -372,6 +372,7 @@ public final actor SpeechAnalyzer {
             }
             slots.append(Slot(engine: engine, input: input, run: run, moduleIDs: ids))
         }
+        preparingEngines.removeAll()
     }
 
     // MARK: Input
