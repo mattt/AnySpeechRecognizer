@@ -667,6 +667,24 @@ private let customOptions = SpeechAnalyzer.Options(priority: .userInitiated, mod
     #expect(untypedDiarization(diarizationRequest, preparationFormat, nil).options == nil)
 }
 
+/// The README's custom provider is the fixture that `mise run test:compatibility` compiles
+/// and runs, so that the example cannot stop compiling or regress without a failure.
+@Test func readmeCustomProviderMatchesItsCompiledFixture() throws {
+    let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let readme = try String(contentsOf: root.appending(path: "README.md"), encoding: .utf8)
+    let fixture = try String(
+        contentsOf: root.appending(path: "Tests/Fixtures/PackageOnly/CustomProvider.swift"),
+        encoding: .utf8
+    )
+    let end = try #require(fixture.range(of: "\n// The README's example ends here."))
+    // The fixture's driver needs one more import than the example.
+    let example = fixture[..<end.lowerBound]
+        .replacingOccurrences(of: "import Synchronization\n", with: "")
+    #expect(example.contains("actor ExampleExecutor"))
+    #expect(readme.contains("```swift\n" + example + "```"))
+}
+
 /// Reports one volatile result for each buffer, as the README's example provider does.
 private actor PlaceholderExecutor: SpeechRecognitionExecutor {
     func prepare(

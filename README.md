@@ -638,7 +638,8 @@ struct ExampleModel: SpeechRecognitionModel {
         let progress = Progress(totalUnitCount: 1)
         return AssetInstallationRequest(progress: progress) {
             try FileManager.default.createDirectory(
-                at: weights.deletingLastPathComponent(), withIntermediateDirectories: true
+                at: weights.deletingLastPathComponent(),
+                withIntermediateDirectories: true
             )
             try Data().write(to: weights)
             progress.completedUnitCount = 1
@@ -657,7 +658,9 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
     }
 
     func prepare(
-        request: SpeechRecognitionRequest, format: AVAudioFormat, context: AnalysisContext
+        request: SpeechRecognitionRequest,
+        format: AVAudioFormat,
+        context: AnalysisContext
     ) async throws {
         try await prepare(.init(request: request, audioFormat: format, context: context))
     }
@@ -678,7 +681,9 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
         guard let results, time > finalized else { return }
         let range = CMTimeRange(start: finalized, end: min(time, consumed))
         finalized = range.end
-        results.setVolatileRange(nil)
+        // Audio that is consumed but not finalized stays volatile.
+        let pending = CMTimeRange(start: finalized, end: consumed)
+        results.setVolatileRange(pending.isEmpty ? nil : pending)
         try await publish(
             .init(text: "Final text. ", range: range, resultsFinalizationTime: range.end)
         )
