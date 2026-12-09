@@ -283,6 +283,29 @@ final class AudioBranch: Sendable {
         for waiter in waiters { resumptions.resume(waiter.continuation, with: .failure(error)) }
     }
 
+    /// Fails the waits for source input after a time, or every wait when the time is `nil`.
+    private static func failWaiters(
+        after end: CMTime?,
+        in state: inout State,
+        _ resumptions: inout Resumptions
+    ) {
+        let unreachable = state.waiters.filter { waiter in end.map { $0 < waiter.time } ?? true }
+        state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
+        for waiter in unreachable {
+            resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
+        }
+    }
+
+    /// Fails the waits for source input after the end of input, without ending input.
+    ///
+    /// The caller knows that no input arrives after `end`, or at all when `end` is `nil`.
+    /// The waits end with `CancellationError`, as they do when input ends.
+    func failWaits(after end: CMTime?) {
+        withState { state, resumptions in
+            Self.failWaiters(after: end, in: &state, &resumptions)
+        }
+    }
+
     /// Waits until the consumer has pulled source input through a time.
     /// - Throws: `CancellationError` if input ends first.
     func waitUntilPulled(through time: CMTime) async throws {
@@ -388,13 +411,7 @@ final class AudioBranch: Sendable {
                     break
                 }
             }
-            let unreachable = state.waiters.filter { waiter in
-                end.map { $0 < waiter.time } ?? true
-            }
-            state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
-            for waiter in unreachable {
-                resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
-            }
+            Self.failWaiters(after: end, in: &state, &resumptions)
         }
     }
 }

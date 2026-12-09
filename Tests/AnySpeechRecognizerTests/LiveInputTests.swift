@@ -232,3 +232,42 @@ private actor Ranges {
     #expect(try await results.value.isEmpty)
     await eventually { await executor.cancelCount == 1 }
 }
+
+/// Finishing through the end of input does not wait behind an earlier finalization
+/// whose audio never arrives; that finalization ends with `CancellationError`.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func finishingThroughEndOfInputEndsAFinalizationOfAudioThatNeverArrives(diarization: Bool)
+    async throws
+{
+    let executor = FakeExecutor()
+    let diarizationExecutor = FakeDiarizationExecutor()
+    let module: any SpeechModule =
+        diarization
+        ? SpeakerDiarizer(model: FakeDiarizationModel(executor: diarizationExecutor))
+        : SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [module])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    let finalized = Task { try await analyzer.finalize(through: time(32_000)) }
+    await eventually {
+        guard let engine = await analyzer.engines.first else { return false }
+        if let engine = engine as? ExecutorEngine { return await engine.queue.count == 1 }
+        if let engine = engine as? DiarizationEngine { return await engine.queue.count == 1 }
+        return false
+    }
+    continuation.finish()
+    let finish = await finishing(within: .seconds(10)) {
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+    }
+    #expect(throws: Never.self) { try #require(finish).get() }
+    // A finish that did not return leaves the earlier finalization waiting,
+    // so the session is cancelled before the test waits for that finalization.
+    if finish == nil { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) { try await finalized.value }
+    if finish != nil {
+        #expect(await analyzer.state == .finished)
+        let times = diarization ? await diarizationExecutor.finalizeTimes : await executor.finalizeTimes
+        #expect(times == [time(16_000)])
+    }
+}
