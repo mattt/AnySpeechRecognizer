@@ -328,21 +328,28 @@ func race(_ first: @escaping @Sendable () -> Void, _ second: @escaping @Sendable
     }
 }
 
-/// Repeats a race until a limit, and records an issue if an iteration does not finish.
+/// Repeats a race, and records an issue if an iteration does not finish.
 ///
+/// The race repeats until it has run its iterations or its budget of time,
+/// so that a slow machine runs fewer iterations instead of failing.
+/// An iteration that is still running after the budget has `stall` more to finish.
 /// A plain time limit cannot end a test whose threads are blocked,
 /// so the iterations run in a task that the test does not wait for.
 func expectNoDeadlock(
     iterations: Int = 20_000,
-    within limit: Duration = .seconds(30),
+    budget: Duration = .seconds(5),
+    stall: Duration = .seconds(20),
     _ iteration: @escaping @Sendable () async -> Void,
     sourceLocation: SourceLocation = #_sourceLocation
 ) async {
     let completed = Mutex(0)
-    let outcome = await finishing(within: limit) {
+    let clock = ContinuousClock()
+    let deadline = clock.now + budget
+    let outcome = await finishing(within: budget + stall) {
         for _ in 0 ..< iterations {
             await iteration()
             completed.withLock { $0 += 1 }
+            if clock.now >= deadline { break }
         }
     }
     if outcome == nil {

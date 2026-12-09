@@ -172,19 +172,23 @@ func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async
     await expectNoDeadlock {
         let signal = FailureSignal()
         if failedFirst { signal.fail(TestFailure.backend) }
-        let release = Mutex(false)
+        // The task waits suspended, so that it holds no cooperative thread
+        // while the test starts the race.
+        let release = Latch()
         let waiting = Task {
-            // The task polls without suspending so that it waits as soon as the race starts.
-            while !release.withLock({ $0 }) {}
+            await release.wait()
             try await signal.wait()
         }
-        let delay = Int.random(in: 0 ..< 400)
+        while !release.hasWaiter { await Task.yield() }
+        // The released task takes longer to reach the signal than cancellation does,
+        // so cancellation starts after a short delay of a random length.
+        let delay = Int.random(in: 0 ..< 4_000)
         await race(
             {
-                for _ in 0 ..< delay { _ = release.withLock { $0 } }
+                for _ in 0 ..< delay { _ = release.hasWaiter }
                 waiting.cancel()
             },
-            { release.withLock { $0 = true } }
+            { release.open() }
         )
         _ = await waiting.result
     }
