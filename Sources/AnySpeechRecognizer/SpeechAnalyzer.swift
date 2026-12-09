@@ -382,7 +382,8 @@ public final actor SpeechAnalyzer {
     /// Buffers without a start time continue from the previous buffer's end.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Returns: The time of the last input sample, or `nil` if the sequence was empty.
-    /// - Throws: A configuration, audio, or backend error, or `CancellationError`.
+    /// - Throws: A configuration, audio, or backend error, or `CancellationError`
+    ///   when the session is cancelled or finishes before the sequence ends.
     public func analyzeSequence<InputSequence: AsyncSequence & Sendable>(
         _ inputSequence: InputSequence
     ) async throws -> CMTime? where InputSequence.Element == AnalyzerInput {
@@ -596,6 +597,9 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finalizes through a time and then finishes after it.
+    ///
+    /// An input operation that is still reading input then throws `CancellationError`,
+    /// although the session finishes without an error.
     /// - Parameter time: The inclusive source time.
     /// - Throws: An invalid-state or backend error, or `CancellationError`.
     public func finalizeAndFinish(through time: CMTime) async throws {
@@ -604,6 +608,9 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finishes after a time without finalizing remaining results.
+    ///
+    /// An input operation that is still reading input then throws `CancellationError`,
+    /// although the session finishes without an error.
     /// - Parameter time: The source time after which no input is analyzed.
     /// - Throws: `CancellationError` if the session ends before input reaches the time.
     public func finish(after time: CMTime) async throws {

@@ -189,6 +189,12 @@ and waits for cleanup.
 The active input operation throws `CancellationError`.
 If the session already failed, it keeps the original error.
 
+`finish(after:)` and `finalizeAndFinish(through:)` can finish a session
+while an input operation is still reading input.
+The session then finishes without an error and its state is `finished`,
+but the input operation throws `CancellationError`,
+because the analyzer reads no input after the time.
+
 When a session fails, the results of each module that are still open end with the error.
 A consumer first reads the results that are still in the buffer,
 and then receives the error once.

@@ -260,8 +260,10 @@ actor ExecutorEngine: AnalysisEngine {
         try await branch.waitUntilPulled(through: time)
         closed = true
         binding.finish(nil, false)
-        await executor.cancel()
+        // Input ends before the wait for the executor's cancellation: an executor whose
+        // analysis returns during that wait has then stopped at the end of input.
         branch.finish()
+        await executor.cancel()
         run.cancel()
         await run.value
     }

@@ -14,18 +14,28 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
 
     let held = Gate()
     let release = Gate()
+    /// Opens when the analysis loop has returned or thrown.
+    let exited = Gate()
     private let heldBuffer: Int
     private let ending: Ending
     private let releasesOnCancel: Bool
+    /// Holds each `cancel()` call open, after it has released the held buffer.
+    private let cancellationGate: Gate?
     private(set) var branch: AudioBranch?
     private(set) var handledThrough = CMTime.zero
     /// The audio handled at the start of each finalization, by time.
     private(set) var finalizations: [(time: CMTime, handled: CMTime)] = []
 
-    init(holding heldBuffer: Int, then ending: Ending = .resume, releasesOnCancel: Bool = true) {
+    init(
+        holding heldBuffer: Int,
+        then ending: Ending = .resume,
+        releasesOnCancel: Bool = true,
+        holdingCancellation cancellationGate: Gate? = nil
+    ) {
         self.heldBuffer = heldBuffer
         self.ending = ending
         self.releasesOnCancel = releasesOnCancel
+        self.cancellationGate = cancellationGate
     }
 
     func prepare(
@@ -44,6 +54,16 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
     }
 
     private func read(_ input: SpeechAnalysisInput) async throws {
+        do {
+            try await handle(input)
+        } catch {
+            await exited.open()
+            throw error
+        }
+        await exited.open()
+    }
+
+    private func handle(_ input: SpeechAnalysisInput) async throws {
         branch = input.branch
         var count = 0
         for try await buffer in input {
@@ -70,6 +90,7 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
 
     func cancel() async {
         if releasesOnCancel { await release.open() }
+        await cancellationGate?.wait()
     }
 
     var finalizedTimes: [CMTime] { finalizations.map(\.time) }
@@ -359,19 +380,54 @@ struct FinalizationTests {
         // The executor holds the second buffer, eight wait in the queue,
         // and the input operation waits to send the eleventh.
         for _ in 0 ..< 11 { continuation.yield(input(frames: 16_000)) }
-        await executor.held.wait()
+        // Every wait has a limit, so that a session that does not finish cannot stall the test.
+        try await completing { await executor.held.wait() }
         let branch = try #require(await executor.branch)
         await eventually { branch.producerCount == 1 }
 
-        let finish = await finishing(within: .seconds(10)) {
-            try await analyzer.finalizeAndFinish(through: seconds(1))
+        await #expect(throws: Never.self) {
+            try await completing { try await analyzer.finalizeAndFinish(through: seconds(1)) }
         }
-        #expect(throws: Never.self) { try #require(finish).get() }
         #expect(await analyzer.state == .finished)
-        await #expect(throws: CancellationError.self) { try await feeding.value }
-        #expect(try await collect(transcriber).isEmpty)
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await feeding.value }
+        }
+        let results = try await completing { try await collect(transcriber) }
+        #expect(results.isEmpty)
         #expect(await executor.finalizedTimes == [seconds(1)])
         continuation.finish()
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// Finishing after a time ends a module's input before it waits for the executor
+    /// to cancel. An executor whose analysis returns while its `cancel()` call is still
+    /// in progress has then stopped at the end of input, which is not a failure.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func finishingAfterATimeDoesNotFailWhileTheExecutorCancels(diarization: Bool) async throws {
+        let cancellation = Gate()
+        let executor = SteppingExecutor(
+            holding: 1,
+            then: .returnEarly,
+            holdingCancellation: cancellation
+        )
+        let module: any SpeechModule =
+            diarization
+            ? SpeakerDiarizer(model: SteppingDiarizationModel(executor: executor))
+            : SpeechTranscriber(model: SteppingModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [module])
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        try await completing { await executor.held.wait() }
+
+        let finish = Task { try await analyzer.finish(after: seconds(1)) }
+        // The analysis returns while the executor's cancellation is still in progress.
+        try await completing { await executor.exited.wait() }
+        await cancellation.open()
+        await #expect(throws: Never.self) { try await completing { try await finish.value } }
+        #expect(await analyzer.state == .finished)
+        continuation.finish()
+        await analyzer.cancelAndFinishNow()
     }
 
     /// Cancelling a finalization that is queued behind another ends its wait at once.

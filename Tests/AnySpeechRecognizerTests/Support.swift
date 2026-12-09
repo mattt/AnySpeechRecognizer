@@ -316,6 +316,20 @@ final class Latch: Sendable {
     }
 }
 
+/// An operation did not finish within its limit.
+struct TimedOut: Error {}
+
+/// Waits for an operation up to a limit.
+///
+/// - Throws: ``TimedOut`` when the operation did not finish in time, or the operation's error.
+func completing<T: Sendable>(
+    within limit: Duration = .seconds(10),
+    _ operation: @escaping @Sendable () async throws -> T
+) async throws -> T {
+    guard let outcome = await finishing(within: limit, operation) else { throw TimedOut() }
+    return try outcome.get()
+}
+
 /// Runs two calls at the same time on dispatch threads and returns when both have returned.
 ///
 /// The calls do not run on the cooperative pool, so calls that deadlock do not block it.
