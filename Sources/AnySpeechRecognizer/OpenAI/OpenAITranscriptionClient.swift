@@ -4,10 +4,27 @@ import Foundation
 struct OpenAITranscriptionClient: Sendable {
     /// The text of a segment, and its words with times in seconds from the segment's start.
     struct Transcription: Decodable, Sendable, Equatable {
+        /// A word, and its time when the server sent one that can be read.
         struct Word: Decodable, Sendable, Equatable {
             let word: String
-            let start: Double
-            let end: Double
+            let start: Double?
+            let end: Double?
+
+            init(word: String, start: Double?, end: Double?) {
+                self.word = word
+                self.start = start
+                self.end = end
+            }
+
+            /// Reads the word, which is required, and each time that is a number.
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                word = try container.decode(String.self, forKey: .word)
+                start = try? container.decode(Double.self, forKey: .start)
+                end = try? container.decode(Double.self, forKey: .end)
+            }
+
+            private enum CodingKeys: String, CodingKey { case word, start, end }
         }
 
         let text: String
@@ -21,7 +38,8 @@ struct OpenAITranscriptionClient: Sendable {
         }
 
         /// Reads the text, and the words that can be read:
-        /// a word without a valid `word`, `start`, or `end` is skipped,
+        /// a word without a `word` string is skipped,
+        /// a word whose `start` or `end` is not a number keeps its place without a time,
         /// and a `words` value that is not an array is ignored.
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)

@@ -435,7 +435,7 @@ enum OpenAIWordTiming {
                 0x3040 ... 0x30FF, 0x31F0 ... 0x31FF,  // Hiragana and katakana
                 0x3400 ... 0x4DBF, 0x4E00 ... 0x9FFF, 0xF900 ... 0xFAFF,  // CJK ideographs
                 0x20000 ... 0x323AF,
-                0xFF00 ... 0xFFEF:  // Full-width forms
+                0xFF66 ... 0xFF9F:  // Half-width katakana
                 true
             default: false
             }
@@ -459,12 +459,14 @@ enum OpenAIWordTiming {
     }
 
     /// A word's time from the segment's start, clamped to the segment,
-    /// or `nil` when its times are not finite or end before they start.
+    /// or `nil` when its times are missing, are not finite, or end before they start.
     private static func time(
         of word: OpenAITranscriptionClient.Transcription.Word,
         in duration: CMTime
     ) -> (start: CMTime, end: CMTime)? {
-        guard word.start.isFinite, word.end.isFinite, word.end >= word.start else { return nil }
+        guard let start = word.start, let end = word.end, start.isFinite, end.isFinite,
+            end >= start
+        else { return nil }
         func clamped(_ seconds: Double) -> CMTime {
             let time = CMTime(
                 seconds: seconds,
@@ -472,6 +474,6 @@ enum OpenAIWordTiming {
             )
             return min(max(time, .zero), duration)
         }
-        return (clamped(word.start), clamped(word.end))
+        return (clamped(start), clamped(end))
     }
 }

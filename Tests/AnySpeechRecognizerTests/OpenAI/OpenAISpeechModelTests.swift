@@ -961,6 +961,38 @@ struct OpenAISpeechModelTests {
         #expect(timedWords(results[1].text).isEmpty)
     }
 
+    /// A word whose time cannot be used keeps its place in the text,
+    /// so that the next word's time goes to the next word.
+    @Test func keepsThePlaceOfAWordWithoutATime() async throws {
+        let server = OpenAIStubServer()
+        server.enqueueJSON(
+            #"{"text":"go go","words":[{"word":"go","start":"bad","end":0.4},{"word":"go","start":0.5,"end":0.9}]}"#
+        )
+        let results = try await transcribe(
+            model(server),
+            attributeOptions: [.audioTimeRange],
+            [input(frames: 16_000)]
+        )
+        #expect(texts(results) == ["go go"])
+        let words = timedWords(results[0].text)
+        #expect(words.map(\.text) == ["go"])
+        #expect(words.first?.range.start == seconds(0.5))
+        let text = results[0].text
+        let second = try #require(text.characters.lastIndex(of: "g"))
+        #expect(text.runs[second].audioTimeRange?.start == seconds(0.5))
+    }
+
+    /// Full-width Latin letters and digits separate words with spaces,
+    /// so a word does not match inside them.
+    @Test func matchesFullWidthLatinWordsWhole() {
+        func matched(_ words: [String], in text: String) -> [String?] {
+            OpenAIWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
+        }
+        #expect(matched(["at"], in: "ＣＡＴ") == [nil])
+        #expect(matched(["23"], in: "１２３") == [nil])
+        #expect(matched(["cat", "at", "123"], in: "ＣＡＴ ａｔ １２３") == ["ＣＡＴ", "ａｔ", "１２３"])
+    }
+
     /// Without `audioTimeRange`, words in the answer are ignored, even unreadable ones.
     @Test func ignoresWordsWithoutTimes() async throws {
         let server = OpenAIStubServer()
