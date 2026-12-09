@@ -116,6 +116,18 @@ struct ModelOptions: ParsableArguments {
         }
     }
 
+    /// Checks that speaker turns can be printed: they need word times,
+    /// which an OpenAI-compatible server sends only with `--word-times`.
+    /// Without word times, every word would print as one turn of an unknown speaker.
+    func validateSpeakerTurns(diarize: Bool) throws {
+        guard backend == .openai, diarize, !wordTimes else { return }
+        throw ValidationError(
+            "Speaker turns with --backend openai require --word-times, "
+                + "and a server model that returns word times, such as whisper-1. "
+                + "--json writes speaker segments without word times."
+        )
+    }
+
     /// The transcriber's reporting options.
     /// An OpenAI-compatible server gives only final results, one per segment,
     /// so `--live` reads blocks from it without asking for volatile results.

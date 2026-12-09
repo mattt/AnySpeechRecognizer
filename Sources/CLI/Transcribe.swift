@@ -21,6 +21,10 @@ struct Transcribe: CancellableCommand {
     @Option(help: ArgumentHelp("Record cold/warm conditions in JSON metadata.", valueName: "label"))
     var cacheState = "unspecified"
 
+    func validate() throws {
+        if !json { try model.validateSpeakerTurns(diarize: diarizer.diarize) }
+    }
+
     @concurrent func execute() async throws {
         let analysis = try await Analysis.run(
             file,
