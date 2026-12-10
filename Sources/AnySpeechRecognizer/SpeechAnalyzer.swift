@@ -613,9 +613,12 @@ public final actor SpeechAnalyzer {
     /// The finish can interrupt an input operation that is still reading input.
     /// That operation then throws `CancellationError`, although the session finishes
     /// without an error. A module can read audio after the time before the session finishes.
-    /// If the session has received no input, it finishes at once and no module reads audio.
+    /// A session whose preparation has not started finishes at once, and no module reads audio.
+    /// A session that is preparing or prepared waits, also when it has received no input,
+    /// until every module has read through the time or the session ends.
     /// - Parameter time: The requested source time.
-    ///   A session that has received input finishes when every module has read through this time.
+    ///   A session that is preparing or prepared finishes
+    ///   when every module has read through this time.
     /// - Throws: `CancellationError` if the session ends before input reaches the time.
     public func finish(after time: CMTime) async throws {
         try await finish(finalizing: false, after: time)
