@@ -39,6 +39,11 @@ protocol AnalysisEngine: AnyObject, Sendable {
 }
 
 /// Serializes finalization requests so each waits for the previous one.
+///
+/// A cancelled request keeps its place: it still ends after the previous request,
+/// so that the next request cannot start early, but it does not run its work.
+/// A caller that must not wait for the previous request ends its own wait
+/// with ``wait(for:)``.
 struct FinalizationQueue {
     private var tail: Task<Void, any Error>?
     /// The number of requests so far, for tests.
@@ -50,11 +55,38 @@ struct FinalizationQueue {
         let previous = tail
         let task = Task {
             _ = await previous?.result
+            try Task.checkCancellation()
             try await body()
         }
         tail = task
         count += 1
         return task
+    }
+
+    /// Runs an executor's finalization, and fails the session when it throws a backend error.
+    ///
+    /// A cancelled caller has stopped waiting for the request, and the next request ignores
+    /// its result, so the request reports the failure itself.
+    static func reportingFailure(
+        to events: EngineEvents,
+        _ finalize: @Sendable () async throws -> Void
+    ) async throws {
+        do {
+            try await finalize()
+        } catch {
+            if !(error is CancellationError) { await events.fail(error) }
+            throw error
+        }
+    }
+
+    /// Waits for a request. Cancelling the caller cancels the request and ends the wait,
+    /// without waiting for the requests before it.
+    static func wait(for task: Task<Void, any Error>) async throws {
+        try await withTaskCancellationHandler {
+            try await CancellableWait.value(of: task)
+        } onCancel: {
+            task.cancel()
+        }
     }
 }
 
@@ -153,8 +185,13 @@ actor ExecutorEngine: AnalysisEngine {
             },
             volatile: { continuation.yield($0) }
         )
-        try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
-        // If analysis throws instead, the analyzer fails and ends the branch with the error.
+        do {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        } catch let error where error is CancellationError && closed {
+            // Finishing after a time cancels the executor, which can end analysis this way.
+            // That is the end that the caller asked for, not a session failure.
+        }
+        // If analysis throws another error, the analyzer fails and ends the branch with it.
         branch.consumerStopped()
     }
 
@@ -200,16 +237,15 @@ actor ExecutorEngine: AnalysisEngine {
 
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         let executor = executor
+        let events = events
         let task = queue.enqueue { [weak self] in
             try await branch.waitUntilProcessed(through: time)
             guard let self, try await self.needsFinalization(through: time) else { return }
-            try await executor.finalize(through: time)
+            try await FinalizationQueue.reportingFailure(to: events) {
+                try await executor.finalize(through: time)
+            }
         }
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        try await FinalizationQueue.wait(for: task)
     }
 
     /// - Throws: `CancellationError` if the session ended first.
@@ -227,6 +263,10 @@ actor ExecutorEngine: AnalysisEngine {
     func finishThroughEndOfInput(end: CMTime?, branch: AudioBranch, run: Task<Void, Never>)
         async throws
     {
+        // No input arrives after `end`, so a finalization of later audio cannot complete,
+        // and the finalization below would wait behind it. The branch also rejects a wait
+        // that starts later, such as one that was queued behind another.
+        branch.failWaits(after: end)
         if let end { try await finalize(through: end, branch: branch) }
         branch.finish()
         await run.value
@@ -239,8 +279,10 @@ actor ExecutorEngine: AnalysisEngine {
         try await branch.waitUntilPulled(through: time)
         closed = true
         binding.finish(nil, false)
-        await executor.cancel()
+        // Input ends before the wait for the executor's cancellation: an executor whose
+        // analysis returns during that wait has then stopped at the end of input.
         branch.finish()
+        await executor.cancel()
         run.cancel()
         await run.value
     }

@@ -16,7 +16,7 @@ actor DiarizationEngine: AnalysisEngine {
     private var branch: AudioBranch?
     private var finalization: CMTime?
     private var closed = false
-    private var queue = FinalizationQueue()
+    private(set) var queue = FinalizationQueue()
 
     init(
         binding: ModuleBinding,
@@ -94,8 +94,13 @@ actor DiarizationEngine: AnalysisEngine {
             },
             volatile: { continuation.yield($0) }
         )
-        try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
-        // If analysis throws instead, the analyzer fails and ends the branch with the error.
+        do {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink)
+        } catch let error where error is CancellationError && closed {
+            // Finishing after a time cancels the executor, which can end analysis this way.
+            // That is the end that the caller asked for, not a session failure.
+        }
+        // If analysis throws another error, the analyzer fails and ends the branch with it.
         branch.consumerStopped()
     }
 
@@ -157,16 +162,15 @@ actor DiarizationEngine: AnalysisEngine {
 
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         let executor = executor
+        let events = events
         let task = queue.enqueue { [weak self] in
             try await branch.waitUntilProcessed(through: time)
             guard let self, try await self.needsFinalization(through: time) else { return }
-            try await executor.finalize(through: time)
+            try await FinalizationQueue.reportingFailure(to: events) {
+                try await executor.finalize(through: time)
+            }
         }
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        try await FinalizationQueue.wait(for: task)
     }
 
     /// - Throws: `CancellationError` if the session ended first.
@@ -183,6 +187,10 @@ actor DiarizationEngine: AnalysisEngine {
     func finishThroughEndOfInput(end: CMTime?, branch: AudioBranch, run: Task<Void, Never>)
         async throws
     {
+        // No input arrives after `end`, so a finalization of later audio cannot complete,
+        // and the finalization below would wait behind it. The branch also rejects a wait
+        // that starts later, such as one that was queued behind another.
+        branch.failWaits(after: end)
         if let end { try await finalize(through: end, branch: branch) }
         branch.finish()
         await run.value
@@ -195,8 +203,10 @@ actor DiarizationEngine: AnalysisEngine {
         try await branch.waitUntilPulled(through: time)
         closed = true
         binding.finish(nil, false)
-        await executor.cancel()
+        // Input ends before the wait for the executor's cancellation: an executor whose
+        // analysis returns during that wait has then stopped at the end of input.
         branch.finish()
+        await executor.cancel()
         run.cancel()
         await run.value
     }

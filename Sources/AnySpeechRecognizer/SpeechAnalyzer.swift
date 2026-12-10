@@ -73,6 +73,8 @@ public final actor SpeechAnalyzer {
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    /// The number of finalizations that wait for the first input, for tests.
+    var preparationWaiterCount: Int { preparationWaiters.count }
     private let input = Mutex<Task<CMTime?, any Error>?>(nil)
 
     /// An engine with its input branch, converter, and analysis task.
@@ -380,7 +382,8 @@ public final actor SpeechAnalyzer {
     /// Buffers without a start time continue from the previous buffer's end.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Returns: The time of the last input sample, or `nil` if the sequence was empty.
-    /// - Throws: A configuration, audio, or backend error, or `CancellationError`.
+    /// - Throws: A configuration, audio, or backend error, or `CancellationError`
+    ///   when the session is cancelled, or when a finish interrupts the sequence before it ends.
     public func analyzeSequence<InputSequence: AsyncSequence & Sendable>(
         _ inputSequence: InputSequence
     ) async throws -> CMTime? where InputSequence.Element == AnalyzerInput {
@@ -469,6 +472,13 @@ public final actor SpeechAnalyzer {
         } catch {
             if let failure { throw failure }
             if state == .cancelled || Task.isCancelled { throw CancellationError() }
+            // Finishing after a time ends the modules' input under this operation.
+            // That ends the operation, but it is not a session failure.
+            if finishing, error is CancellationError,
+                slots.contains(where: { $0.input.branch.isFinished })
+            {
+                throw error
+            }
             throw await fail(error)
         }
     }
@@ -587,6 +597,10 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finalizes through a time and then finishes after it.
+    ///
+    /// The finish can interrupt an input operation that is still reading input.
+    /// That operation then throws `CancellationError`, although the session finishes
+    /// without an error. A module can read audio after the time before the session finishes.
     /// - Parameter time: The inclusive source time.
     /// - Throws: An invalid-state or backend error, or `CancellationError`.
     public func finalizeAndFinish(through time: CMTime) async throws {
@@ -595,7 +609,16 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finishes after a time without finalizing remaining results.
-    /// - Parameter time: The source time after which no input is analyzed.
+    ///
+    /// The finish can interrupt an input operation that is still reading input.
+    /// That operation then throws `CancellationError`, although the session finishes
+    /// without an error. A module can read audio after the time before the session finishes.
+    /// A session whose preparation has not started finishes at once, and no module reads audio.
+    /// A session that is preparing or prepared waits, also when it has received no input,
+    /// until every module has read through the time or the session ends.
+    /// - Parameter time: The requested source time.
+    ///   A session that is preparing or prepared finishes
+    ///   when every module has read through this time.
     /// - Throws: `CancellationError` if the session ends before input reaches the time.
     public func finish(after time: CMTime) async throws {
         try await finish(finalizing: false, after: time)
@@ -619,6 +642,8 @@ public final actor SpeechAnalyzer {
         if !prepared {
             for binding in bindings { binding.finish(nil, false) }
             state = .finished
+            // A finalization that waits for the first input cannot complete.
+            resumePreparationWaiters(throwing: CancellationError())
             return
         }
         do {

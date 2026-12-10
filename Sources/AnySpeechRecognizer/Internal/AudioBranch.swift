@@ -61,6 +61,15 @@ final class AudioBranch: Sendable {
         /// Whether the consumer has a buffer and has not asked for more input.
         var isProcessing = false
         var waiters: [Waiter] = []
+        /// Whether the producer has said that no input arrives after ``lastInputEnd``.
+        var inputIsLimited = false
+        /// The end of the last input, or `nil` when no input arrives at all.
+        var lastInputEnd: CMTime?
+
+        /// Whether no input can reach a time, because the producer sends none after its limit.
+        func isBeyondInput(_ time: CMTime) -> Bool {
+            inputIsLimited && (lastInputEnd.map { $0 < time } ?? true)
+        }
 
         func reached(_ progress: Progress, _ time: CMTime) -> Bool {
             let end = progress == .pulled ? pulledThrough : processedThrough
@@ -111,6 +120,8 @@ final class AudioBranch: Sendable {
     var pulledThrough: CMTime? { state.withLock { $0.pulledThrough } }
     /// The number of waits for the consumer, for tests.
     var waiterCount: Int { state.withLock { $0.waiters.count } }
+    /// The number of sends that wait for capacity, for tests.
+    var producerCount: Int { state.withLock { $0.producers.count } }
     /// Whether a consumer is waiting for input, for tests.
     var hasConsumer: Bool { state.withLock { $0.consumer != nil } }
     /// Whether input has ended.
@@ -281,6 +292,32 @@ final class AudioBranch: Sendable {
         for waiter in waiters { resumptions.resume(waiter.continuation, with: .failure(error)) }
     }
 
+    /// Fails the waits for source input after a time, or every wait when the time is `nil`.
+    private static func failWaiters(
+        after end: CMTime?,
+        in state: inout State,
+        _ resumptions: inout Resumptions
+    ) {
+        let unreachable = state.waiters.filter { waiter in end.map { $0 < waiter.time } ?? true }
+        state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
+        for waiter in unreachable {
+            resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
+        }
+    }
+
+    /// Records that no input arrives after `end`, or at all when `end` is `nil`,
+    /// without ending input.
+    ///
+    /// The waits for later input end with `CancellationError`, as they do when input ends,
+    /// and so does a wait for later input that starts after this call.
+    func failWaits(after end: CMTime?) {
+        withState { state, resumptions in
+            state.inputIsLimited = true
+            state.lastInputEnd = end
+            Self.failWaiters(after: end, in: &state, &resumptions)
+        }
+    }
+
     /// Waits until the consumer has pulled source input through a time.
     /// - Throws: `CancellationError` if input ends first.
     func waitUntilPulled(through time: CMTime) async throws {
@@ -307,7 +344,7 @@ final class AudioBranch: Sendable {
                         && !state.reached(.pulled, time)
                     {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
-                    } else if Task.isCancelled {
+                    } else if Task.isCancelled || state.isBeyondInput(time) {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else {
                         state.waiters.append(
@@ -386,13 +423,7 @@ final class AudioBranch: Sendable {
                     break
                 }
             }
-            let unreachable = state.waiters.filter { waiter in
-                end.map { $0 < waiter.time } ?? true
-            }
-            state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
-            for waiter in unreachable {
-                resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
-            }
+            Self.failWaiters(after: end, in: &state, &resumptions)
         }
     }
 }
