@@ -106,7 +106,9 @@ import Testing
     }
     input.cancel()
     await #expect(throws: CancellationError.self) { try await input.value }
-    #expect(await executor.cancelCount == 1)
+    // The cancellation starts cleanup in a task of its own, so the input operation
+    // can return before cleanup has cancelled the executor.
+    await eventually { await executor.cancelCount == 1 }
     #expect(await analyzer.state == .cancelled)
     #expect(try await collect(transcriber).isEmpty)
 }
