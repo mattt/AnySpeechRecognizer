@@ -56,6 +56,7 @@ public final class SpeechDetector: SpeechModule, AnalyzerModule {
             id: ObjectIdentifier(self),
             backend: .native(member),
             attach: { channel.attach() },
+            detach: { channel.detach() },
             deliver: { _ in
                 throw SpeechRecognitionError.invalidSessionState(
                     "A speech detector does not accept executor results."

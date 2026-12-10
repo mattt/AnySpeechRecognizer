@@ -287,6 +287,79 @@ func aModuleChangeReturnsWhileTheFirstPreparationIsHeld() async throws {
     await other.cancelAndFinishNow()
 }
 
+/// A module that the analyzer does not accept.
+private final class UnsupportedModule: SpeechModule {
+    struct Result: SpeechModuleResult, Sendable {
+        let range: CMTimeRange
+        let resultsFinalizationTime: CMTime
+    }
+    var results: AsyncThrowingStream<Result, any Error> { AsyncThrowingStream { $0.finish() } }
+    var availableCompatibleAudioFormats: [AVAudioFormat] { [] }
+}
+
+/// A reason for which the analyzer rejects a module change after it has claimed a module.
+enum ModuleRejection: CaseIterable, Sendable {
+    /// The change names one module twice.
+    case duplicate
+    /// The change names a module of another analyzer.
+    case otherAnalyzer
+    /// The change names a module that is not a package module.
+    case unsupported
+}
+
+/// A rejected change leaves every module as it was.
+/// A module that the change named before the one that caused the rejection is not claimed,
+/// so a later change can add it, and its results are still open.
+@Test(.timeLimit(.minutes(1)), arguments: ModuleRejection.allCases, [false, true])
+func aRejectedChangeClaimsNoModule(rejection: ModuleRejection, prepared: Bool) async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let executors = [
+        FakeExecutor(snapshots: [snapshot("First.")]),
+        FakeExecutor(snapshots: [snapshot("Second.")]),
+    ]
+    let first = SpeechTranscriber(model: FakeModel(executor: executors[0]))
+    let second = SpeechTranscriber(model: FakeModel(executor: executors[1]))
+    let foreign = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let other = SpeechAnalyzer(modules: [foreign])
+    let analyzer = SpeechAnalyzer(modules: [first])
+    if prepared { try await analyzer.prepareToAnalyze(in: nil) }
+
+    let rejected: [any SpeechModule] =
+        switch rejection {
+        case .duplicate: [first, second, second]
+        case .otherAnalyzer: [first, second, foreign]
+        case .unsupported: [first, second, UnsupportedModule()]
+        }
+    await #expect(throws: SpeechRecognitionError.self) {
+        try await completing { try await analyzer.setModules(rejected) }
+    }
+    #expect(await analyzer.state != .failed)
+    #expect(await analyzer.modules.count == 1)
+
+    let change = await finishing(within: .seconds(10)) {
+        try await analyzer.setModules([first, second])
+    }
+    #expect(throws: Never.self) { try #require(change).get() }
+    let session = await finishing(within: .seconds(10)) {
+        async let results = (collect(first), collect(second))
+        _ = try await analyzer.analyzeSequence(from: file)
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+        return try await results
+    }
+    await other.cancelAndFinishNow()
+    guard let session else {
+        Issue.record("The session did not finish.")
+        await analyzer.cancelAndFinishNow()
+        return
+    }
+    #expect(throws: Never.self) {
+        let results = try session.get()
+        #expect(texts(results.0) == ["First."])
+        #expect(texts(results.1) == ["Second."])
+    }
+}
+
 /// A replacement that is removing a module when the session is cancelled adds no module.
 /// The removal waits for the removed module's analysis, cleanup ends that analysis,
 /// and the replacement then finds the session cancelled before it creates an engine,
