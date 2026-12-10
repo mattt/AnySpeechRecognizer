@@ -20,9 +20,37 @@ final class StreamConverter {
 
     init(output: AVAudioFormat) { self.output = output }
 
+    /// The end of a segment and the frames that its flush emitted.
+    struct SegmentEnd {
+        /// The source end of the segment: the end of its last source buffer.
+        let sourceEnd: CMTime
+        let output: [TimedAudioBuffer]
+    }
+
+    /// The output of one source buffer, by segment.
+    struct Conversion {
+        /// The end of the earlier segment, when this buffer ended it.
+        var ended: SegmentEnd?
+        /// The start of a new segment, when this buffer started one.
+        var started: CMTime?
+        /// The output of this buffer, which belongs to the segment that it is part of.
+        var output: [TimedAudioBuffer] = []
+
+        /// Every output buffer, in order.
+        var buffers: [TimedAudioBuffer] { (ended?.output ?? []) + output }
+    }
+
     /// Converts one source buffer, flushing first if the format or timeline changes.
     func convert(_ source: TimedAudioBuffer) throws -> [TimedAudioBuffer] {
-        var converted: [TimedAudioBuffer] = []
+        try convertSegments(source).buffers
+    }
+
+    /// Converts one source buffer and reports the segments that its output belongs to.
+    ///
+    /// A format change or a gap ends the earlier segment, whose flush output comes first,
+    /// and starts a new segment at the buffer's start time.
+    func convertSegments(_ source: TimedAudioBuffer) throws -> Conversion {
+        var conversion = Conversion()
         let buffer = source.buffer
         if let input, let expectedStart,
             !input.isEqual(buffer.format) || source.startTime != expectedStart
@@ -32,28 +60,38 @@ final class StreamConverter {
                     "Input buffers overlap in source time."
                 )
             }
-            converted += try flush()
+            conversion.ended = try flushSegment()
         }
-        if input == nil { try configure(for: buffer.format, start: source.startTime) }
+        if input == nil {
+            try configure(for: buffer.format, start: source.startTime)
+            conversion.started = source.startTime
+        }
         expectedStart = source.endTime
-        guard buffer.frameLength > 0 else { return converted }
+        guard buffer.frameLength > 0 else { return conversion }
         if Self.matches(buffer.format, output) && rateConverter == nil && floatConverter == nil
             && intermediate == nil
         {
             emittedFrames += Int64(buffer.frameLength)
-            return converted + [source]
+            conversion.output = [source]
+            return conversion
         }
         let mixed = try mix(buffer)
         if let rateConverter {
-            converted += try resample(mixed, with: rateConverter, endOfStream: false)
+            conversion.output = try resample(mixed, with: rateConverter, endOfStream: false)
         } else {
-            converted.append(stamp(mixed))
+            conversion.output = [stamp(mixed)]
         }
-        return converted
+        return conversion
     }
 
     /// Emits frames held by the rate converter and resets the segment.
     func flush() throws -> [TimedAudioBuffer] {
+        try flushSegment()?.output ?? []
+    }
+
+    /// Emits frames held by the rate converter and ends the segment.
+    /// - Returns: The segment's end, or `nil` when no segment is open.
+    func flushSegment() throws -> SegmentEnd? {
         defer {
             input = nil
             floatConverter = nil
@@ -61,8 +99,12 @@ final class StreamConverter {
             intermediate = nil
             expectedStart = nil
         }
-        guard let rateConverter else { return [] }
-        return try resample(nil, with: rateConverter, endOfStream: true)
+        guard input != nil, let expectedStart else { return nil }
+        guard let rateConverter else { return SegmentEnd(sourceEnd: expectedStart, output: []) }
+        return SegmentEnd(
+            sourceEnd: expectedStart,
+            output: try resample(nil, with: rateConverter, endOfStream: true)
+        )
     }
 
     private static func matches(_ lhs: AVAudioFormat, _ rhs: AVAudioFormat) -> Bool {
