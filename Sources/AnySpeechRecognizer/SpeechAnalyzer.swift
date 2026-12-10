@@ -157,7 +157,7 @@ public final actor SpeechAnalyzer {
 
     /// Releasing an analyzer without finishing it ends input and closes its modules' results.
     deinit {
-        input.withLock { $0?.cancel() }
+        input.withLock { $0 }?.cancel()
         for slot in slots {
             slot.input.branch.finish(throwing: CancellationError())
             slot.run.cancel()
@@ -646,7 +646,7 @@ public final actor SpeechAnalyzer {
                 try await group.waitForAll()
             }
             try checkUsable()
-            input.withLock { $0?.cancel() }
+            input.withLock { $0 }?.cancel()
             state = .finished
         } catch {
             if let failure { throw failure }

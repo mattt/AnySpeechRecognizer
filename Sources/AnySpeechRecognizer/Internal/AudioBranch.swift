@@ -68,9 +68,39 @@ final class AudioBranch: Sendable {
         }
     }
 
+    /// Continuations taken out of the state while it is locked, to resume after it is unlocked.
+    ///
+    /// Resuming takes the waiting task's status record lock,
+    /// which a cancellation holds while its handler waits for the branch's lock.
+    private struct Resumptions {
+        private var actions: [() -> Void] = []
+
+        mutating func resume<T: Sendable>(
+            _ continuation: CheckedContinuation<T, any Error>,
+            with result: Result<T, any Error>
+        ) {
+            actions.append { continuation.resume(with: result) }
+        }
+
+        mutating func resume(_ continuation: CheckedContinuation<Void, any Error>) {
+            actions.append { continuation.resume() }
+        }
+
+        func run() { for action in actions { action() } }
+    }
+
     let format: AVAudioFormat
     let capacity: Int
     private let state = Mutex(State())
+
+    /// Changes the state while it is locked, then resumes the collected continuations.
+    private func withState<R: Sendable>(
+        _ body: (inout State, inout Resumptions) throws -> R
+    ) rethrows -> R {
+        var resumptions = Resumptions()
+        defer { resumptions.run() }
+        return try state.withLock { state in try body(&state, &resumptions) }
+    }
 
     init(format: AVAudioFormat, capacity: Int = 8) {
         self.format = format
@@ -81,6 +111,8 @@ final class AudioBranch: Sendable {
     var pulledThrough: CMTime? { state.withLock { $0.pulledThrough } }
     /// The number of waits for the consumer, for tests.
     var waiterCount: Int { state.withLock { $0.waiters.count } }
+    /// Whether a consumer is waiting for input, for tests.
+    var hasConsumer: Bool { state.withLock { $0.consumer != nil } }
     /// Whether input has ended.
     var isFinished: Bool { state.withLock { $0.finished } }
 
@@ -88,14 +120,14 @@ final class AudioBranch: Sendable {
     func send(_ item: Item) async throws {
         let capacity = capacity
         while true {
-            let sent: Bool = try state.withLock { state in
+            let sent: Bool = try withState { state, resumptions in
                 if let error = state.error { throw error }
                 guard !state.finished else { throw CancellationError() }
                 if state.queue.isEmpty, let consumer = state.consumer {
                     state.consumer = nil
                     state.isProcessing = true
-                    Self.markPulled(item.sourceEnd, in: &state)
-                    consumer.continuation.resume(returning: .audio(item.audio))
+                    Self.markPulled(item.sourceEnd, in: &state, &resumptions)
+                    resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
                     return true
                 }
                 guard state.queuedItems < capacity else { return false }
@@ -106,13 +138,13 @@ final class AudioBranch: Sendable {
             if sent { return }
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
-                state.withLock { state in
+                withState { state, resumptions in
                     if let error = state.error {
-                        continuation.resume(throwing: error)
+                        resumptions.resume(continuation, with: .failure(error))
                     } else if state.finished {
-                        continuation.resume(throwing: CancellationError())
+                        resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else if state.queuedItems < capacity {
-                        continuation.resume()
+                        resumptions.resume(continuation)
                     } else {
                         state.producers.append(continuation)
                     }
@@ -123,12 +155,12 @@ final class AudioBranch: Sendable {
 
     /// Marks the end of one input operation.
     func sendBoundary() {
-        state.withLock { state in
+        withState { state, resumptions in
             guard !state.finished else { return }
             if state.queue.isEmpty, let consumer = state.consumer {
                 guard consumer.observesBoundaries else { return }
                 state.consumer = nil
-                consumer.continuation.resume(returning: .boundary)
+                resumptions.resume(consumer.continuation, with: .success(.boundary))
                 return
             }
             if case .boundary = state.queue.last { return }
@@ -139,14 +171,14 @@ final class AudioBranch: Sendable {
     /// Records source input that produced no output yet, such as conversion latency.
     /// The range counts as pulled with the last queued buffer, or now if none is queued.
     func advance(sourceEnd: CMTime) {
-        state.withLock { state in
+        withState { state, resumptions in
             for index in state.queue.indices.reversed() {
                 guard case .item(var item) = state.queue[index] else { continue }
                 item.sourceEnd = max(item.sourceEnd, sourceEnd)
                 state.queue[index] = .item(item)
                 return
             }
-            Self.markPulled(sourceEnd, in: &state)
+            Self.markPulled(sourceEnd, in: &state, &resumptions)
         }
     }
 
@@ -162,10 +194,10 @@ final class AudioBranch: Sendable {
     func pull(observingBoundaries: Bool) async throws -> Pull {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.withLock { state in
-                    Self.markProcessed(in: &state)
+                withState { state, resumptions in
+                    Self.markProcessed(in: &state, &resumptions)
                     if Task.isCancelled {
-                        continuation.resume(throwing: CancellationError())
+                        resumptions.resume(continuation, with: .failure(CancellationError()))
                         return
                     }
                     while let entry = state.queue.first {
@@ -173,26 +205,29 @@ final class AudioBranch: Sendable {
                         switch entry {
                         case .boundary:
                             guard observingBoundaries else { continue }
-                            continuation.resume(returning: .boundary)
+                            resumptions.resume(continuation, with: .success(.boundary))
                         case .item(let item):
                             state.queuedItems -= 1
                             state.isProcessing = true
-                            Self.markPulled(item.sourceEnd, in: &state)
+                            Self.markPulled(item.sourceEnd, in: &state, &resumptions)
                             if !state.producers.isEmpty {
-                                state.producers.removeFirst().resume()
+                                resumptions.resume(state.producers.removeFirst())
                             }
-                            continuation.resume(returning: .audio(item.audio))
+                            resumptions.resume(continuation, with: .success(.audio(item.audio)))
                         }
                         return
                     }
                     if let error = state.error {
-                        continuation.resume(throwing: error)
+                        resumptions.resume(continuation, with: .failure(error))
                     } else if state.finished {
-                        continuation.resume(returning: .end)
+                        resumptions.resume(continuation, with: .success(.end))
                     } else if state.consumer != nil {
-                        continuation.resume(
-                            throwing: SpeechRecognitionError.invalidSessionState(
-                                "Concurrent input iteration is unsupported."
+                        resumptions.resume(
+                            continuation,
+                            with: .failure(
+                                SpeechRecognitionError.invalidSessionState(
+                                    "Concurrent input iteration is unsupported."
+                                )
                             )
                         )
                     } else {
@@ -204,37 +239,46 @@ final class AudioBranch: Sendable {
                 }
             }
         } onCancel: {
-            self.state.withLock { state in
-                state.consumer?.continuation.resume(throwing: CancellationError())
+            self.withState { state, resumptions in
+                guard let consumer = state.consumer else { return }
                 state.consumer = nil
+                resumptions.resume(consumer.continuation, with: .failure(CancellationError()))
             }
         }
     }
 
-    private static func markPulled(_ sourceEnd: CMTime, in state: inout State) {
+    private static func markPulled(
+        _ sourceEnd: CMTime,
+        in state: inout State,
+        _ resumptions: inout Resumptions
+    ) {
         if let pulled = state.pulledThrough, pulled >= sourceEnd { return }
         state.pulledThrough = sourceEnd
         if !state.isProcessing { state.processedThrough = sourceEnd }
-        resumeWaiters(in: &state)
+        resumeWaiters(in: &state, &resumptions)
     }
 
     /// Records that the consumer has processed everything that it pulled.
-    private static func markProcessed(in state: inout State) {
+    private static func markProcessed(in state: inout State, _ resumptions: inout Resumptions) {
         state.isProcessing = false
         state.processedThrough = state.pulledThrough
-        resumeWaiters(in: &state)
+        resumeWaiters(in: &state, &resumptions)
     }
 
-    private static func resumeWaiters(in state: inout State) {
+    private static func resumeWaiters(in state: inout State, _ resumptions: inout Resumptions) {
         let ready = state.waiters.filter { state.reached($0.progress, $0.time) }
         state.waiters = state.waiters.filter { !state.reached($0.progress, $0.time) }
-        for waiter in ready { waiter.continuation.resume() }
+        for waiter in ready { resumptions.resume(waiter.continuation) }
     }
 
-    private static func failWaiters(throwing error: any Error, in state: inout State) {
+    private static func failWaiters(
+        throwing error: any Error,
+        in state: inout State,
+        _ resumptions: inout Resumptions
+    ) {
         let waiters = state.waiters
         state.waiters.removeAll()
-        for waiter in waiters { waiter.continuation.resume(throwing: error) }
+        for waiter in waiters { resumptions.resume(waiter.continuation, with: .failure(error)) }
     }
 
     /// Waits until the consumer has pulled source input through a time.
@@ -254,17 +298,17 @@ final class AudioBranch: Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
-                state.withLock { state in
+                withState { state, resumptions in
                     if state.reached(progress, time) {
-                        continuation.resume()
+                        resumptions.resume(continuation)
                     } else if let error = state.error {
-                        continuation.resume(throwing: error)
+                        resumptions.resume(continuation, with: .failure(error))
                     } else if state.finished && state.queuedItems == 0
                         && !state.reached(.pulled, time)
                     {
-                        continuation.resume(throwing: CancellationError())
+                        resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else if Task.isCancelled {
-                        continuation.resume(throwing: CancellationError())
+                        resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else {
                         state.waiters.append(
                             Waiter(
@@ -278,11 +322,14 @@ final class AudioBranch: Sendable {
                 }
             }
         } onCancel: {
-            self.state.withLock { state in
+            self.withState { state, resumptions in
                 guard let index = state.waiters.firstIndex(where: { $0.id == id }) else {
                     return
                 }
-                state.waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+                resumptions.resume(
+                    state.waiters.remove(at: index).continuation,
+                    with: .failure(CancellationError())
+                )
             }
         }
     }
@@ -290,23 +337,23 @@ final class AudioBranch: Sendable {
     /// Records that the consumer returned from analysis without an error.
     /// If input has ended, waits for audio that it did not pull fail.
     func consumerStopped() {
-        state.withLock { state in
-            Self.markProcessed(in: &state)
+        withState { state, resumptions in
+            Self.markProcessed(in: &state, &resumptions)
             guard state.finished else { return }
             state.queue.removeAll()
             state.queuedItems = 0
-            Self.failWaiters(throwing: CancellationError(), in: &state)
+            Self.failWaiters(throwing: CancellationError(), in: &state, &resumptions)
         }
     }
 
     /// Ends input. Queued buffers remain available unless an error is supplied.
     /// After input has ended, an error fails the remaining waits.
     func finish(throwing error: (any Error)? = nil) {
-        state.withLock { state in
+        withState { state, resumptions in
             guard !state.finished else {
                 guard let error, state.error == nil else { return }
                 state.error = error
-                Self.failWaiters(throwing: error, in: &state)
+                Self.failWaiters(throwing: error, in: &state, &resumptions)
                 return
             }
             state.finished = true
@@ -317,17 +364,18 @@ final class AudioBranch: Sendable {
             }
             let producers = state.producers
             state.producers.removeAll()
-            for producer in producers { producer.resume(throwing: error ?? CancellationError()) }
+            for producer in producers {
+                resumptions.resume(producer, with: .failure(error ?? CancellationError()))
+            }
             if state.queue.isEmpty, let consumer = state.consumer {
                 state.consumer = nil
-                if let error {
-                    consumer.continuation.resume(throwing: error)
-                } else {
-                    consumer.continuation.resume(returning: .end)
-                }
+                resumptions.resume(
+                    consumer.continuation,
+                    with: error.map { .failure($0) } ?? .success(.end)
+                )
             }
             if let error {
-                Self.failWaiters(throwing: error, in: &state)
+                Self.failWaiters(throwing: error, in: &state, &resumptions)
                 return
             }
             // Waits can complete only from pulled or queued input.
@@ -342,7 +390,9 @@ final class AudioBranch: Sendable {
                 end.map { $0 < waiter.time } ?? true
             }
             state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
-            for waiter in unreachable { waiter.continuation.resume(throwing: CancellationError()) }
+            for waiter in unreachable {
+                resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
+            }
         }
     }
 }

@@ -263,20 +263,99 @@ func eventually(
 /// - Returns: The operation's result, or `nil` when it did not finish in time.
 ///   The function does not wait for an operation that did not finish,
 ///   so that a loop that never suspends cannot hang the test.
+///   A dispatch timer measures the limit, so the wait itself holds no cooperative thread.
 func finishing<T: Sendable>(
     within limit: Duration,
     _ operation: @escaping @Sendable () async throws -> T
 ) async -> Result<T, any Error>? {
-    let outcome = Mutex<Result<T, any Error>?>(nil)
-    Task.detached {
-        let result: Result<T, any Error>
-        do { result = .success(try await operation()) } catch { result = .failure(error) }
-        outcome.withLock { $0 = result }
+    let waiter = Mutex<CheckedContinuation<Result<T, any Error>?, Never>?>(nil)
+    return await withCheckedContinuation { continuation in
+        waiter.withLock { $0 = continuation }
+        let settle: @Sendable (Result<T, any Error>?) -> Void = { result in
+            waiter.withLock { waiter in
+                defer { waiter = nil }
+                return waiter
+            }?.resume(returning: result)
+        }
+        Task.detached {
+            do { settle(.success(try await operation())) } catch { settle(.failure(error)) }
+        }
+        let seconds = Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+        DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { settle(nil) }
     }
-    let deadline = ContinuousClock.now + limit
-    while ContinuousClock.now < deadline {
-        if let result = outcome.withLock({ $0 }) { return result }
-        try? await Task.sleep(for: .milliseconds(5))
+}
+
+/// A gate that a task waits at without holding a thread, and that any thread can open.
+///
+/// The wait ignores cancellation, so that only ``open()`` releases the waiting task.
+final class Latch: Sendable {
+    private struct State {
+        var isOpen = false
+        var waiter: CheckedContinuation<Void, Never>?
     }
-    return outcome.withLock { $0 }
+    private let state = Mutex(State())
+
+    var hasWaiter: Bool { state.withLock { $0.waiter != nil } }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let isOpen = state.withLock { state in
+                if !state.isOpen { state.waiter = continuation }
+                return state.isOpen
+            }
+            if isOpen { continuation.resume() }
+        }
+    }
+
+    func open() {
+        state.withLock { state in
+            state.isOpen = true
+            defer { state.waiter = nil }
+            return state.waiter
+        }?.resume()
+    }
+}
+
+/// Runs two calls at the same time on dispatch threads and returns when both have returned.
+///
+/// The calls do not run on the cooperative pool, so calls that deadlock do not block it.
+func race(_ first: @escaping @Sendable () -> Void, _ second: @escaping @Sendable () -> Void) async {
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+        let group = DispatchGroup()
+        DispatchQueue.global().async(group: group, execute: first)
+        DispatchQueue.global().async(group: group, execute: second)
+        group.notify(queue: .global()) { done.resume() }
+    }
+}
+
+/// Repeats a race, and records an issue if an iteration does not finish.
+///
+/// The race repeats until it has run its iterations or its budget of time,
+/// so that a slow machine runs fewer iterations instead of failing.
+/// An iteration that is still running after the budget has `stall` more to finish.
+/// A plain time limit cannot end a test whose threads are blocked,
+/// so the iterations run in a task that the test does not wait for.
+func expectNoDeadlock(
+    iterations: Int = 20_000,
+    budget: Duration = .seconds(5),
+    stall: Duration = .seconds(20),
+    _ iteration: @escaping @Sendable () async -> Void,
+    sourceLocation: SourceLocation = #_sourceLocation
+) async {
+    let completed = Mutex(0)
+    let clock = ContinuousClock()
+    let deadline = clock.now + budget
+    let outcome = await finishing(within: budget + stall) {
+        for _ in 0 ..< iterations {
+            await iteration()
+            completed.withLock { $0 += 1 }
+            if clock.now >= deadline { break }
+        }
+    }
+    if outcome == nil {
+        Issue.record(
+            "The race stopped after \(completed.withLock { $0 }) of \(iterations) iterations.",
+            sourceLocation: sourceLocation
+        )
+    }
 }

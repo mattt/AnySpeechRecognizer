@@ -273,13 +273,17 @@ final class FailureSignal: Sendable {
     func wait() async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.withLock { state in
+                // The continuation is resumed after the lock is released.
+                let ready: Result<Void, any Error>? = state.withLock { state in
                     switch state {
-                    case .idle: state = .waiting(continuation)
-                    case .failed(let error): continuation.resume(throwing: error)
-                    case .waiting, .stopped: continuation.resume()
+                    case .idle:
+                        state = .waiting(continuation)
+                        return nil
+                    case .failed(let error): return .failure(error)
+                    case .waiting, .stopped: return .success(())
                     }
                 }
+                if let ready { continuation.resume(with: ready) }
             }
         } onCancel: {
             let continuation = state.withLock { state -> CheckedContinuation<Void, any Error>? in

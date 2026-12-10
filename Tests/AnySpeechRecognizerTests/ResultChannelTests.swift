@@ -33,3 +33,32 @@ private typealias Channel = ResultChannel<SpeechTranscriber.Result>
         try channel.publish(SpeechTranscriber.Result(result))
     }
 }
+
+/// Cancelling a waiting consumer while another thread finishes the channel must not deadlock.
+///
+/// Cancellation holds the waiting task's status record lock while it runs the handler,
+/// and resuming a continuation takes that lock.
+@Test(.timeLimit(.minutes(1))) func finishRacingCancellationOfAWaitingConsumerDoesNotDeadlock()
+    async
+{
+    await expectNoDeadlock {
+        let channel = Channel()
+        let waiting = Task { try await channel.next() }
+        while !channel.hasWaiter { await Task.yield() }
+        await race({ waiting.cancel() }, { channel.finish(throwing: TestFailure.backend) })
+        _ = await waiting.result
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func publishRacingCancellationOfAWaitingConsumerDoesNotDeadlock()
+    async
+{
+    let result = SpeechTranscriber.Result(snapshot())
+    await expectNoDeadlock {
+        let channel = Channel()
+        let waiting = Task { try await channel.next() }
+        while !channel.hasWaiter { await Task.yield() }
+        await race({ waiting.cancel() }, { try? channel.publish(result) })
+        _ = await waiting.result
+    }
+}

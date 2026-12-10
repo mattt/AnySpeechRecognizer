@@ -1,4 +1,6 @@
+import CoreMedia
 import Foundation
+import Synchronization
 import Testing
 
 @testable import AnySpeechRecognizer
@@ -107,4 +109,87 @@ import Testing
     #expect(await executor.cancelCount == 1)
     #expect(await analyzer.state == .cancelled)
     #expect(try await collect(transcriber).isEmpty)
+}
+
+// Each of these races resumes a waiting task from one thread while another thread cancels it.
+// Cancellation holds the task's status record lock while its handler waits for a lock,
+// so resuming a continuation while that lock is held deadlocks.
+
+@Test(.timeLimit(.minutes(1))) func branchEndRacingCancellationOfAWaitingPullDoesNotDeadlock() async {
+    await expectNoDeadlock {
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let pulling = Task { try await branch.pull(observingBoundaries: true) }
+        while !branch.hasConsumer { await Task.yield() }
+        await race({ pulling.cancel() }, { branch.finish(throwing: TestFailure.backend) })
+        _ = await pulling.result
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func branchEndRacingCancellationOfAProgressWaitDoesNotDeadlock() async {
+    await expectNoDeadlock {
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let waiting = Task { try await branch.waitUntilPulled(through: CMTime(value: 1, timescale: 1)) }
+        while branch.waiterCount == 0 { await Task.yield() }
+        await race({ waiting.cancel() }, { branch.finish(throwing: TestFailure.backend) })
+        _ = await waiting.result
+    }
+}
+
+@Test(.timeLimit(.minutes(1))) func sharedPreparationCompletionRacingCancellationDoesNotDeadlock()
+    async
+{
+    await expectNoDeadlock {
+        let work = SharedPreparation<Int>(retainValue: false)
+        // The work waits suspended, so that it holds no cooperative thread
+        // while the test starts the race.
+        let release = Latch()
+        let waiting = Task {
+            try await work.value {
+                await release.wait()
+                return 42
+            }
+        }
+        while work.waiterCount == 0 || !release.hasWaiter { await Task.yield() }
+        // Completion takes longer to reach the lock than cancellation does,
+        // so cancellation starts after a short delay of a random length.
+        let delay = Int.random(in: 0 ..< 4_000)
+        await race(
+            {
+                for _ in 0 ..< delay { _ = release.hasWaiter }
+                waiting.cancel()
+            },
+            { release.open() }
+        )
+        _ = await waiting.result
+    }
+}
+
+/// A wait on a signal that already failed completes at once,
+/// and a wait on an idle signal suspends until cancellation ends it.
+/// Cancellation that arrives at the same time as either wait must not deadlock with it.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async {
+    await expectNoDeadlock {
+        let signal = FailureSignal()
+        if failedFirst { signal.fail(TestFailure.backend) }
+        // The task waits suspended, so that it holds no cooperative thread
+        // while the test starts the race.
+        let release = Latch()
+        let waiting = Task {
+            await release.wait()
+            try await signal.wait()
+        }
+        while !release.hasWaiter { await Task.yield() }
+        // The released task takes longer to reach the signal than cancellation does,
+        // so cancellation starts after a short delay of a random length.
+        let delay = Int.random(in: 0 ..< 4_000)
+        await race(
+            {
+                for _ in 0 ..< delay { _ = release.hasWaiter }
+                waiting.cancel()
+            },
+            { release.open() }
+        )
+        _ = await waiting.result
+    }
 }
