@@ -17,6 +17,8 @@ struct ModuleBinding: Sendable {
     let backend: Backend
     /// Claims the module for one analyzer.
     let attach: @Sendable () -> Bool
+    /// Releases the claim of an analyzer that rejected the module before it used it.
+    let detach: @Sendable () -> Void
     /// Publishes an executor result to the module's results.
     let deliver: @Sendable (SpeechRecognitionResult) throws -> Void
     /// Closes the module's results, with an error or by discarding buffered results.
@@ -56,6 +58,7 @@ extension ModuleBinding {
             id: ObjectIdentifier(owner),
             backend: backend,
             attach: { channel.attach() },
+            detach: { channel.detach() },
             deliver: { try channel.publish(convert($0)) },
             finish: { channel.finish(throwing: $0, discardBuffered: $1) }
         )

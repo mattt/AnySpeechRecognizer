@@ -72,6 +72,7 @@ public final class SpeakerDiarizer: SpeechModule, AnalyzerModule {
             id: ObjectIdentifier(self),
             backend: .diarization(member),
             attach: { channel.attach() },
+            detach: { channel.detach() },
             deliver: { _ in
                 throw SpeechRecognitionError.invalidSessionState(
                     "A speaker diarizer does not accept transcription results."

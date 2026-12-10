@@ -182,7 +182,13 @@ public final actor SpeechAnalyzer {
     }
 
     /// Claims each module for this analyzer.
-    private static func bind(_ modules: [any SpeechModule]) -> ([ModuleBinding], (any Error)?) {
+    /// - Parameter isChange: Whether the modules are the additions of a module change.
+    ///   A rejected change releases the modules that it claimed and leaves their results open,
+    ///   so that a later change can add them.
+    ///   A rejected analyzer keeps its modules and closes their results with the error.
+    private static func bind(_ modules: [any SpeechModule], isChange: Bool = false) -> (
+        [ModuleBinding], (any Error)?
+    ) {
         var bindings: [ModuleBinding] = []
         var error: (any Error)?
         for module in modules {
@@ -204,7 +210,9 @@ public final actor SpeechAnalyzer {
             bindings.append(binding)
         }
         if error != nil {
-            for binding in bindings { binding.finish(error, false) }
+            for binding in bindings {
+                if isChange { binding.detach() } else { binding.finish(error, false) }
+            }
         }
         return (bindings, error)
     }
@@ -837,10 +845,18 @@ public final actor SpeechAnalyzer {
             try await settle(preparation, interruptible: true)
         }
         let newIDs = Set(newModules.map { ObjectIdentifier($0) })
+        // The change keeps an installed module without claiming it again,
+        // so a claim would not reject a module that the change names twice.
+        guard newIDs.count == newModules.count else {
+            throw SpeechRecognitionError.invalidSessionState(
+                "A module change names a module more than once."
+            )
+        }
         let kept = bindings.filter { newIDs.contains($0.id) }
         let removed = bindings.filter { !newIDs.contains($0.id) }
         let (added, error) = Self.bind(
-            newModules.filter { module in !kept.contains { $0.id == ObjectIdentifier(module) } }
+            newModules.filter { module in !kept.contains { $0.id == ObjectIdentifier(module) } },
+            isChange: true
         )
         if let error { throw error }
         bindings = kept + added
