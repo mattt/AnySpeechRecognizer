@@ -189,6 +189,16 @@ and waits for cleanup.
 The active input operation throws `CancellationError`.
 If the session already failed, it keeps the original error.
 
+When a session fails, the results of each module that are still open end with the error.
+A consumer first reads the results that are still in the buffer,
+and then receives the error once.
+After the error, the iterator returns `nil`.
+The first end that a module's results record is final.
+Results that ended with an error deliver that error,
+also to a consumer that starts to read after the end.
+Results that ended without an error stay that way when the session fails later,
+for example when a module finishes and its backend then fails while it shuts down.
+
 ### Differences from Apple's Speech framework
 
 The package has its own analyzer, module, and result types that match Apple's,

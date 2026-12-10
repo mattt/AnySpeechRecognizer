@@ -12,6 +12,8 @@ protocol ChannelResult: SpeechModuleResult, Sendable {
 ///
 /// Final results are never dropped.
 /// An unread volatile result is removed when a newer result supersedes its range.
+/// When the channel finishes with an error, the consumer reads the queued results
+/// and then receives the error; cancellation discards the queued results.
 final class ResultChannel<Element: ChannelResult>: Sendable {
     static var maximumResults: Int { 256 }
     static var maximumTextBytes: Int { 4 * 1024 * 1024 }
@@ -97,7 +99,7 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
             guard !state.finished else { return nil }
             state.finished = true
             state.error = error
-            if error != nil || discardBuffered {
+            if discardBuffered || error is CancellationError {
                 state.queue.removeAll()
                 state.textBytes = 0
             }
@@ -119,12 +121,12 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
                 let ready: Result<Element?, any Error>? = state.withLock { state in
                     if Task.isCancelled {
                         return .failure(CancellationError())
-                    } else if let error = state.error {
-                        return .failure(error)
                     } else if !state.queue.isEmpty {
                         let result = state.queue.removeFirst()
                         state.textBytes -= result.textByteCount
                         return .success(result)
+                    } else if let error = state.error {
+                        return .failure(error)
                     } else if state.finished {
                         return .success(nil)
                     } else if state.waiter != nil {
@@ -171,17 +173,33 @@ public struct SpeechModuleResults<Element: Sendable>: AsyncSequence, Sendable {
     }
 
     /// An iterator that fails if another iterator already owns the sequence.
+    ///
+    /// After the iterator throws an error or returns `nil`, it returns `nil`.
     public struct AsyncIterator: AsyncIteratorProtocol {
         fileprivate let pull: @Sendable () async throws -> Element?
         fileprivate let permitted: Bool
+        private var terminated = false
+
+        fileprivate init(pull: @escaping @Sendable () async throws -> Element?, permitted: Bool) {
+            self.pull = pull
+            self.permitted = permitted
+        }
 
         public mutating func next() async throws -> Element? {
-            guard permitted else {
-                throw SpeechRecognitionError.invalidSessionState(
-                    "A module permits only one result iterator."
-                )
+            guard !terminated else { return nil }
+            do {
+                guard permitted else {
+                    throw SpeechRecognitionError.invalidSessionState(
+                        "A module permits only one result iterator."
+                    )
+                }
+                let element = try await pull()
+                terminated = element == nil
+                return element
+            } catch {
+                terminated = true
+                throw error
             }
-            return try await pull()
         }
     }
 }

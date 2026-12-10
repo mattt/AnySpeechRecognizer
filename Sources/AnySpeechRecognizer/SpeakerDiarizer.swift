@@ -53,6 +53,11 @@ public final class SpeakerDiarizer: SpeechModule, AnalyzerModule {
     /// The buffer holds at most 256 results.
     /// An unread volatile result is replaced when a newer result supersedes it.
     /// Final results are never dropped; overflow fails the session instead.
+    /// When the session fails while the sequence is still open,
+    /// the sequence delivers the results that are still in the buffer and then throws the error.
+    /// The first end that the sequence records is final:
+    /// a sequence that ended with an error throws that error once,
+    /// and a sequence that ended without an error does not throw when the session fails later.
     /// If iteration stops early, explicitly cancel the analyzer.
     public var results: Results { Results(channel: channel) }
 
