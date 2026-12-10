@@ -73,8 +73,20 @@ public final actor SpeechAnalyzer {
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    /// The last module change, which the next one waits for.
+    private var moduleChange: Task<Void, any Error>?
+    /// The module changes that have not ended, by the order of their calls.
+    /// Cleanup cancels them: the last change alone does not cancel the changes before it.
+    private var pendingModuleChanges: [Int: Task<Void, any Error>] = [:]
+    /// The number of module changes that callers have requested, for tests.
+    private(set) var moduleChangeCount = 0
+    /// The number of module changes that have started to wait for the first preparation,
+    /// for tests.
+    private(set) var preparationWaitCount = 0
     /// The number of finalizations that wait for the first input, for tests.
     var preparationWaiterCount: Int { preparationWaiters.count }
+    /// The number of engines that the analyzer holds for a preparation, for tests.
+    var preparingEngineCount: Int { preparingEngines.count }
     private let input = Mutex<Task<CMTime?, any Error>?>(nil)
 
     /// An engine with its input branch, converter, and analysis task.
@@ -233,10 +245,16 @@ public final actor SpeechAnalyzer {
     }
 
     /// Waits for shared work, cancelling the session if the waiting task is cancelled.
-    private func settle(_ task: Task<Void, any Error>) async throws {
+    /// - Parameter interruptible: Whether cancellation of the waiting task ends the wait
+    ///   before the work ends. A module change uses this, so that cleanup can end it.
+    private func settle(_ task: Task<Void, any Error>, interruptible: Bool = false) async throws {
         do {
             try await withTaskCancellationHandler {
-                try await task.value
+                if interruptible {
+                    try await CancellableWait.value(of: task)
+                } else {
+                    try await task.value
+                }
             } onCancel: {
                 Task { await self.cancelAndFinishNow() }
             }
@@ -288,6 +306,8 @@ public final actor SpeechAnalyzer {
 
     /// Creates, prepares, and starts engines for new bindings.
     private func addEngines(for bindings: [ModuleBinding], natural: AVAudioFormat?) async throws {
+        // Cleanup cancels the engines that exist when it starts, so none is created after it.
+        try checkUsable()
         var engines: [(any AnalysisEngine, Set<ObjectIdentifier>)] = []
         let natives = bindings.compactMap {
             binding -> (binding: ModuleBinding, member: NativeMember)? in
@@ -304,6 +324,8 @@ public final actor SpeechAnalyzer {
                         return nil
                     }
                 )
+                // The session can end during the wait above.
+                try checkUsable()
                 if let index = slots.firstIndex(where: { $0.engine.id == native.id }) {
                     slots[index].moduleIDs = all
                 }
@@ -336,8 +358,10 @@ public final actor SpeechAnalyzer {
             }
         }
         let context = contextValue
+        // If preparation throws, these engines stay here until cleanup takes them.
+        // No suspension separates the last check of the session from this line,
+        // so cleanup has not started yet and takes these engines when it does.
         preparingEngines = engines.map(\.0)
-        defer { preparingEngines.removeAll() }
         let prepared = try await withThrowingTaskGroup(
             of: (Int, AVAudioFormat).self,
             returning: [(Int, AVAudioFormat)].self
@@ -349,7 +373,15 @@ public final actor SpeechAnalyzer {
                     return (index, format)
                 }
             }
-            return try await group.reduce(into: []) { $0.append($1) }
+            // A failure starts cleanup here, before the group waits for the other engines:
+            // an executor can stay in preparation until cleanup cancels it.
+            var formats: [(Int, AVAudioFormat)] = []
+            do {
+                while let format = try await group.next() { formats.append(format) }
+            } catch {
+                throw await fail(error)
+            }
+            return formats
         }
         try checkUsable()
         for (index, format) in prepared.sorted(by: { $0.0 < $1.0 }) {
@@ -372,6 +404,7 @@ public final actor SpeechAnalyzer {
             }
             slots.append(Slot(engine: engine, input: input, run: run, moduleIDs: ids))
         }
+        preparingEngines.removeAll()
     }
 
     // MARK: Input
@@ -712,9 +745,14 @@ public final actor SpeechAnalyzer {
         let active = input.withLock { $0 }
         active?.cancel()
         preparation?.cancel()
+        // A change that is preparing a module stops, and so does each change queued behind it.
+        // A cancelled preparation does not reach its executor, which cleanup cancels below.
+        for change in pendingModuleChanges.values { change.cancel() }
         let slots = slots
         let bindings = bindings
+        // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
         let preparing = preparingEngines
+        preparingEngines.removeAll()
         let task = Task<Void, Never> {
             for slot in slots { slot.input.branch.finish(throwing: error ?? CancellationError()) }
             for binding in bindings { binding.finish(error, error == nil) }
@@ -757,10 +795,47 @@ public final actor SpeechAnalyzer {
     ///
     /// Added modules receive input after the current buffer.
     /// Removed modules finalize their consumed input and close their results.
+    /// If the analyzer is preparing its modules, the change waits for that preparation.
+    /// Changes apply one at a time, in the order of the calls:
+    /// a change waits until the change before it has prepared and installed its modules.
+    /// Cancelling the task that calls this method cancels the session.
     /// - Parameter newModules: Package modules.
     /// - Throws: A configuration error, or an error from preparing added modules.
     public func setModules(_ newModules: [any SpeechModule]) async throws {
         try checkUsable()
+        // A change that overlapped another could remove a module before the other change
+        // installed it, so each change waits for the change before it.
+        let previous = moduleChange
+        moduleChangeCount += 1
+        let id = moduleChangeCount
+        let change = Task {
+            defer { self.pendingModuleChanges[id] = nil }
+            // Cleanup cancels this task, which ends the wait while the change before it
+            // still runs. That change's own error does not stop this one:
+            // a change that was rejected for its configuration leaves the session usable.
+            if let previous { try? await CancellableWait.value(of: previous) }
+            try await self.applyModules(newModules)
+        }
+        moduleChange = change
+        pendingModuleChanges[id] = change
+        try await withTaskCancellationHandler {
+            try await change.value
+        } onCancel: {
+            Task { await self.cancelAndFinishNow() }
+        }
+    }
+
+    private func applyModules(_ newModules: [any SpeechModule]) async throws {
+        // The recorded session error comes first. Without one, a cancelled change stops here,
+        // because the change before it can still be running.
+        try checkUsable()
+        try Task.checkCancellation()
+        // A preparation in progress has already taken the current modules,
+        // so the change waits for it and then adds and removes engines.
+        if !prepared, let preparation {
+            preparationWaitCount += 1
+            try await settle(preparation, interruptible: true)
+        }
         let newIDs = Set(newModules.map { ObjectIdentifier($0) })
         let kept = bindings.filter { newIDs.contains($0.id) }
         let removed = bindings.filter { !newIDs.contains($0.id) }
@@ -776,6 +851,9 @@ public final actor SpeechAnalyzer {
         }
         do {
             try await removeEngines(for: removed)
+            // The session can end during the removal. Cleanup has then taken the engines
+            // to cancel, and would not cancel an engine that is created after it.
+            try checkUsable()
             if !added.isEmpty { try await addEngines(for: added, natural: lastInputFormat) }
         } catch {
             throw await fail(error)
