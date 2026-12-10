@@ -301,6 +301,8 @@ private final class UnsupportedModule: SpeechModule {
 enum ModuleRejection: CaseIterable, Sendable {
     /// The change names one module twice.
     case duplicate
+    /// The change names a module twice that the analyzer already has.
+    case installedDuplicate
     /// The change names a module of another analyzer.
     case otherAnalyzer
     /// The change names a module that is not a package module.
@@ -328,6 +330,7 @@ func aRejectedChangeClaimsNoModule(rejection: ModuleRejection, prepared: Bool) a
     let rejected: [any SpeechModule] =
         switch rejection {
         case .duplicate: [first, second, second]
+        case .installedDuplicate: [first, second, first]
         case .otherAnalyzer: [first, second, foreign]
         case .unsupported: [first, second, UnsupportedModule()]
         }

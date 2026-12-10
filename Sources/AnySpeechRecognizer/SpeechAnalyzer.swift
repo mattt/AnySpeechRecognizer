@@ -845,6 +845,13 @@ public final actor SpeechAnalyzer {
             try await settle(preparation, interruptible: true)
         }
         let newIDs = Set(newModules.map { ObjectIdentifier($0) })
+        // The change keeps an installed module without claiming it again,
+        // so a claim would not reject a module that the change names twice.
+        guard newIDs.count == newModules.count else {
+            throw SpeechRecognitionError.invalidSessionState(
+                "A module change names a module more than once."
+            )
+        }
         let kept = bindings.filter { newIDs.contains($0.id) }
         let removed = bindings.filter { !newIDs.contains($0.id) }
         let (added, error) = Self.bind(
