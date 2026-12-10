@@ -80,6 +80,9 @@ public final actor SpeechAnalyzer {
     private var pendingModuleChanges: [Int: Task<Void, any Error>] = [:]
     /// The number of module changes that callers have requested, for tests.
     private(set) var moduleChangeCount = 0
+    /// The number of module changes that have started to wait for the first preparation,
+    /// for tests.
+    private(set) var preparationWaitCount = 0
     /// The number of finalizations that wait for the first input, for tests.
     var preparationWaiterCount: Int { preparationWaiters.count }
     /// The number of engines that the analyzer holds for a preparation, for tests.
@@ -829,7 +832,10 @@ public final actor SpeechAnalyzer {
         try Task.checkCancellation()
         // A preparation in progress has already taken the current modules,
         // so the change waits for it and then adds and removes engines.
-        if !prepared, let preparation { try await settle(preparation, interruptible: true) }
+        if !prepared, let preparation {
+            preparationWaitCount += 1
+            try await settle(preparation, interruptible: true)
+        }
         let newIDs = Set(newModules.map { ObjectIdentifier($0) })
         let kept = bindings.filter { newIDs.contains($0.id) }
         let removed = bindings.filter { !newIDs.contains($0.id) }

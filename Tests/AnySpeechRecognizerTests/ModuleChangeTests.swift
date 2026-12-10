@@ -246,7 +246,10 @@ func aModuleChangeReturnsWhileTheFirstPreparationIsHeld() async throws {
     let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
     try await completing { await model.lookupEntered.wait() }
     let change = Task { try await analyzer.setModules(transcribers) }
-    await eventually { await analyzer.moduleChangeCount == 1 }
+    // The change has passed its check of the session and waits for the preparation.
+    // A cancellation before that check would end the change without the wait.
+    await eventually { await analyzer.preparationWaitCount == 1 }
+    #expect(await analyzer.state != .cancelled)
 
     change.cancel()
     await eventually { await analyzer.state == .cancelled }
@@ -254,6 +257,7 @@ func aModuleChangeReturnsWhileTheFirstPreparationIsHeld() async throws {
     await #expect(throws: CancellationError.self) {
         try await completing { try await change.value }
     }
+    // The lookup stayed held until the caller returned.
     #expect(await !model.lookup.isOpen)
 
     await model.lookup.open()
