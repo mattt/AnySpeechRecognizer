@@ -10,6 +10,10 @@ import Synchronization
 /// The consumer has processed the buffer when it asks for more input
 /// or returns from analysis.
 /// Each input operation ends with a boundary, which only segment-aware consumers observe.
+///
+/// The branch counts the buffers that it accepted (`sent`), that the consumer pulled,
+/// and that the consumer processed. A mark is a value of `sent`:
+/// the mark after a buffer is the count that includes it.
 final class AudioBranch: Sendable {
     struct Item: @unchecked Sendable {
         let audio: TimedAudioBuffer
@@ -49,6 +53,14 @@ final class AudioBranch: Sendable {
         let continuation: CheckedContinuation<Void, any Error>
     }
 
+    /// A wait for the consumer to pass a mark.
+    private struct MarkWaiter {
+        let id: UUID
+        let progress: Progress
+        let mark: Int
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
     private struct State {
         var queue: [Entry] = []
         var queuedItems = 0
@@ -61,6 +73,15 @@ final class AudioBranch: Sendable {
         /// Whether the consumer has a buffer and has not asked for more input.
         var isProcessing = false
         var waiters: [Waiter] = []
+        /// The number of buffers that the branch accepted.
+        var sent = 0
+        /// The number of buffers that the consumer pulled.
+        var pulled = 0
+        /// The number of buffers that the consumer processed.
+        var processed = 0
+        var markWaiters: [MarkWaiter] = []
+        /// Whether the consumer returned from analysis, after which it pulls nothing.
+        var consumerReturned = false
         /// Whether the producer has said that no input arrives after ``lastInputEnd``.
         var inputIsLimited = false
         /// The end of the last input, or `nil` when no input arrives at all.
@@ -74,6 +95,19 @@ final class AudioBranch: Sendable {
         func reached(_ progress: Progress, _ time: CMTime) -> Bool {
             let end = progress == .pulled ? pulledThrough : processedThrough
             return end.map { $0 >= time } ?? false
+        }
+
+        func reached(_ progress: Progress, mark: Int) -> Bool {
+            (progress == .pulled ? pulled : processed) >= mark
+        }
+
+        /// Whether the consumer can no longer pull through a mark.
+        ///
+        /// After the end of input, no buffer is sent, and a consumer that has returned
+        /// pulls none of the buffers that are still queued.
+        func cannotPull(through mark: Int) -> Bool {
+            guard finished, pulled < mark else { return false }
+            return mark > sent || queuedItems == 0 || consumerReturned
         }
     }
 
@@ -126,27 +160,41 @@ final class AudioBranch: Sendable {
     var hasConsumer: Bool { state.withLock { $0.consumer != nil } }
     /// Whether input has ended.
     var isFinished: Bool { state.withLock { $0.finished } }
+    /// The number of buffers that the branch accepted, which is the latest mark.
+    var sent: Int { state.withLock { $0.sent } }
+    /// The number of buffers that the consumer pulled.
+    var pulled: Int { state.withLock { $0.pulled } }
+    /// The number of buffers that the consumer processed.
+    var processed: Int { state.withLock { $0.processed } }
+    /// The number of waits for a mark, for tests.
+    var markWaiterCount: Int { state.withLock { $0.markWaiters.count } }
 
     /// Sends a buffer, waiting while the queue is full.
-    func send(_ item: Item) async throws {
+    /// - Returns: The mark after the buffer.
+    @discardableResult
+    func send(_ item: Item) async throws -> Int {
         let capacity = capacity
         while true {
-            let sent: Bool = try withState { state, resumptions in
+            let mark: Int? = try withState { state, resumptions in
                 if let error = state.error { throw error }
                 guard !state.finished else { throw CancellationError() }
                 if state.queue.isEmpty, let consumer = state.consumer {
                     state.consumer = nil
                     state.isProcessing = true
+                    state.sent += 1
+                    state.pulled += 1
                     Self.markPulled(item.sourceEnd, in: &state, &resumptions)
+                    Self.resumeMarkWaiters(in: &state, &resumptions)
                     resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
-                    return true
+                    return state.sent
                 }
-                guard state.queuedItems < capacity else { return false }
+                guard state.queuedItems < capacity else { return nil }
                 state.queue.append(.item(item))
                 state.queuedItems += 1
-                return true
+                state.sent += 1
+                return state.sent
             }
-            if sent { return }
+            if let mark { return mark }
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
                 withState { state, resumptions in
@@ -220,7 +268,9 @@ final class AudioBranch: Sendable {
                         case .item(let item):
                             state.queuedItems -= 1
                             state.isProcessing = true
+                            state.pulled += 1
                             Self.markPulled(item.sourceEnd, in: &state, &resumptions)
+                            Self.resumeMarkWaiters(in: &state, &resumptions)
                             if !state.producers.isEmpty {
                                 resumptions.resume(state.producers.removeFirst())
                             }
@@ -273,7 +323,28 @@ final class AudioBranch: Sendable {
     private static func markProcessed(in state: inout State, _ resumptions: inout Resumptions) {
         state.isProcessing = false
         state.processedThrough = state.pulledThrough
+        state.processed = state.pulled
         resumeWaiters(in: &state, &resumptions)
+        resumeMarkWaiters(in: &state, &resumptions)
+    }
+
+    /// Resumes the mark waits that the consumer has passed,
+    /// and fails those that it can no longer reach.
+    private static func resumeMarkWaiters(in state: inout State, _ resumptions: inout Resumptions) {
+        guard !state.markWaiters.isEmpty else { return }
+        var remaining: [MarkWaiter] = []
+        for waiter in state.markWaiters {
+            if state.reached(waiter.progress, mark: waiter.mark) {
+                resumptions.resume(waiter.continuation)
+            } else if let error = state.error {
+                resumptions.resume(waiter.continuation, with: .failure(error))
+            } else if state.cannotPull(through: waiter.mark) {
+                resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        state.markWaiters = remaining
     }
 
     private static func resumeWaiters(in state: inout State, _ resumptions: inout Resumptions) {
@@ -330,6 +401,59 @@ final class AudioBranch: Sendable {
         try await wait(until: .processed, through: time)
     }
 
+    /// Waits until the consumer has pulled the buffers through a mark.
+    /// - Throws: The branch's error, also for a mark that the consumer has passed,
+    ///   or `CancellationError` if the caller is cancelled
+    ///   or input ends before the consumer can pull through the mark.
+    func waitUntilPulled(mark: Int) async throws {
+        try await wait(until: .pulled, mark: mark)
+    }
+
+    /// Waits until the consumer has processed the buffers through a mark.
+    /// - Throws: The branch's error, also for a mark that the consumer has passed,
+    ///   or `CancellationError` if the caller is cancelled
+    ///   or input ends before the consumer can pull through the mark.
+    func waitUntilProcessed(mark: Int) async throws {
+        try await wait(until: .processed, mark: mark)
+    }
+
+    private func wait(until progress: Progress, mark: Int) async throws {
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, any Error>) in
+                withState { state, resumptions in
+                    if let error = state.error {
+                        resumptions.resume(continuation, with: .failure(error))
+                    } else if state.reached(progress, mark: mark) {
+                        resumptions.resume(continuation)
+                    } else if Task.isCancelled || state.cannotPull(through: mark) {
+                        resumptions.resume(continuation, with: .failure(CancellationError()))
+                    } else {
+                        state.markWaiters.append(
+                            MarkWaiter(
+                                id: id,
+                                progress: progress,
+                                mark: mark,
+                                continuation: continuation
+                            )
+                        )
+                    }
+                }
+            }
+        } onCancel: {
+            self.withState { state, resumptions in
+                guard let index = state.markWaiters.firstIndex(where: { $0.id == id }) else {
+                    return
+                }
+                resumptions.resume(
+                    state.markWaiters.remove(at: index).continuation,
+                    with: .failure(CancellationError())
+                )
+            }
+        }
+    }
+
     private func wait(until progress: Progress, through time: CMTime) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
@@ -375,11 +499,13 @@ final class AudioBranch: Sendable {
     /// If input has ended, waits for audio that it did not pull fail.
     func consumerStopped() {
         withState { state, resumptions in
+            state.consumerReturned = true
             Self.markProcessed(in: &state, &resumptions)
             guard state.finished else { return }
             state.queue.removeAll()
             state.queuedItems = 0
             Self.failWaiters(throwing: CancellationError(), in: &state, &resumptions)
+            Self.resumeMarkWaiters(in: &state, &resumptions)
         }
     }
 
@@ -391,6 +517,7 @@ final class AudioBranch: Sendable {
                 guard let error, state.error == nil else { return }
                 state.error = error
                 Self.failWaiters(throwing: error, in: &state, &resumptions)
+                Self.resumeMarkWaiters(in: &state, &resumptions)
                 return
             }
             state.finished = true
@@ -411,6 +538,7 @@ final class AudioBranch: Sendable {
                     with: error.map { .failure($0) } ?? .success(.end)
                 )
             }
+            Self.resumeMarkWaiters(in: &state, &resumptions)
             if let error {
                 Self.failWaiters(throwing: error, in: &state, &resumptions)
                 return
