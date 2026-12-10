@@ -60,6 +60,8 @@ public final actor SpeechAnalyzer {
     private var slots: [Slot] = []
     /// The engines that receive input, for tests.
     var engines: [any AnalysisEngine] { slots.map(\.engine) }
+    /// The inputs of the engines, in the same order, for tests.
+    var inputs: [BranchInput] { slots.map(\.input) }
     private var native: NativeEngine?
     private var prepared = false
     private var preparation: Task<Void, any Error>?
@@ -174,6 +176,7 @@ public final actor SpeechAnalyzer {
         input.withLock { $0 }?.cancel()
         for slot in slots {
             slot.input.branch.finish(throwing: CancellationError())
+            slot.input.terminate(CancellationError())
             slot.run.cancel()
             let engine = slot.engine
             Task { await engine.cancel(error: nil) }
@@ -533,15 +536,17 @@ public final actor SpeechAnalyzer {
         while let (buffer, start) = try await iterator.next() {
             try Task.checkCancellation()
             let (timed, inputs) = try await admit(buffer, startTime: start)
-            for input in inputs { try await input.send(timed) }
+            try await BranchInput.perform(inputs) { try await $0.send(timed) }
             last = timed.endTime
         }
         // Each input operation delivers all of its audio, then ends its native segment.
         // Input is consumed when every module has pulled it.
         if let last {
-            for slot in slots {
-                try await slot.input.flush(sourceEnd: last)
-                slot.input.branch.sendBoundary()
+            let inputs = slots.map(\.input)
+            for input in inputs { input.assign() }
+            try await BranchInput.perform(inputs) { input in
+                try await input.flush(sourceEnd: last)
+                input.branch.sendBoundary()
             }
             for slot in slots {
                 // Converted buffers can end a fraction of a frame before the source.
@@ -559,7 +564,8 @@ public final actor SpeechAnalyzer {
         return last - CMTime(value: 1, timescale: rate)
     }
 
-    /// Stamps a buffer, prepares modules on first input, and returns the branches to feed.
+    /// Stamps a buffer, prepares modules on first input, and assigns the buffer
+    /// to the branches to feed, which it returns.
     private func admit(_ buffer: AVAudioPCMBuffer, startTime: CMTime?) async throws -> (
         TimedAudioBuffer, [BranchInput]
     ) {
@@ -571,7 +577,9 @@ public final actor SpeechAnalyzer {
         timeline = stamped
         lastInputFormat = buffer.format
         state = .analyzing
-        return (timed, slots.map(\.input))
+        let inputs = slots.map(\.input)
+        for input in inputs { input.assign(sourceEnd: timed.endTime) }
+        return (timed, inputs)
     }
 
     // MARK: Finalization and finishing
@@ -724,7 +732,9 @@ public final actor SpeechAnalyzer {
     /// Emits frames held by sample-rate converters before final analysis.
     private func flushConverters() async throws {
         guard let end = timeline.lastEnd else { return }
-        for slot in slots { try await slot.input.flush(sourceEnd: end) }
+        let inputs = slots.map(\.input)
+        for input in inputs { input.assign() }
+        try await BranchInput.perform(inputs) { try await $0.flush(sourceEnd: end) }
     }
 
     /// Requests that modules skip analysis before a time. This request is best effort.
@@ -762,7 +772,10 @@ public final actor SpeechAnalyzer {
         let preparing = preparingEngines
         preparingEngines.removeAll()
         let task = Task<Void, Never> {
-            for slot in slots { slot.input.branch.finish(throwing: error ?? CancellationError()) }
+            for slot in slots {
+                slot.input.branch.finish(throwing: error ?? CancellationError())
+                slot.input.terminate(error ?? CancellationError())
+            }
             for binding in bindings { binding.finish(error, error == nil) }
             for engine in preparing { await engine.cancel(error: error) }
             for slot in slots { await slot.engine.cancel(error: error) }
@@ -979,36 +992,6 @@ public final actor SpeechAnalyzer {
             return naturalFormat
         }
         return lists.first?.first
-    }
-}
-
-/// One module branch and the converter that feeds it.
-///
-/// Only one input operation runs at a time, and finishing runs after input stops,
-/// so the converter is never used concurrently.
-final class BranchInput: @unchecked Sendable {
-    let branch: AudioBranch
-    private let converter: StreamConverter
-
-    init(format: AVAudioFormat) {
-        branch = AudioBranch(format: format)
-        converter = StreamConverter(output: format)
-    }
-
-    func send(_ timed: TimedAudioBuffer) async throws {
-        try await send(converter.convert(timed), sourceEnd: timed.endTime)
-    }
-
-    func flush(sourceEnd: CMTime) async throws {
-        try await send(converter.flush(), sourceEnd: sourceEnd)
-    }
-
-    private func send(_ converted: [TimedAudioBuffer], sourceEnd: CMTime) async throws {
-        for (index, audio) in converted.enumerated() {
-            let end = index == converted.count - 1 ? max(sourceEnd, audio.endTime) : audio.endTime
-            try await branch.send(.init(audio: audio, sourceEnd: end))
-        }
-        if converted.isEmpty { branch.advance(sourceEnd: sourceEnd) }
     }
 }
 
