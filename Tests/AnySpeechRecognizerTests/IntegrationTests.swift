@@ -300,6 +300,157 @@ struct AppleIntegration {
         await #expect(throws: TestFailure.backend) { try await collect(apple) }
     }
 
+    /// Holds Speech's finish calls of an analyzer's native engine until `release` opens,
+    /// then throws `error`, if any.
+    private func holdSpeechFinishes(
+        of analyzer: SpeechAnalyzer,
+        entered: Gate,
+        release: Gate,
+        error: TestFailure? = nil
+    ) async throws {
+        try await #require(analyzer.native).use(
+            finishThroughEndOfInput: { _ in
+                await entered.open()
+                await release.wait()
+                if let error { throw error }
+            },
+            finishAfter: { _, _ in
+                await entered.open()
+                await release.wait()
+                if let error { throw error }
+            }
+        )
+    }
+
+    /// Calls the analyzer's finish method that reaches one of Speech's two finish calls.
+    private static func finish(
+        _ analyzer: SpeechAnalyzer,
+        throughEndOfInput: Bool,
+        after time: CMTime
+    ) async throws {
+        if throughEndOfInput {
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        } else {
+            try await analyzer.finish(after: time)
+        }
+    }
+
+    /// A finish ends when the session is cancelled, although Speech's own call has not returned,
+    /// and Speech's later failure does not change how the session ended.
+    @Test(arguments: [false, true])
+    func aFinishDoesNotWaitForSpeechAfterTheSessionIsCancelled(throughEndOfInput: Bool)
+        async throws
+    {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let entered = Gate()
+        let release = Gate()
+        try await holdSpeechFinishes(
+            of: analyzer,
+            entered: entered,
+            release: release,
+            error: .backend
+        )
+        let finish = Task {
+            try await Self.finish(analyzer, throughEndOfInput: throughEndOfInput, after: time)
+        }
+        try await completing { await entered.wait() }
+        try await completing { await analyzer.cancelAndFinishNow() }
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(2)) { try await finish.value }
+        }
+        #expect(await analyzer.state == .cancelled)
+        await release.open()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await analyzer.state == .cancelled)
+        await #expect(throws: CancellationError.self) {
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        }
+    }
+
+    /// A finish ends with another module's failure, although Speech's own call has not returned.
+    @Test func aFinishDoesNotWaitForSpeechAfterAnotherModuleFails() async throws {
+        let gate = Gate()
+        let failing = FakeExecutor(finalizeGate: gate, finalizationError: .backend)
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let custom = SpeechTranscriber(model: FakeModel(executor: failing))
+        let analyzer = SpeechAnalyzer(modules: [apple, custom])
+        _ = try #require(try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url)))
+        let entered = Gate()
+        let release = Gate()
+        try await holdSpeechFinishes(of: analyzer, entered: entered, release: release)
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        try await completing { await entered.wait() }
+        await gate.open()
+        await #expect(throws: TestFailure.backend) {
+            try await completing(within: .seconds(2)) { try await finish.value }
+        }
+        #expect(await analyzer.state == .failed)
+        await release.open()
+    }
+
+    /// A finish whose caller is cancelled ends, although Speech's own call has not returned,
+    /// and the session does not finish when Speech's call fails later.
+    @Test(arguments: [false, true])
+    func aCancelledFinishDoesNotWaitForSpeech(throughEndOfInput: Bool) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let entered = Gate()
+        let release = Gate()
+        try await holdSpeechFinishes(
+            of: analyzer,
+            entered: entered,
+            release: release,
+            error: .backend
+        )
+        let finish = Task {
+            try await Self.finish(analyzer, throughEndOfInput: throughEndOfInput, after: time)
+        }
+        try await completing { await entered.wait() }
+        finish.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(2)) { try await finish.value }
+        }
+        await release.open()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await analyzer.state == .cancelled)
+        await #expect(throws: CancellationError.self) {
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        }
+    }
+
+    /// A finish reports the error of Speech's finish call unchanged, and fails the session.
+    @Test(arguments: [false, true])
+    func aFinishReportsTheErrorOfSpeech(throughEndOfInput: Bool) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let entered = Gate()
+        let release = Gate()
+        await release.open()
+        try await holdSpeechFinishes(
+            of: analyzer,
+            entered: entered,
+            release: release,
+            error: .backend
+        )
+        await #expect(throws: TestFailure.backend) {
+            try await completing {
+                try await Self.finish(analyzer, throughEndOfInput: throughEndOfInput, after: time)
+            }
+        }
+        #expect(await analyzer.state == .failed)
+        await #expect(throws: TestFailure.backend) { try await collect(apple) }
+    }
+
     /// A finalization that is cancelled before it starts does not reach Speech.
     @Test func aFinalizationCancelledBeforeItStartsDoesNotReachSpeech() async throws {
         let (engine, _, transcriber) = try await preparedEngine { _, _ in nil }

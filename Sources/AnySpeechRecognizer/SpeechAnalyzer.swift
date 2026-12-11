@@ -723,7 +723,8 @@ public final actor SpeechAnalyzer {
 
     /// Finishes after the current input ends, finalizing all results.
     /// - Throws: ``SpeechRecognitionError``,
-    ///   or the error of Apple's Speech framework or of a custom model.
+    ///   the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` when the session is cancelled before it finishes.
     public func finalizeAndFinishThroughEndOfInput() async throws {
         try await finish(finalizing: true, after: nil)
     }

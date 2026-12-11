@@ -336,19 +336,31 @@ actor NativeEngine: AnalysisEngine {
     /// Finalizes the results of Speech's analyzer through a time.
     typealias Finalization = @Sendable (Speech.SpeechAnalyzer, CMTime) async throws -> Void
     private var finalizeSpeech: Finalization = { try await $0.finalize(through: $1) }
-    /// The waits for Speech's finalizations, which end when the engine is cancelled.
-    private var finalizations: [Int: Task<Void, any Error>] = [:]
-    private var finalizationCount = 0
+    /// Finalizes all input of Speech's analyzer and finishes it.
+    typealias FinishThroughEndOfInput = @Sendable (Speech.SpeechAnalyzer) async throws -> Void
+    private var finishSpeechThroughEndOfInput: FinishThroughEndOfInput = {
+        try await $0.finalizeAndFinishThroughEndOfInput()
+    }
+    /// Finishes Speech's analyzer after a time.
+    typealias FinishAfter = @Sendable (Speech.SpeechAnalyzer, CMTime) async throws -> Void
+    private var finishSpeechAfter: FinishAfter = { try await $0.finish(after: $1) }
+    /// The waits for Speech's finalizations and finishes, which end when the engine is cancelled.
+    private var speechWaits: [Int: Task<Void, any Error>] = [:]
+    private var speechWaitCount = 0
 
     /// Replaces Speech's calls, for tests.
     func use(
         findFormat: FormatQuery? = nil,
         replaceModules: ModuleReplacement? = nil,
-        finalize: Finalization? = nil
+        finalize: Finalization? = nil,
+        finishThroughEndOfInput: FinishThroughEndOfInput? = nil,
+        finishAfter: FinishAfter? = nil
     ) {
         if let finalize { finalizeSpeech = finalize }
         if let findFormat { self.findFormat = findFormat }
         if let replaceModules { self.replaceModules = replaceModules }
+        if let finishThroughEndOfInput { finishSpeechThroughEndOfInput = finishThroughEndOfInput }
+        if let finishAfter { finishSpeechAfter = finishAfter }
     }
 
     private var natives: [any Speech.SpeechModule] { members.map(\.member.module) }
@@ -457,23 +469,28 @@ actor NativeEngine: AnalysisEngine {
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         // Speech answers a request for results that a finish has already finalized.
         guard let analyzer, !cancelled else { throw CancellationError() }
-        try Task.checkCancellation()
-        // Speech's call can stay suspended after its analyzer is cancelled,
-        // so the wait ends when the caller or the session is cancelled, or the session fails.
-        // The call then reports a later failure to the session itself.
         let finalizeSpeech = finalizeSpeech
+        try await callSpeech { try await finalizeSpeech(analyzer, time) }
+    }
+
+    /// Calls Speech's analyzer.
+    ///
+    /// Speech's call can stay suspended after its analyzer is cancelled,
+    /// so the wait ends when the caller or the session is cancelled, or the session fails.
+    /// The call then reports a later failure to the session itself.
+    private func callSpeech(_ body: @escaping @Sendable () async throws -> Void) async throws {
+        guard !cancelled else { throw CancellationError() }
+        try Task.checkCancellation()
         let events = events
         let call = Task {
             try Task.checkCancellation()
-            try await FinalizationQueue.reportingFailure(to: events) {
-                try await finalizeSpeech(analyzer, time)
-            }
+            try await FinalizationQueue.reportingFailure(to: events, body)
         }
         let wait = Task { try await FinalizationQueue.wait(for: call) }
-        finalizationCount += 1
-        let id = finalizationCount
-        finalizations[id] = wait
-        defer { finalizations[id] = nil }
+        speechWaitCount += 1
+        let id = speechWaitCount
+        speechWaits[id] = wait
+        defer { speechWaits[id] = nil }
         try await FinalizationQueue.wait(for: wait)
     }
 
@@ -529,12 +546,18 @@ actor NativeEngine: AnalysisEngine {
     {
         branch.finish()
         await run.value
-        try await analyzer?.finalizeAndFinishThroughEndOfInput()
+        if let analyzer {
+            let finish = finishSpeechThroughEndOfInput
+            try await callSpeech { try await finish(analyzer) }
+        }
         await settle()
     }
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
-        try await analyzer?.finish(after: time)
+        if let analyzer {
+            let finish = finishSpeechAfter
+            try await callSpeech { try await finish(analyzer, time) }
+        }
         branch.finish()
         await run.value
         await settle()
@@ -555,7 +578,7 @@ actor NativeEngine: AnalysisEngine {
         cancelled = true
         failConsumptionWaiters()
         for (binding, _) in members { binding.finish(error, error == nil) }
-        for finalization in finalizations.values { finalization.cancel() }
+        for wait in speechWaits.values { wait.cancel() }
         await analyzer?.cancelAndFinishNow()
         for forwarder in forwarders.values { forwarder.cancel() }
         for forwarder in forwarders.values { await forwarder.value }
