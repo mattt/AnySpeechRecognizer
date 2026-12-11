@@ -775,6 +775,9 @@ public final actor SpeechAnalyzer {
             try checkUsable()
             input.withLock { $0 }?.cancel()
             state = .finished
+            // A module change can add modules after the finish took its slots above.
+            for slot in self.slots { slot.input.branch.finish() }
+            for binding in bindings { binding.finish(nil, false) }
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
@@ -872,6 +875,13 @@ public final actor SpeechAnalyzer {
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
+    /// A finish does not wait for a change. If the session finishes while a change is adding
+    /// a module, the module's results close without a finalization,
+    /// and the change throws `CancellationError` if it has not installed the module.
+    /// A finish chooses its modules when it starts to wait for them.
+    /// A module that is installed later can read audio until the session finishes,
+    /// but loses the results that it has not published by then,
+    /// also when this method has returned.
     /// Cancelling the task that calls this method cancels the session.
     /// - Parameter newModules: Package modules.
     /// - Throws: A configuration error, or an error from preparing added modules.
