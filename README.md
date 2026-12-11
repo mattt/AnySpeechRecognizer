@@ -189,6 +189,15 @@ and waits for cleanup.
 The active input operation throws `CancellationError`.
 If the session already failed, it keeps the original error.
 
+Keep a reference to an analyzer that reads input by itself.
+Releasing it ends the input and closes every module's results,
+and the results that are already published can still be read.
+Two operations delay the release until they end:
+the preparation of the modules for the first buffer,
+and, after the last buffer, the wait until each module has read its input.
+An analyzer that you start with `finishAfterFile: true`
+finishes its file without a reference.
+
 `finish(after:)` and `finalizeAndFinish(through:)` can finish a session
 while an input operation is still reading input.
 The session then finishes without an error and its state is `finished`.

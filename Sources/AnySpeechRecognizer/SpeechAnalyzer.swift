@@ -10,6 +10,12 @@ import Synchronization
 /// and keeps every result on the source timeline.
 /// Controls such as ``finalize(through:)`` refer to source times,
 /// so they can run while another task supplies input.
+///
+/// Keep a reference to an analyzer that reads input by itself.
+/// Releasing it ends the input and closes the modules' results.
+/// Two operations delay the release until they end:
+/// the preparation of the modules for the first buffer,
+/// and, after the last buffer, the wait until each module has read its input.
 public final actor SpeechAnalyzer {
     /// Native analysis options: task priority, model retention, and resource limits.
     ///
@@ -111,6 +117,8 @@ public final actor SpeechAnalyzer {
     }
 
     /// Creates an analyzer and starts analyzing an input sequence autonomously.
+    ///
+    /// Keep a reference to the analyzer: releasing it ends the input.
     /// - Parameters:
     ///   - inputSequence: Audio with optional explicit start times.
     ///   - modules: Package modules.
@@ -135,14 +143,20 @@ public final actor SpeechAnalyzer {
         self.volatileHandler = volatileRangeChangedHandler
         (self.bindings, self.configurationError) = Self.bind(modules)
         self.inputActive = true
-        let task = Task<CMTime?, any Error> { [self] in
-            try await self.consume(.sequence(AnyInputSequence(inputSequence)))
+        let task = Task<CMTime?, any Error> { [weak self] in
+            let source = InputSource.sequence(AnyInputSequence(inputSequence))
+            return try await Self.consume(source, for: { [weak self] in self })
         }
         input.withLock { $0 = task }
-        Task { [self] in await self.watchAutonomousInput(task, finishAfter: false) }
+        Task { [weak self] in
+            let result = await task.result
+            await self?.inputEnded(result, finishAfter: false)
+        }
     }
 
     /// Creates an analyzer and starts analyzing a file autonomously.
+    ///
+    /// Releasing the analyzer ends the input, unless `finishAfterFile` is `true`.
     /// - Parameters:
     ///   - inputAudioFile: The file, read from its current position.
     ///   - modules: Package modules.
@@ -172,8 +186,11 @@ public final actor SpeechAnalyzer {
     }
 
     /// Releasing an analyzer without finishing it ends input and closes its modules' results.
+    /// Results that the modules have published can still be read.
     deinit {
         input.withLock { $0 }?.cancel()
+        // The results end before an engine's cancellation, which discards unread results.
+        for binding in bindings { binding.finish(nil, false) }
         for slot in slots {
             slot.input.branch.finish(throwing: CancellationError())
             slot.input.terminate(CancellationError())
@@ -181,7 +198,6 @@ public final actor SpeechAnalyzer {
             let engine = slot.engine
             Task { await engine.cancel(error: nil) }
         }
-        for binding in bindings { binding.finish(nil, false) }
     }
 
     /// Claims each module for this analyzer.
@@ -446,6 +462,8 @@ public final actor SpeechAnalyzer {
     }
 
     /// Starts analyzing an input sequence autonomously and returns immediately.
+    ///
+    /// Keep a reference to the analyzer: releasing it ends the input.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Throws: An error if the session cannot accept input.
     public func start<InputSequence: AsyncSequence & Sendable>(inputSequence: InputSequence)
@@ -455,6 +473,8 @@ public final actor SpeechAnalyzer {
     }
 
     /// Starts analyzing a file autonomously and returns immediately.
+    ///
+    /// Releasing the analyzer ends the input, unless `finishAfterFile` is `true`.
     /// - Parameters:
     ///   - audioFile: The file, read from its current position.
     ///   - finishAfterFile: Whether to finalize and finish after the file.
@@ -468,16 +488,21 @@ public final actor SpeechAnalyzer {
     private func startInput(_ source: InputSource, finishAfter: Bool) throws {
         try checkUsable()
         try reserveInput()
-        let task = Task<CMTime?, any Error>(priority: options?.priority) {
-            try await self.consume(source)
+        let task = Task<CMTime?, any Error>(priority: options?.priority) { [weak self] in
+            try await Self.consume(source, for: { [weak self] in self })
         }
         input.withLock { $0 = task }
-        Task { await self.watchAutonomousInput(task, finishAfter: finishAfter) }
+        // An analyzer that finishes after its input stays alive until it has finished.
+        let owner = finishAfter ? self : nil
+        Task { [weak self] in
+            let result = await task.result
+            await (owner ?? self)?.inputEnded(result, finishAfter: finishAfter)
+        }
     }
 
     /// Reports autonomous input failures and optionally finishes after the input ends.
-    private func watchAutonomousInput(_ task: Task<CMTime?, any Error>, finishAfter: Bool) async {
-        switch await task.result {
+    private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
+        switch result {
         case .success:
             if finishAfter {
                 do { try await finalizeAndFinishThroughEndOfInput() } catch {
@@ -503,7 +528,7 @@ public final actor SpeechAnalyzer {
         try checkUsable()
         try reserveInput()
         let task = Task<CMTime?, any Error>(priority: options?.priority) {
-            try await self.consume(source)
+            try await Self.consume(source, for: { self })
         }
         input.withLock { $0 = task }
         do {
@@ -528,17 +553,45 @@ public final actor SpeechAnalyzer {
     }
 
     /// Reads one source, sending each buffer to every module branch.
-    private func consume(_ source: InputSource) async throws -> CMTime? {
-        defer { inputActive = false }
-        try checkUsable()
+    ///
+    /// The method keeps no analyzer while it waits for the source or for a module's capacity,
+    /// so that releasing an analyzer that reads input by itself ends the input.
+    /// - Parameter owner: Returns the analyzer, or `nil` after its release.
+    private static func consume(
+        _ source: InputSource,
+        for owner: @Sendable () -> SpeechAnalyzer?
+    ) async throws -> CMTime? {
         var last: CMTime?
-        var iterator = source.makeIterator(continuingAt: timeline.lastEnd)
-        while let (buffer, start) = try await iterator.next() {
-            try Task.checkCancellation()
-            let (timed, inputs) = try await admit(buffer, startTime: start)
-            try await BranchInput.perform(inputs) { try await $0.send(timed) }
-            last = timed.endTime
+        do {
+            guard let timeline = try await owner()?.beginInput() else { throw CancellationError() }
+            var iterator = source.makeIterator(continuingAt: timeline.lastEnd)
+            while let (buffer, start) = try await iterator.next() {
+                try Task.checkCancellation()
+                // The source gives the buffer up, and nothing here uses it after the analyzer.
+                nonisolated(unsafe) let buffer = buffer
+                guard let (timed, inputs) = try await owner()?.admit(buffer, startTime: start)
+                else { throw CancellationError() }
+                try await BranchInput.perform(inputs) { try await $0.send(timed) }
+                last = timed.endTime
+            }
+        } catch {
+            await owner()?.releaseInput()
+            throw error
         }
+        guard let analyzer = owner() else { throw CancellationError() }
+        return try await analyzer.completeInput(through: last)
+    }
+
+    private func beginInput() throws -> InputTimeline {
+        try checkUsable()
+        return timeline
+    }
+
+    private func releaseInput() { inputActive = false }
+
+    /// Flushes the modules after the last buffer, and waits until they have read their input.
+    private func completeInput(through last: CMTime?) async throws -> CMTime? {
+        defer { inputActive = false }
         // Each input operation delivers all of its audio, then ends its native segment.
         // Input is consumed when every module has pulled it.
         if let last {
