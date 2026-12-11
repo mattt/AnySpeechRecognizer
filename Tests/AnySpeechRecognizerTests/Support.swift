@@ -50,7 +50,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
     let analyzeGate: Gate?
     /// Holds finalization until a test opens it; cancellation does not open it.
     let finalizeGate: Gate?
-    /// Holds cancellation until a test opens it.
+    /// Holds the first cancellation until a test opens it.
     let cancelGate: Gate?
     let backendError: TestFailure?
     let preparationError: TestFailure?
@@ -143,7 +143,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelCount += 1
-        await cancelGate?.wait()
+        if cancelCount == 1 { await cancelGate?.wait() }
         await prepareGate?.open()
         await analyzeGate?.open()
         sink = nil

@@ -222,3 +222,33 @@ func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async
     await gate.open()
     _ = await finishing(within: .seconds(2)) { try await finalization.value }
 }
+
+/// A weak reference to an analyzer, for tests of its lifetime.
+private final class WeakAnalyzer: @unchecked Sendable {
+    weak var value: SpeechAnalyzer?
+}
+
+/// A finish that the session's cleanup ends does not keep the analyzer alive
+/// while a module is still stopping.
+@Test func aFinishEndedByCleanupReleasesTheAnalyzer() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = Gate()
+    let executor = FakeExecutor(cancelGate: gate)
+    let reference = WeakAnalyzer()
+    do {
+        let analyzer = SpeechAnalyzer(
+            modules: [SpeechTranscriber(model: FakeModel(executor: executor))]
+        )
+        reference.value = analyzer
+        let time = try #require(try await analyzer.analyzeSequence(from: file))
+        let finish = Task { try await analyzer.finish(after: time) }
+        await eventually { await executor.cancelCount == 1 }
+        try await completing { await analyzer.cancelAndFinishNow() }
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(2)) { try await finish.value }
+        }
+    }
+    await eventually { reference.value == nil }
+    await gate.open()
+}

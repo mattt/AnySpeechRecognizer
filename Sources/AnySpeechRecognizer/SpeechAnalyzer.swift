@@ -793,7 +793,9 @@ public final actor SpeechAnalyzer {
             try checkUsable()
             let end = timeline.lastEnd
             let slots = slots
-            let work = Task<Void, any Error> {
+            // The work holds the analyzer weakly, so that a module that is slow to stop
+            // does not keep a session that has ended alive.
+            let work = Task<Void, any Error> { [weak self] in
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     for slot in slots {
                         group.addTask {
@@ -817,7 +819,7 @@ public final actor SpeechAnalyzer {
                     do {
                         while try await group.next() != nil {}
                     } catch {
-                        throw await self.fail(error)
+                        throw await self?.fail(error) ?? error
                     }
                 }
             }
