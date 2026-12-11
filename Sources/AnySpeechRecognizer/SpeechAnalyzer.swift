@@ -192,10 +192,13 @@ public final actor SpeechAnalyzer {
     /// Releasing an analyzer without finishing it ends input and closes its modules' results.
     /// Results that the modules have published can still be read.
     deinit {
-        // A cleanup that has started owns the modules, and closes their results
-        // with the session's error.
-        guard cleanup == nil else { return }
         input.withLock { $0 }?.cancel()
+        // A cleanup that has started closes the modules' results with the session's error
+        // and cancels the engines, so only the analysis tasks remain to cancel.
+        if cleanup != nil {
+            for slot in slots { slot.run.cancel() }
+            return
+        }
         // The results end before an engine's cancellation, which discards unread results.
         for binding in bindings { binding.finish(nil, false) }
         for slot in slots {
@@ -832,14 +835,15 @@ public final actor SpeechAnalyzer {
             let wait = CancellableWait()
             finishWait = wait
             // Cancelling the work ends its modules' cancellable waits.
+            // A module's cancellation handler can wait for the session's cleanup,
+            // so the work is cancelled in another task, after this wait has ended.
             defer {
                 finishWait = nil
-                work.cancel()
+                Task.detached { work.cancel() }
             }
             try await withTaskCancellationHandler {
                 try await wait.wait(for: work)
             } onCancel: {
-                work.cancel()
                 wait.cancel()
             }
             try checkUsable()
@@ -904,8 +908,6 @@ public final actor SpeechAnalyzer {
                 slot.input.terminate(error ?? CancellationError())
             }
             for binding in bindings { binding.finish(error, error == nil) }
-            // A module that decodes without suspending sees only the cancellation of its task.
-            for slot in slots { slot.run.cancel() }
             // Engines cancel at the same time, so that one that is slow to cancel
             // does not keep another's callers waiting.
             await withTaskGroup(of: Void.self) { group in
