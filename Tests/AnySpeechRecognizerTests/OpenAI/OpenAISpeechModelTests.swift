@@ -1027,7 +1027,6 @@ struct OpenAISpeechModelTests {
     /// Checks that no public text of an error contains the secret:
     /// as it is, percent-decoded, or with JSON `\u` escapes decoded.
     func expectNoSecret(_ error: SpeechRecognitionError, _ failure: OpenAISpeechModelError) {
-        // Built in steps, because Swift 6.2 cannot type-check one expression in time.
         var texts: [String] = [
             error.message, String(describing: error), error.localizedDescription,
             error.errorDescription ?? "",
