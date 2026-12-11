@@ -113,8 +113,7 @@ struct OptionalAssetModel: SpeechRecognitionModel {
     await #expect {
         try await analyzer.prepareToAnalyze(in: nil)
     } throws: { error in
-        guard case .missingAssets = error as? SpeechRecognitionError else { return false }
-        return true
+        (error as? SpeechRecognitionError)?.kind == .missingAssets
     }
     #expect(await model.executor.prepareCount == 0)
     await analyzer.cancelAndFinishNow()

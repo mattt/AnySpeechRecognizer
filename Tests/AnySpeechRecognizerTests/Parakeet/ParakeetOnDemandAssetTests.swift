@@ -315,9 +315,7 @@ struct ParakeetOnDemandAssetTests {
             let error = await #expect(throws: (any Error).self) {
                 try await analyzer.prepareToAnalyze(in: nil)
             }
-            if case .missingAssets(let message)? = error as? SpeechRecognitionError {
-                Issue.record("Analysis required the live encoder: \(message)")
-            }
+            #expect((error as? SpeechRecognitionError)?.kind != .missingAssets)
             await analyzer.cancelAndFinishNow()
             #expect(server.requests.count == requests)
         }
