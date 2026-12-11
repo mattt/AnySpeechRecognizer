@@ -192,6 +192,9 @@ public final actor SpeechAnalyzer {
     /// Releasing an analyzer without finishing it ends input and closes its modules' results.
     /// Results that the modules have published can still be read.
     deinit {
+        // A cleanup that has started owns the modules, and closes their results
+        // with the session's error.
+        guard cleanup == nil else { return }
         input.withLock { $0 }?.cancel()
         // The results end before an engine's cancellation, which discards unread results.
         for binding in bindings { binding.finish(nil, false) }

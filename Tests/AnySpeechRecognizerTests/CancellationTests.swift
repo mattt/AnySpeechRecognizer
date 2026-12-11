@@ -252,3 +252,27 @@ private final class WeakAnalyzer: @unchecked Sendable {
     await eventually { reference.value == nil }
     await gate.open()
 }
+
+/// Releasing an analyzer right after a finish fails does not hide the error
+/// from the module's results.
+@Test func releasingAnAnalyzerAfterAFailedFinishKeepsTheError() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    for _ in 0 ..< 50 {
+        let module = SpeechTranscriber(
+            model: FakeModel(executor: FakeExecutor(finalizationError: .backend))
+        )
+        let results = Task { try await collect(module) }
+        do {
+            let analyzer = SpeechAnalyzer(modules: [module])
+            file.framePosition = 0
+            _ = try await analyzer.analyzeSequence(from: file)
+            await #expect(throws: TestFailure.backend) {
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+        }
+        await #expect(throws: TestFailure.backend) {
+            try await completing { try await results.value }
+        }
+    }
+}
