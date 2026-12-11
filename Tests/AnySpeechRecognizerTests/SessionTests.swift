@@ -102,16 +102,16 @@ import Testing
         _ = try await analyzer.analyzeSequence(from: file)
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         Issue.record("Expected the backend failure.")
-    } catch SpeechRecognitionError.backendFailure(let error) {
-        #expect(error as? TestFailure == .backend)
+    } catch let error as SpeechRecognitionError where error.kind == .backendFailure {
+        #expect(error.underlyingError as? TestFailure == .backend)
     }
     await analyzer.cancelAndFinishNow()
     #expect(await analyzer.state == .failed)
     do {
         _ = try await collect(transcriber)
         Issue.record("Expected the original result error.")
-    } catch SpeechRecognitionError.backendFailure(let error) {
-        #expect(error as? TestFailure == .backend)
+    } catch let error as SpeechRecognitionError where error.kind == .backendFailure {
+        #expect(error.underlyingError as? TestFailure == .backend)
     }
 }
 
@@ -198,7 +198,7 @@ import Testing
         _ = try await analyzer.analyzeSequence(from: file)
         try await analyzer.finalizeAndFinishThroughEndOfInput()
         Issue.record("Expected bounded result overflow.")
-    } catch SpeechRecognitionError.bufferOverflow {}
+    } catch let error as SpeechRecognitionError where error.kind == .bufferOverflow {}
     await #expect(throws: SpeechRecognitionError.self) { try await collect(transcriber) }
     #expect(await analyzer.state == .failed)
 }

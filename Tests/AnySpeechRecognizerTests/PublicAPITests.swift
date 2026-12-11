@@ -6,7 +6,8 @@ import Testing
 
 import AnySpeechRecognizer
 
-private struct UpstreamError: LocalizedError, Equatable {
+private struct UpstreamError: LocalizedError, Equatable, CustomStringConvertible {
+    var description: String { "upstream: stopped" }
     var errorDescription: String? { "The upstream model stopped." }
 }
 
@@ -42,12 +43,12 @@ private let kindDescriptions: [(SpeechRecognitionError.Kind, String)] = [
     (.backendFailure, "Backend failure"),
 ]
 
-@Test func errorAccessorsDescribeEveryCase() {
+@Test func errorFactoriesSetEveryProperty() {
     for (error, kind, message) in errorCases {
         #expect(error.kind == kind)
         #expect(error.message == message)
         #expect(error.errorDescription == message)
-        #expect(error.errorDescription == error.message)
+        #expect(String(describing: error) == message)
         #expect(error.localizedDescription == message)
         if error.kind == .backendFailure {
             #expect(error.underlyingError as? UpstreamError == UpstreamError())
@@ -69,7 +70,7 @@ private let kindDescriptions: [(SpeechRecognitionError.Kind, String)] = [
     #expect(Set(kindDescriptions.map(\.0)).count == kindDescriptions.count)
 }
 
-@Test func errorCaseConstructorsAreFunctionValues() {
+@Test func errorFactoriesAreFunctionValues() {
     let typed: (String) -> SpeechRecognitionError = SpeechRecognitionError.missingAssets
     let untyped = SpeechRecognitionError.missingAssets
     #expect(typed("a").kind == .missingAssets)
@@ -139,26 +140,26 @@ private let kindDescriptions: [(SpeechRecognitionError.Kind, String)] = [
     #expect(underlying as? UpstreamError == UpstreamError())
 }
 
-@Test func caseHandlersFromVersion01StillMatch() {
-    var matchedOverflow = false
-    do {
-        throw SpeechRecognitionError.bufferOverflow
-    } catch SpeechRecognitionError.bufferOverflow {
-        matchedOverflow = true
-    } catch {
-        Issue.record("Unexpected error: \(error)")
-    }
-    #expect(matchedOverflow)
+@Test func errorsDescribeThemselvesWithoutAMessage() {
+    let kindOnly = SpeechRecognitionError(kind: .invalidAudio)
+    #expect(kindOnly.kind == .invalidAudio)
+    #expect(kindOnly.message == "Invalid audio")
+    #expect(kindOnly.underlyingError == nil)
 
-    var underlying: (any Error)?
-    do {
-        throw SpeechRecognitionError.backendFailure(underlying: UpstreamError())
-    } catch SpeechRecognitionError.backendFailure(let error) {
-        underlying = error
-    } catch {
-        Issue.record("Unexpected error: \(error)")
-    }
-    #expect(underlying is UpstreamError)
+    let caused = SpeechRecognitionError(kind: .invalidAudio, underlyingError: UpstreamError())
+    #expect(caused.kind == .invalidAudio)
+    #expect(caused.message == "Invalid audio: upstream: stopped")
+    #expect(caused.underlyingError as? UpstreamError == UpstreamError())
+
+    let described = SpeechRecognitionError(
+        kind: .invalidAudio,
+        message: "Conversion failed.",
+        underlyingError: UpstreamError()
+    )
+    #expect(described.kind == .invalidAudio)
+    #expect(described.message == "Conversion failed.")
+    #expect(described.localizedDescription == "Conversion failed.")
+    #expect(described.underlyingError as? UpstreamError == UpstreamError())
 }
 
 private let availabilityCases:

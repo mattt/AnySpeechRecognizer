@@ -105,11 +105,8 @@ struct ParakeetExecutorTests {
                     context: AnalysisContext()
                 )
             }
-            guard case .unsupportedConfiguration(let reason) = error else {
-                Issue.record("Expected unsupportedConfiguration, got \(String(describing: error)).")
-                return
-            }
-            #expect(reason.contains("has 1024 tokens, but the v3 variant has 8192"))
+            #expect(error?.kind == .unsupportedConfiguration)
+            #expect(error?.message.contains("has 1024 tokens, but the v3 variant has 8192") == true)
         }
     }
 }

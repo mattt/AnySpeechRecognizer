@@ -3,37 +3,48 @@ import Foundation
 /// An error in configuration, audio, session control, or a recognition backend.
 /// Task cancellation uses `CancellationError` instead.
 ///
-/// Version 0.4.0 makes this type a structure with the same factories,
-/// so use ``kind``, ``message``, and ``underlyingError`` instead of matching cases.
+/// Every error has a ``kind`` that names what went wrong
+/// and a ``message`` that describes it.
+/// ``underlyingError`` has the error that caused this one, if any.
+///
+/// Match an error by its kind:
+///
+/// ```swift
+/// do {
+///     try await analyzer.prepareToAnalyze(in: nil)
+/// } catch let error as SpeechRecognitionError where error.kind == .missingAssets {
+///     print("Install the assets first: \(error.message)")
+/// }
+/// ```
+///
+/// ## Migration from version 0.3
+///
+/// Through version 0.3, `SpeechRecognitionError` is an enum,
+/// and version 0.4 makes it a struct.
+/// Code that creates an error compiles unchanged,
+/// because each case of the enum is now a static factory or property with the same message.
+/// Code that matches a case needs these changes:
+///
+/// - Replace `catch SpeechRecognitionError.missingAssets(let message)`
+///   and the same pattern for the other cases
+///   with `catch let error as SpeechRecognitionError where error.kind == .missingAssets`,
+///   and read ``message``.
+/// - Replace `catch SpeechRecognitionError.backendFailure(let underlying)`
+///   with a comparison of ``kind`` to ``Kind/backendFailure``,
+///   and read ``underlyingError``.
+/// - Replace `switch error` over the cases with `switch error.kind`,
+///   and add a `default` case.
+///
+/// Two results change without a compiler error:
+///
+/// - An error prints as its ``message``, without the name of the case.
+/// - An `NSError` made from an error has the same code for every kind.
+///   Read ``kind`` instead.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
-public enum SpeechRecognitionError: Error, Sendable {
-    /// The selected provider does not support a requested module, option, or operation.
-    case unsupportedConfiguration(String)
-    /// The selected backend cannot run on this device.
-    case unavailableProvider(String)
-    /// The backend cannot recognize the requested locale.
-    case unsupportedLanguage(String)
-    /// Required assets are absent; install them before analysis.
-    case missingAssets(String)
-    /// A downloaded model file does not match its expected size or digest.
-    /// The message names the file.
-    case assetVerificationFailed(String)
-    /// The audio format, duration, or sample data is invalid.
-    case invalidAudio(String)
-    /// An operation conflicts with the current session state.
-    case invalidSessionState(String)
-    /// The consumer did not drain the finite result buffer.
-    case bufferOverflow
-    /// A backend returned inconsistent text or timing.
-    case invalidResult(String)
-    /// An upstream operation failed; its original error is retained.
-    case backendFailure(underlying: any Error)
-}
-
-extension SpeechRecognitionError {
+public struct SpeechRecognitionError: Error, Sendable, CustomStringConvertible, LocalizedError {
     /// What went wrong. More kinds can be added, so a `switch` over them needs a `default`.
     public struct Kind: Hashable, Sendable, CustomStringConvertible {
         public let description: String
@@ -65,46 +76,106 @@ extension SpeechRecognitionError {
     }
 
     /// What went wrong.
-    public var kind: Kind {
-        switch self {
-        case .unsupportedConfiguration: .unsupportedConfiguration
-        case .unavailableProvider: .unavailableProvider
-        case .unsupportedLanguage: .unsupportedLanguage
-        case .missingAssets: .missingAssets
-        case .assetVerificationFailed: .assetVerificationFailed
-        case .invalidAudio: .invalidAudio
-        case .invalidSessionState: .invalidSessionState
-        case .bufferOverflow: .bufferOverflow
-        case .invalidResult: .invalidResult
-        case .backendFailure: .backendFailure
-        }
+    public let kind: Kind
+
+    /// A description of the error.
+    public let message: String
+
+    /// The error that caused this one, such as a backend's.
+    public let underlyingError: (any Error)?
+
+    /// Creates a speech recognition error.
+    ///
+    /// Prefer the static factories, such as ``missingAssets(_:)``,
+    /// for the errors that they cover.
+    ///
+    /// - Parameters:
+    ///   - kind: What went wrong.
+    ///   - message: A description of the error.
+    ///     If `nil`, the description is made from the kind and the underlying error.
+    ///   - underlyingError: The error that caused this one.
+    public init(
+        kind: Kind,
+        message: String? = nil,
+        underlyingError: (any Error)? = nil
+    ) {
+        self.kind = kind
+        self.message =
+            message
+            ?? underlyingError.map { "\(kind): \($0)" }
+            ?? kind.description
+        self.underlyingError = underlyingError
     }
 
-    /// A description of the error, which ``errorDescription`` also returns.
-    public var message: String {
-        switch self {
-        case .unsupportedConfiguration(let reason), .unavailableProvider(let reason),
-            .unsupportedLanguage(let reason), .missingAssets(let reason),
-            .assetVerificationFailed(let reason),
-            .invalidAudio(let reason), .invalidSessionState(let reason), .invalidResult(let reason):
-            return reason
-        case .bufferOverflow:
-            return
-                "The result buffer is full. Consume results during analysis, or cancel the analyzer."
-        case .backendFailure(let error):
-            return "Speech recognition failed: \(error.localizedDescription)"
-        }
-    }
+    public var description: String { message }
 
-    /// The error that caused this one: the wrapped error of a backend failure, and `nil` otherwise.
-    public var underlyingError: (any Error)? {
-        if case .backendFailure(let error) = self { return error }
-        return nil
-    }
+    public var errorDescription: String? { message }
 }
 
-extension SpeechRecognitionError: LocalizedError {
-    public var errorDescription: String? { message }
+extension SpeechRecognitionError {
+    /// The selected provider does not support a requested module, option, or operation.
+    /// - Parameter message: A description of the error.
+    public static func unsupportedConfiguration(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .unsupportedConfiguration, message: message)
+    }
+
+    /// The selected backend cannot run on this device.
+    /// - Parameter message: A description of the error.
+    public static func unavailableProvider(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .unavailableProvider, message: message)
+    }
+
+    /// The backend cannot recognize the requested locale.
+    /// - Parameter message: A description of the error.
+    public static func unsupportedLanguage(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .unsupportedLanguage, message: message)
+    }
+
+    /// Required assets are absent; install them before analysis.
+    /// - Parameter message: A description of the error.
+    public static func missingAssets(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .missingAssets, message: message)
+    }
+
+    /// A downloaded model file does not match its expected size or digest.
+    /// - Parameter message: A description of the error that names the file.
+    public static func assetVerificationFailed(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .assetVerificationFailed, message: message)
+    }
+
+    /// The audio format, duration, or sample data is invalid.
+    /// - Parameter message: A description of the error.
+    public static func invalidAudio(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .invalidAudio, message: message)
+    }
+
+    /// An operation conflicts with the current session state.
+    /// - Parameter message: A description of the error.
+    public static func invalidSessionState(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .invalidSessionState, message: message)
+    }
+
+    /// The consumer did not drain the finite result buffer.
+    public static let bufferOverflow = SpeechRecognitionError(
+        kind: .bufferOverflow,
+        message: "The result buffer is full. Consume results during analysis, or cancel the analyzer."
+    )
+
+    /// A backend returned inconsistent text or timing.
+    /// - Parameter message: A description of the error.
+    public static func invalidResult(_ message: String) -> SpeechRecognitionError {
+        SpeechRecognitionError(kind: .invalidResult, message: message)
+    }
+
+    /// An upstream operation failed.
+    /// - Parameter underlying: The operation's error, which ``underlyingError`` returns.
+    public static func backendFailure(underlying: any Error) -> SpeechRecognitionError {
+        SpeechRecognitionError(
+            kind: .backendFailure,
+            message: "Speech recognition failed: \(underlying.localizedDescription)",
+            underlyingError: underlying
+        )
+    }
 }
 
 func recognitionError(_ error: any Error) -> any Error {

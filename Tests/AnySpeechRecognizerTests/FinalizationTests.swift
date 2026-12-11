@@ -261,11 +261,8 @@ struct FinalizationTests {
         let error = await #expect(throws: SpeechRecognitionError.self) {
             try await finalization.value
         }
-        guard case .backendFailure(let underlying) = error else {
-            Issue.record("Expected backendFailure, got \(String(describing: error)).")
-            return
-        }
-        #expect(underlying as? TestFailure == .backend)
+        #expect(error?.kind == .backendFailure)
+        #expect(error?.underlyingError as? TestFailure == .backend)
         #expect(await executor.finalizations.isEmpty)
         continuation.finish()
     }

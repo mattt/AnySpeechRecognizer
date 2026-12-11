@@ -422,11 +422,9 @@ struct ParakeetAssetTests {
             #expect(path == Fixture.decoderProgram)
             #expect(reason.contains("SHA-256"))
             let mapped = recognitionError(try #require(error))
-            guard case SpeechRecognitionError.assetVerificationFailed(let message) = mapped else {
-                Issue.record("Unexpected mapping: \(mapped)")
-                return
-            }
-            #expect(message.contains(Fixture.decoderProgram))
+            let recognitionError = try #require(mapped as? SpeechRecognitionError)
+            #expect(recognitionError.kind == .assetVerificationFailed)
+            #expect(recognitionError.message.contains(Fixture.decoderProgram))
             let directory = store.directory(for: manifest)
             #expect(!FileManager.default.fileExists(atPath: directory.appending(path: path).path))
             #expect(
