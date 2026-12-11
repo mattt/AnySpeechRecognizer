@@ -258,16 +258,14 @@ struct FinalizationTests {
         let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
         await executor.finalizationArrives()
         await executor.release.open()
-        let error = await #expect(throws: SpeechRecognitionError.self) {
+        await #expect(throws: TestFailure.backend) {
             try await finalization.value
         }
-        #expect(error?.kind == .backendFailure)
-        #expect(error?.underlyingError as? TestFailure == .backend)
         #expect(await executor.finalizations.isEmpty)
         continuation.finish()
     }
 
-    /// An executor's error from finalization fails the session with a backend failure,
+    /// An executor's error from finalization fails the session unchanged,
     /// as the same error from analysis does, and ends the module's results with it.
     @Test func aFinalizationErrorFailsTheSession() async throws {
         let executor = FakeExecutor(finalizationError: .backend)
@@ -276,15 +274,12 @@ struct FinalizationTests {
         let results = Task { try await collect(transcriber) }
         let (_, file) = try audioFile(frames: 16_000)
         let time = try #require(try await analyzer.analyzeSequence(from: file))
-        let error = await #expect(throws: SpeechRecognitionError.self) {
+        await #expect(throws: TestFailure.backend) {
             try await analyzer.finalizeAndFinish(through: time)
         }
-        #expect(error?.kind == .backendFailure)
-        #expect(error?.underlyingError as? TestFailure == .backend)
-        let resultError = await #expect(throws: SpeechRecognitionError.self) {
+        await #expect(throws: TestFailure.backend) {
             try await results.value
         }
-        #expect(resultError?.underlyingError as? TestFailure == .backend)
         #expect(await analyzer.state == .failed)
     }
 
@@ -302,16 +297,14 @@ struct FinalizationTests {
         let finalization = Task { try await analyzer.finalize(through: time) }
         await blocked.finalizeEntered.wait()
         for result in results {
-            let error = await #expect(throws: SpeechRecognitionError.self) { try await result.value }
-            #expect(error?.underlyingError as? TestFailure == .backend)
+            await #expect(throws: TestFailure.backend) { try await result.value }
         }
         #expect(await analyzer.state == .failed)
         #expect(await !gate.isOpen)
         await gate.open()
-        let error = await #expect(throws: SpeechRecognitionError.self) {
+        await #expect(throws: TestFailure.backend) {
             try await finalization.value
         }
-        #expect(error?.underlyingError as? TestFailure == .backend)
     }
 
     /// Cancelling the session or the caller's task ends the wait, even when the executor is slow
@@ -357,7 +350,7 @@ struct FinalizationTests {
         for result in results {
             switch ending {
             case .throwError:
-                #expect(throws: SpeechRecognitionError.self) { try result.get() }
+                #expect(throws: TestFailure.backend) { try result.get() }
             case .resume, .returnEarly, .throwCancellation:
                 #expect(throws: CancellationError.self) { try result.get() }
             }
@@ -369,7 +362,7 @@ struct FinalizationTests {
             try await finish.value
             #expect(await analyzer.state == .finished)
         case .throwError:
-            await #expect(throws: SpeechRecognitionError.self) { try await finish.value }
+            await #expect(throws: TestFailure.backend) { try await finish.value }
         }
         continuation.finish()
     }
@@ -477,11 +470,9 @@ struct FinalizationTests {
         #expect(await !gate.isOpen)
 
         await gate.open()
-        let error = await #expect(throws: SpeechRecognitionError.self) {
+        await #expect(throws: TestFailure.backend) {
             try await completing { try await results.value }
         }
-        #expect(error?.kind == .backendFailure)
-        #expect(error?.underlyingError as? TestFailure == .backend)
         #expect(await analyzer.state == .failed)
         continuation.finish()
         await analyzer.cancelAndFinishNow()

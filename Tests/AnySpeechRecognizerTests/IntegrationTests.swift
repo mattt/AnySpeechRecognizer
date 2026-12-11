@@ -130,11 +130,320 @@ struct AppleIntegration {
         #expect(await analyzer.state == .finished)
     }
 
+    /// A prepared native engine with one module, whose later format queries a test controls.
+    private func preparedEngine(
+        _ query: @escaping NativeEngine.FormatQuery
+    ) async throws -> (NativeEngine, (binding: ModuleBinding, member: NativeMember), SpeechTranscriber) {
+        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+        let member = try Self.member(transcriber)
+        let engine = NativeEngine(
+            members: [member],
+            options: nil,
+            events: .init(fail: { _ in }, volatileRangeChanged: { _, _ in })
+        )
+        await engine.use(findFormat: query)
+        // Without a format, the assets are not installed, and preparation would download them.
+        let format = try #require(
+            await Speech.SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [member.member.module])
+        )
+        try await engine.prepare(format: format, context: AnalysisContext())
+        return (engine, member, transcriber)
+    }
+
+    private static func member(_ module: SpeechTranscriber) throws
+        -> (binding: ModuleBinding, member: NativeMember)
+    {
+        guard case .native(let member) = module.binding.backend else {
+            throw SpeechRecognitionError.unsupportedConfiguration("Not an Apple-backed module.")
+        }
+        return (module.binding, member)
+    }
+
+    /// A module without a format does not reach Speech, which could download its assets.
+    @Test func anAddedModuleWithoutAFormatDoesNotReachSpeech() async throws {
+        let (engine, first, transcriber) = try await preparedEngine { _, _ in nil }
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await engine.setMembers([first, try Self.member(added)])
+        }
+        #expect(error?.kind == .missingAssets)
+        #expect(await engine.members.map(\.binding.id) == [first.binding.id])
+        #expect(await engine.forwarders.count == 1)
+        await engine.cancel(error: nil)
+        withExtendedLifetime(transcriber) {}
+    }
+
+    /// A module is not added to an engine that closes during the format query.
+    @Test(arguments: [false, true])
+    func anEngineThatClosesDuringTheFormatQueryAddsNoModule(findsFormat: Bool) async throws {
+        let entered = Gate()
+        let release = Gate()
+        let (engine, first, transcriber) = try await preparedEngine { modules, natural in
+            await entered.open()
+            await release.wait()
+            guard findsFormat else { return nil }
+            return await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
+                compatibleWith: modules,
+                considering: natural
+            )
+        }
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        let change = Task { try await engine.setMembers([first, try Self.member(added)]) }
+        try await completing { await entered.wait() }
+        await engine.cancel(error: nil)
+        await release.open()
+        #expect(try await completing { try await change.value } == false)
+        #expect(await engine.members.map(\.binding.id) == [first.binding.id])
+        #expect(await engine.forwarders.isEmpty)
+        withExtendedLifetime(transcriber) {}
+    }
+
+    /// An engine keeps its modules when Speech rejects a change, or when it closes during one.
+    @Test(arguments: [false, true])
+    func anEngineKeepsItsModulesWhenSpeechDoesNotReplaceThem(closes: Bool) async throws {
+        let (engine, first, transcriber) = try await preparedEngine { modules, natural in
+            await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
+                compatibleWith: modules,
+                considering: natural
+            )
+        }
+        let entered = Gate()
+        let release = Gate()
+        await engine.use(replaceModules: { _, _ in
+            await entered.open()
+            await release.wait()
+            throw TestFailure.backend
+        })
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        let change = Task { try await engine.setMembers([first, try Self.member(added)]) }
+        try await completing { await entered.wait() }
+        #expect(await engine.members.map(\.binding.id) == [first.binding.id])
+        if closes { await engine.cancel(error: nil) }
+        await release.open()
+        if closes {
+            #expect(try await completing { try await change.value } == false)
+            #expect(await engine.forwarders.isEmpty)
+        } else {
+            await #expect(throws: TestFailure.backend) {
+                try await completing { try await change.value }
+            }
+        }
+        #expect(await engine.members.map(\.binding.id) == [first.binding.id])
+        await engine.cancel(error: nil)
+        withExtendedLifetime(transcriber) {}
+    }
+
+    /// A finalization ends when another module fails, or when the session is cancelled,
+    /// although Speech's own call has not returned.
+    @Test(arguments: [false, true])
+    func aFinalizationDoesNotWaitForSpeechAfterTheSessionEnds(fails: Bool) async throws {
+        let gate = Gate()
+        let failing = FakeExecutor(finalizeGate: gate, finalizationError: fails ? .backend : nil)
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let custom = SpeechTranscriber(model: FakeModel(executor: failing))
+        let analyzer = SpeechAnalyzer(modules: [apple, custom])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let entered = Gate()
+        let never = Gate()
+        try await #require(analyzer.native).use(finalize: { _, _ in
+            await entered.open()
+            await never.wait()
+        })
+        let finalization = Task { try await analyzer.finalize(through: time) }
+        try await completing { await entered.wait() }
+        if fails {
+            await gate.open()
+            await #expect(throws: TestFailure.backend) {
+                try await completing { try await finalization.value }
+            }
+            #expect(await analyzer.state == .failed)
+        } else {
+            let cancellation = Task { await analyzer.cancelAndFinishNow() }
+            await #expect(throws: CancellationError.self) {
+                try await completing { try await finalization.value }
+            }
+            await gate.open()
+            await cancellation.value
+        }
+        await never.open()
+    }
+
+    /// A finalization whose caller has stopped waiting still fails the session
+    /// when Speech's call fails later.
+    @Test func aCancelledFinalizationReportsItsLaterFailure() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let entered = Gate()
+        let release = Gate()
+        try await #require(analyzer.native).use(finalize: { _, _ in
+            await entered.open()
+            await release.wait()
+            throw TestFailure.backend
+        })
+        let finalization = Task { try await analyzer.finalize(through: time) }
+        try await completing { await entered.wait() }
+        finalization.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await finalization.value }
+        }
+        #expect(await analyzer.state != .failed)
+        await release.open()
+        await eventually { await analyzer.state == .failed }
+        await #expect(throws: TestFailure.backend) {
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        }
+        await #expect(throws: TestFailure.backend) { try await collect(apple) }
+    }
+
+    /// A finalization that is cancelled before it starts does not reach Speech.
+    @Test func aFinalizationCancelledBeforeItStartsDoesNotReachSpeech() async throws {
+        let (engine, _, transcriber) = try await preparedEngine { _, _ in nil }
+        let entered = Gate()
+        await engine.use(finalize: { _, _ in await entered.open() })
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        for _ in 0 ..< 200 {
+            let start = Gate()
+            let finalization = Task {
+                await start.wait()
+                try await engine.finalize(through: seconds(1), branch: branch)
+            }
+            finalization.cancel()
+            await start.open()
+            await #expect(throws: CancellationError.self) { try await finalization.value }
+        }
+        #expect(await !entered.isOpen)
+        await engine.cancel(error: nil)
+        withExtendedLifetime(transcriber) {}
+    }
+
+    /// While a finish waits for another module, a request to finalize audio that Speech
+    /// has already finalized succeeds.
+    @Test func aFinalizationSucceedsAfterSpeechHasFinished() async throws {
+        let gate = Gate()
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let held = SpeechTranscriber(model: FakeModel(executor: FakeExecutor(finalizeGate: gate)))
+        let analyzer = SpeechAnalyzer(modules: [apple, held])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        let engine = try #require(await analyzer.native)
+        await eventually { await engine.closed }
+        // The other module has not finished, so ask only the native engine.
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        try await completing { try await engine.finalize(through: time, branch: branch) }
+        await gate.open()
+        try await completing { try await finish.value }
+        #expect(await analyzer.state == .finished)
+    }
+
+    enum Ending: CaseIterable { case finish, failure, cancellation }
+
+    /// A session that ends while a change adds an Apple-backed module keeps no added module,
+    /// and the change and the module's results report how the session ended.
+    @Test(arguments: Ending.allCases)
+    func aSessionThatEndsDuringAChangeKeepsNoAddedModule(ending: Ending) async throws {
+        let failing = FakeExecutor(finalizationError: ending == .failure ? .backend : nil)
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let custom = SpeechTranscriber(model: FakeModel(executor: failing))
+        let analyzer = SpeechAnalyzer(modules: [apple, custom])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let engine = try #require(await analyzer.native)
+        let entered = Gate()
+        let release = Gate()
+        await engine.use(findFormat: { modules, natural in
+            await entered.open()
+            await release.wait()
+            return await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
+                compatibleWith: modules,
+                considering: natural
+            )
+        })
+        let late = FakeExecutor()
+        let addedApple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let addedCustom = SpeechTranscriber(model: FakeModel(executor: late))
+        let change = Task { try await analyzer.setModules([apple, custom, addedApple, addedCustom]) }
+        try await completing { await entered.wait() }
+        switch ending {
+        case .finish: try await analyzer.finalizeAndFinishThroughEndOfInput()
+        case .failure:
+            await #expect(throws: TestFailure.backend) { try await analyzer.finalize(through: time) }
+        case .cancellation: await analyzer.cancelAndFinishNow()
+        }
+        await eventually { await engine.closed }
+        await release.open()
+        if ending == .failure {
+            await #expect(throws: TestFailure.backend) {
+                try await completing { try await change.value }
+            }
+        } else {
+            await #expect(throws: CancellationError.self) {
+                try await completing { try await change.value }
+            }
+        }
+        #expect(await analyzer.modules.count == 2)
+        #expect(await late.prepareCount == 0)
+        for module in [addedApple, addedCustom] {
+            if ending == .failure {
+                await #expect(throws: TestFailure.backend) {
+                    try await completing { try await collect(module) }
+                }
+            } else {
+                #expect(try await completing { try await collect(module) }.isEmpty)
+            }
+        }
+    }
+
+    /// A change that adds an Apple-backed module after a finish has closed the native engine
+    /// throws `CancellationError`, and the finish, which waits for another module, succeeds.
+    @Test func aModuleAddedAfterTheEngineClosesIsNotInstalled() async throws {
+        let gate = Gate()
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let held = SpeechTranscriber(model: FakeModel(executor: FakeExecutor(finalizeGate: gate)))
+        let analyzer = SpeechAnalyzer(modules: [apple, held])
+        _ = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        let engine = try #require(await analyzer.native)
+        await eventually { await engine.closed }
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await analyzer.setModules([apple, held, added]) }
+        }
+        // The module is not installed, and its results have ended.
+        #expect(await analyzer.modules.count == 2)
+        #expect(try await completing { try await collect(added) }.isEmpty)
+        // The analyzer does not accept it again, and the rejected change leaves the finish alone.
+        await #expect(throws: SpeechRecognitionError.self) {
+            try await completing { try await analyzer.setModules([apple, held, added]) }
+        }
+        await gate.open()
+        try await completing { try await finish.value }
+        #expect(await analyzer.state == .finished)
+    }
+
     @Test func assetStatusCoversNativeModules() async throws {
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         let detector = SpeechDetector()
-        #expect(await AssetInventory.status(forModules: [transcriber, detector]) == .installed)
-        #expect(try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) == nil)
+        let native = Speech.SpeechTranscriber(locale: locale, preset: .transcription)
+        let status = await Speech.AssetInventory.status(forModules: [native, Speech.SpeechDetector()])
+        // Speech reports installed assets as `supported` until the process reserves the locale.
+        #expect(
+            await AssetInventory.status(forModules: [transcriber, detector])
+                == AssetInventory.Status(status)
+        )
+        let expected = try await Speech.AssetInventory.assetInstallationRequest(supporting: [native])
+        let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
+        #expect((request == nil) == (expected == nil))
+        #expect(
+            await Speech.SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [native]) != nil
+        )
     }
 }
 

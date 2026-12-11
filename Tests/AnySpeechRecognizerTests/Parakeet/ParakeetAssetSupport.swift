@@ -18,6 +18,8 @@ final class StubModelServer: Sendable {
     private struct State {
         var files: [String: Data]
         var honorsRange = true
+        /// The error of every request, or `nil` to answer.
+        var failure: URLError.Code?
         /// Sends this many body bytes of a file and then waits until the request is cancelled.
         var stalls: [String: Int] = [:]
         /// Holds responses until `release()`.
@@ -56,6 +58,7 @@ final class StubModelServer: Sendable {
     }
 
     func setFile(_ path: String, _ data: Data) { state.withLock { $0.files[path] = data } }
+    func setFailure(_ code: URLError.Code?) { state.withLock { $0.failure = code } }
     func setHonorsRange(_ value: Bool) { state.withLock { $0.honorsRange = value } }
     func setStall(_ path: String, after bytes: Int?) { state.withLock { $0.stalls[path] = bytes } }
     func hold() { state.withLock { $0.holding = true } }
@@ -100,6 +103,7 @@ final class StubModelServer: Sendable {
         range: String?,
         _ stub: StubModelProtocol
     ) {
+        if let code = state.withLock({ $0.failure }) { return stub.fail(code) }
         let (data, honorsRange, stallAfter) = state.withLock {
             ($0.files[path], $0.honorsRange, $0.stalls[path])
         }
@@ -176,6 +180,11 @@ final class StubModelProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() { stopped.withLock { $0 = true } }
+
+    fileprivate func fail(_ code: URLError.Code) {
+        guard stopped.withLock({ !$0 }) else { return }
+        client?.urlProtocol(self, didFailWithError: URLError(code))
+    }
 
     fileprivate func send(status: Int, headers: [String: String], body: Data, finish: Bool) {
         guard stopped.withLock({ !$0 }), let url = request.url,

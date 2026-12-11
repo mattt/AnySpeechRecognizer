@@ -129,7 +129,8 @@ public protocol SpeechRecognitionExecutor: Sendable {
     /// - Parameters:
     ///   - input: Buffers in the prepared format, with source start times.
     ///   - results: A bounded sink that validates results and can throw on cancellation or overflow.
-    /// - Throws: An audio or backend error, or `CancellationError`.
+    /// - Throws: Any error, or `CancellationError`.
+    ///   The analyzer fails the session with the error, which reaches the caller unchanged.
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws
 
     /// Publishes final results through a time and returns when they are published.
@@ -145,7 +146,10 @@ public protocol SpeechRecognitionExecutor: Sendable {
     /// The analyzer waits for the executor to ask for more input, so neither would continue.
     /// Later results must not start before `time`.
     /// - Parameter time: The inclusive source time to finalize through.
-    /// - Throws: A backend error or `CancellationError`.
+    /// - Throws: Any error, or `CancellationError`.
+    ///   The analyzer fails the session with an error other than `CancellationError`,
+    ///   and the error reaches the caller unchanged.
+    ///   Cancelling a finalization can leave the session usable.
     func finalize(through time: CMTime) async throws
 
     /// Requests that analysis skip audio before a time. This request is best effort.

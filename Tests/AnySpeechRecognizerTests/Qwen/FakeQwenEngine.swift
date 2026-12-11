@@ -95,23 +95,29 @@ enum QwenTestSupport {
 
     /// A configuration with the real audio settings and a small decoder.
     static func configuration(context: Int = 1_024) -> QwenModelConfiguration {
-        let json = """
-            {
-              "context_length": \(context), "block_length": 4, "hidden_size": 2,
-              "vocabulary_size": \(strings.count),
-              "special_tokens": {"audio_pad": \(audioPad), "asr_text": \(asrText),
-                "end_of_text": \(endOfText)},
-              "skipped_token_ids": \(skipped.sorted()),
-              "end_tokens": [\(endOfText), \(imEnd)],
-              "prompt": {"prefix": [\(prefix)], "suffix": [\(suffix)],
-                "languages": {"en": {"name": "English", "prefill": [\(language), \(english), \(asrText)]}}},
-              "audio": {"sample_rate": 16000, "mel_bins": 128, "minimum_samples": 8000,
-                "window_frames": 800, "window_tokens": 104, "chunk_frames": 100, "tokens_per_chunk": 13}
-            }
-            """
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try! decoder.decode(QwenModelConfiguration.self, from: Data(json.utf8))
+        return try! decoder.decode(
+            QwenModelConfiguration.self,
+            from: Data(configurationJSON(context: context).utf8)
+        )
+    }
+
+    static func configurationJSON(context: Int = 1_024) -> String {
+        """
+        {
+          "context_length": \(context), "block_length": 4, "hidden_size": 2,
+          "vocabulary_size": \(strings.count),
+          "special_tokens": {"audio_pad": \(audioPad), "asr_text": \(asrText),
+            "end_of_text": \(endOfText)},
+          "skipped_token_ids": \(skipped.sorted()),
+          "end_tokens": [\(endOfText), \(imEnd)],
+          "prompt": {"prefix": [\(prefix)], "suffix": [\(suffix)],
+            "languages": {"en": {"name": "English", "prefill": [\(language), \(english), \(asrText)]}}},
+          "audio": {"sample_rate": 16000, "mel_bins": 128, "minimum_samples": 8000,
+            "window_frames": 800, "window_tokens": 104, "chunk_frames": 100, "tokens_per_chunk": 13}
+        }
+        """
     }
 
     /// A 440 Hz tone with silence from `silence`, in seconds, at 16 kHz.

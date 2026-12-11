@@ -445,7 +445,7 @@ struct CohereSpeechModelTests {
             #expect(model.attribution == "Test fixture.")
         }
         files["tokenizers.json"] = nil
-        #expect(throws: ModelAssetError.self) { try manifest().validate() }
+        #expect(throws: SpeechRecognitionError.self) { try manifest().validate() }
     }
 
     @Test func describesVariants() throws {

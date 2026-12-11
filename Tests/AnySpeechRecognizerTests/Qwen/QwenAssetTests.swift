@@ -41,7 +41,7 @@ struct QwenAssetTests {
         try Self.manifest().validate()
         var incomplete = Self.files
         incomplete["qwen3_asr_config.json"] = nil
-        #expect(throws: ModelAssetError.self) { try Self.manifest(incomplete).validate() }
+        #expect(throws: SpeechRecognitionError.self) { try Self.manifest(incomplete).validate() }
         for manifest in QwenModelManifest.builtIn.values {
             try manifest.validate()
             #expect(manifest.license == "Apache-2.0")

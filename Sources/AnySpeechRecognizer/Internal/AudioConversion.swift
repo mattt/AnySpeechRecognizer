@@ -175,7 +175,9 @@ final class StreamConverter {
                     frameCapacity: buffer.frameLength
                 )
             else { throw SpeechRecognitionError.invalidAudio("Cannot allocate audio.") }
-            try floatConverter.convert(to: float, from: buffer)
+            do { try floatConverter.convert(to: float, from: buffer) } catch {
+                throw Self.conversionFailure(error)
+            }
             source = float
         }
         if source.format.channelCount == intermediate.channelCount { return source }
@@ -227,7 +229,7 @@ final class StreamConverter {
                 status.pointee = endOfStream ? .endOfStream : .noDataNow
                 return nil
             }
-            if let error { throw SpeechRecognitionError.backendFailure(underlying: error) }
+            if let error { throw Self.conversionFailure(error) }
             if chunk.frameLength > 0 { results.append(stamp(chunk)) }
             switch status {
             case .haveData: continue
@@ -236,6 +238,14 @@ final class StreamConverter {
             @unknown default: throw SpeechRecognitionError.invalidAudio("Audio conversion failed.")
             }
         }
+    }
+
+    private static func conversionFailure(_ error: any Error) -> SpeechRecognitionError {
+        SpeechRecognitionError(
+            kind: .invalidAudio,
+            message: "Audio conversion failed: \(error.localizedDescription)",
+            underlyingError: error
+        )
     }
 
     private func stamp(_ buffer: AVAudioPCMBuffer) -> TimedAudioBuffer {

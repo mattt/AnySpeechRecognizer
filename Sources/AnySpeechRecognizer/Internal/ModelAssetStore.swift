@@ -238,8 +238,8 @@ final class ModelAssetStore: Sendable {
     ///   - manifest: The files to install.
     ///   - parts: The parts to install. Parts that the manifest does not have are ignored.
     /// - Returns: The cache snapshot directory.
-    /// - Throws: `ModelAssetError`, a swift-huggingface or `URLError` error,
-    ///   a file system error, or `CancellationError`.
+    /// - Throws: ``SpeechRecognitionError`` for an invalid manifest or a file that fails verification,
+    ///   a swift-huggingface or `URLError` error, a file system error, or `CancellationError`.
     @discardableResult
     func install(_ manifest: some PinnedModelManifest, parts: [Part] = [.base]) async throws -> URL {
         try manifest.validate()
@@ -350,20 +350,20 @@ final class ModelAssetStore: Sendable {
     /// Checks a cached file's size and SHA-256 digest, and removes it from the cache
     /// when either does not match, so that a later install downloads it again.
     /// - Returns: The file system number of the file's contents.
-    private func verify(
+    func verify(
         _ file: ParakeetModelManifest.File,
         of manifest: some PinnedModelManifest
     ) throws -> UInt64 {
         let url = directory(for: manifest).appending(path: file.path)
-        func reject(_ reason: String) -> ModelAssetError {
-            discard(url, of: manifest)
-            return .verificationFailed(path: file.path, reason: reason)
+        func failure(_ reason: String) -> SpeechRecognitionError {
+            .assetVerificationFailed("The model file \(file.path) failed verification: \(reason)")
         }
-        guard let info = Self.fileInfo(url) else {
-            throw ModelAssetError.verificationFailed(
-                path: file.path,
-                reason: "the file is not in the cache at the pinned revision."
-            )
+        func reject(_ reason: String) -> SpeechRecognitionError {
+            discard(url, of: manifest)
+            return failure(reason)
+        }
+        guard let info = try Self.existingFileInfo(url) else {
+            throw failure("the file is not in the cache at the pinned revision.")
         }
         guard info.size == file.size else {
             throw reject("expected \(file.size) bytes, received \(info.size) bytes.")
@@ -417,10 +417,23 @@ final class ModelAssetStore: Sendable {
         Repo.ID(rawValue: manifest.repository) ?? Repo.ID(namespace: "", name: manifest.repository)
     }
 
-    /// The size and file system number of a regular file, following symlinks.
+    /// The size and file system number of a regular file, following symlinks,
+    /// or `nil` when it cannot be read.
     static func fileInfo(_ url: URL) -> (size: Int64, number: UInt64)? {
+        try? existingFileInfo(url)
+    }
+
+    /// The size and file system number of a regular file, following symlinks,
+    /// or `nil` when no regular file exists.
+    /// - Throws: `POSIXError` when the lookup fails in another way, such as without permission.
+    static func existingFileInfo(_ url: URL) throws -> (size: Int64, number: UInt64)? {
         var info = stat()
-        guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        guard stat(url.path, &info) == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+            if code == .ENOENT { return nil }
+            throw POSIXError(code)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         return (Int64(info.st_size), UInt64(info.st_ino))
     }
 

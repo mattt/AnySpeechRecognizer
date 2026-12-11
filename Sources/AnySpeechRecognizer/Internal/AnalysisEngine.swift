@@ -63,7 +63,7 @@ struct FinalizationQueue {
         return task
     }
 
-    /// Runs an executor's finalization, and fails the session when it throws a backend error.
+    /// Runs an executor's finalization, and fails the session when it throws.
     ///
     /// A cancelled caller has stopped waiting for the request, and the next request ignores
     /// its result, so the request reports the failure itself.
@@ -205,7 +205,6 @@ actor ExecutorEngine: AnalysisEngine {
                 result.resultsFinalizationTime
             )
         } catch {
-            let error = recognitionError(error)
             await events.fail(error)
             throw error
         }
@@ -299,13 +298,28 @@ actor ExecutorEngine: AnalysisEngine {
 /// Drives every Apple-backed module of one analyzer with one native analyzer.
 actor NativeEngine: AnalysisEngine {
     nonisolated var id: ObjectIdentifier { ObjectIdentifier(self) }
-    private var members: [(binding: ModuleBinding, member: NativeMember)]
+    /// Finds the best installed format for modules.
+    typealias FormatQuery =
+        @Sendable ([any Speech.SpeechModule], AVAudioFormat?) async ->
+        AVAudioFormat?
+    private(set) var members: [(binding: ModuleBinding, member: NativeMember)]
     private let options: Speech.SpeechAnalyzer.Options?
     private let events: EngineEvents
+    private var findFormat: FormatQuery = {
+        await Speech.SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: $0, considering: $1)
+    }
+    /// Replaces the modules of Speech's analyzer.
+    typealias ModuleReplacement =
+        @Sendable (
+            Speech.SpeechAnalyzer, [any Speech.SpeechModule]
+        ) async throws -> Void
+    private var replaceModules: ModuleReplacement = { try await $0.setModules($1) }
     private var analyzer: Speech.SpeechAnalyzer?
-    private var forwarders: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private(set) var forwarders: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var volatileTask: Task<Void, Never>?
-    private var closed = false
+    /// Whether the engine has finished or was cancelled.
+    private(set) var closed = false
+    private var cancelled = false
     private var consumedThrough: CMTime?
     private var consumptionWaiters: [(CMTime, CheckedContinuation<Void, any Error>)] = []
 
@@ -319,34 +333,52 @@ actor NativeEngine: AnalysisEngine {
         self.events = events
     }
 
+    /// Finalizes the results of Speech's analyzer through a time.
+    typealias Finalization = @Sendable (Speech.SpeechAnalyzer, CMTime) async throws -> Void
+    private var finalizeSpeech: Finalization = { try await $0.finalize(through: $1) }
+    /// The waits for Speech's finalizations, which end when the engine is cancelled.
+    private var finalizations: [Int: Task<Void, any Error>] = [:]
+    private var finalizationCount = 0
+
+    /// Replaces Speech's calls, for tests.
+    func use(
+        findFormat: FormatQuery? = nil,
+        replaceModules: ModuleReplacement? = nil,
+        finalize: Finalization? = nil
+    ) {
+        if let finalize { finalizeSpeech = finalize }
+        if let findFormat { self.findFormat = findFormat }
+        if let replaceModules { self.replaceModules = replaceModules }
+    }
+
     private var natives: [any Speech.SpeechModule] { members.map(\.member.module) }
 
     func inputFormat(considering natural: AVAudioFormat?) async throws -> AVAudioFormat {
-        guard
-            let format = await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
-                compatibleWith: natives,
-                considering: natural
-            )
-        else {
+        try await inputFormat(for: natives, considering: natural)
+    }
+
+    /// Finds a format for modules, or throws the reason that Speech has none.
+    /// Call this before Speech receives a module, which can start a download of its assets.
+    private func inputFormat(
+        for modules: [any Speech.SpeechModule],
+        considering natural: AVAudioFormat?
+    ) async throws -> AVAudioFormat {
+        guard let format = await findFormat(modules, natural) else {
+            // Speech's own error says why it does not support a module.
+            for module in modules
+            where await Speech.AssetInventory.status(forModules: [module]) == .unsupported {
+                try await Speech.SpeechAnalyzer(modules: [module]).prepareToAnalyze(in: natural)
+            }
+            // Do not ask Speech to prepare a module without assets to get its error:
+            // on macOS 27, that also starts a download of the assets.
             throw SpeechRecognitionError.missingAssets(
-                "Apple Speech has no installed format for these modules."
+                "Install Apple Speech assets with AssetInventory before analysis."
             )
         }
         return format
     }
 
     func prepare(format: AVAudioFormat, context: AnalysisContext) async throws {
-        switch await Speech.AssetInventory.status(forModules: natives) {
-        case .installed: break
-        case .unsupported:
-            throw SpeechRecognitionError.unsupportedLanguage(
-                "Apple Speech does not support this module configuration."
-            )
-        default:
-            throw SpeechRecognitionError.missingAssets(
-                "Install Apple Speech assets with AssetInventory before analysis."
-            )
-        }
         try Task.checkCancellation()
         guard !closed else { throw CancellationError() }
         let analyzer = Speech.SpeechAnalyzer(modules: natives, options: options)
@@ -375,7 +407,6 @@ actor NativeEngine: AnalysisEngine {
                 binding.finish(nil, false)
             } catch {
                 guard let self, await !self.closed else { return }
-                let error = recognitionError(error)
                 binding.finish(error, false)
                 await events.fail(error)
             }
@@ -424,8 +455,26 @@ actor NativeEngine: AnalysisEngine {
     }
 
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
-        guard let analyzer else { throw CancellationError() }
-        try await analyzer.finalize(through: time)
+        // Speech answers a request for results that a finish has already finalized.
+        guard let analyzer, !cancelled else { throw CancellationError() }
+        try Task.checkCancellation()
+        // Speech's call can stay suspended after its analyzer is cancelled,
+        // so the wait ends when the caller or the session is cancelled, or the session fails.
+        // The call then reports a later failure to the session itself.
+        let finalizeSpeech = finalizeSpeech
+        let events = events
+        let call = Task {
+            try Task.checkCancellation()
+            try await FinalizationQueue.reportingFailure(to: events) {
+                try await finalizeSpeech(analyzer, time)
+            }
+        }
+        let wait = Task { try await FinalizationQueue.wait(for: call) }
+        finalizationCount += 1
+        let id = finalizationCount
+        finalizations[id] = wait
+        defer { finalizations[id] = nil }
+        try await FinalizationQueue.wait(for: wait)
     }
 
     func cancelAnalysis(before time: CMTime) async {
@@ -437,21 +486,40 @@ actor NativeEngine: AnalysisEngine {
     }
 
     /// Replaces the native modules, keeping the native analyzer's timeline.
-    func setMembers(_ newMembers: [(binding: ModuleBinding, member: NativeMember)]) async throws {
+    /// - Returns: Whether the engine installed the modules. It does not when it closes first.
+    @discardableResult
+    func setMembers(_ newMembers: [(binding: ModuleBinding, member: NativeMember)]) async throws
+        -> Bool
+    {
         let removed = members.filter { old in
             !newMembers.contains { $0.binding.id == old.binding.id }
         }
         let added = newMembers.filter { new in !members.contains { $0.binding.id == new.binding.id }
         }
-        members = newMembers
+        let modules = newMembers.map(\.member.module)
+        if analyzer != nil, !added.isEmpty {
+            // The engine can close during the query, whose answer then has no meaning.
+            do {
+                _ = try await inputFormat(for: modules, considering: nil)
+            } catch { if !closed { throw error } }
+            guard !closed else { return false }
+        }
         if let analyzer {
-            try await analyzer.setModules(natives)
-            for (binding, member) in added { startForwarding(binding, member) }
+            do { try await replaceModules(analyzer, modules) } catch { if !closed { throw error } }
+        }
+        // The engine keeps no module that it does not install: the analyzer can release it,
+        // and a later module can then have the same identifier.
+        if !closed {
+            members = newMembers
+            if analyzer != nil {
+                for (binding, member) in added { startForwarding(binding, member) }
+            }
         }
         for (binding, _) in removed {
             await forwarders.removeValue(forKey: binding.id)?.value
             binding.finish(nil, false)
         }
+        return !closed
     }
 
     var isEmpty: Bool { members.isEmpty }
@@ -484,8 +552,10 @@ actor NativeEngine: AnalysisEngine {
     func cancel(error: (any Error)?) async {
         guard !closed else { return }
         closed = true
+        cancelled = true
         failConsumptionWaiters()
         for (binding, _) in members { binding.finish(error, error == nil) }
+        for finalization in finalizations.values { finalization.cancel() }
         await analyzer?.cancelAndFinishNow()
         for forwarder in forwarders.values { forwarder.cancel() }
         for forwarder in forwarders.values { await forwarder.value }

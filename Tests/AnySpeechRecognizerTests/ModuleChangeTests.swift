@@ -106,10 +106,9 @@ import Testing
         try await completing { await executor.prepareEntered.wait() }
     }
     await failure.open()
-    let error = await #expect(throws: SpeechRecognitionError.self) {
+    await #expect(throws: TestFailure.backend) {
         try await completing { try await preparation.value }
     }
-    #expect(error?.underlyingError as? TestFailure == .backend)
     #expect(await analyzer.state == .failed)
     try await completing { await analyzer.cancelAndFinishNow() }
     for executor in [prepared, preparing, failing] {
@@ -127,7 +126,7 @@ import Testing
     let transcribers = [first, failing].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
     let analyzer = SpeechAnalyzer(modules: [transcribers[0]])
     try await analyzer.prepareToAnalyze(in: nil)
-    await #expect(throws: SpeechRecognitionError.self) {
+    await #expect(throws: TestFailure.backend) {
         try await analyzer.setModules(transcribers)
     }
     await analyzer.cancelAndFinishNow()

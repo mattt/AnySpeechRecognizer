@@ -68,7 +68,7 @@ public final actor SpeechAnalyzer {
     var engines: [any AnalysisEngine] { slots.map(\.engine) }
     /// The inputs of the engines, in the same order, for tests.
     var inputs: [BranchInput] { slots.map(\.input) }
-    private var native: NativeEngine?
+    private(set) var native: NativeEngine?
     private var prepared = false
     private var preparation: Task<Void, any Error>?
     private var timeline = InputTimeline(lastEnd: nil)
@@ -95,7 +95,7 @@ public final actor SpeechAnalyzer {
     var preparationWaiterCount: Int { preparationWaiters.count }
     /// The number of engines that the analyzer holds for a preparation, for tests.
     var preparingEngineCount: Int { preparingEngines.count }
-    private let input = Mutex<Task<CMTime?, any Error>?>(nil)
+    let input = Mutex<Task<CMTime?, any Error>?>(nil)
 
     /// An engine with its input branch, converter, and analysis task.
     private struct Slot {
@@ -241,7 +241,8 @@ public final actor SpeechAnalyzer {
     /// Loads local resources for the modules without downloading assets.
     /// Analysis prepares automatically if this method has not been called.
     /// - Parameter audioFormat: The expected input format, or `nil` if unknown.
-    /// - Throws: A configuration, asset, or backend error.
+    /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
+    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
     public func prepareToAnalyze(in audioFormat: AVAudioFormat?) async throws {
         try await prepareToAnalyze(in: audioFormat, withProgressReadyHandler: nil)
     }
@@ -250,7 +251,8 @@ public final actor SpeechAnalyzer {
     /// - Parameters:
     ///   - audioFormat: The expected input format, or `nil` if unknown.
     ///   - progressReadyHandler: Receives a progress object for preparation.
-    /// - Throws: A configuration, asset, or backend error.
+    /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
+    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
     public func prepareToAnalyze(
         in audioFormat: AVAudioFormat?,
         withProgressReadyHandler progressReadyHandler: sending ((Progress) -> Void)?
@@ -331,6 +333,9 @@ public final actor SpeechAnalyzer {
         )
     }
 
+    /// The native engine closed before it could install a module.
+    private struct EngineClosed: Error {}
+
     /// Creates, prepares, and starts engines for new bindings.
     private func addEngines(for bindings: [ModuleBinding], natural: AVAudioFormat?) async throws {
         // Cleanup cancels the engines that exist when it starts, so none is created after it.
@@ -345,12 +350,13 @@ public final actor SpeechAnalyzer {
             if let native {
                 let current = slots.first { $0.engine.id == native.id }
                 let all = (current?.moduleIDs ?? []).union(natives.map(\.binding.id))
-                try await native.setMembers(
+                let installed = try await native.setMembers(
                     self.bindings.filter { all.contains($0.id) }.compactMap { binding in
                         if case .native(let member) = binding.backend { return (binding, member) }
                         return nil
                     }
                 )
+                guard installed else { throw EngineClosed() }
                 // The session can end during the wait above.
                 try checkUsable()
                 if let index = slots.firstIndex(where: { $0.engine.id == native.id }) {
@@ -442,7 +448,8 @@ public final actor SpeechAnalyzer {
     /// Buffers without a start time continue from the previous buffer's end.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Returns: The time of the last input sample, or `nil` if the sequence was empty.
-    /// - Throws: A configuration, audio, or backend error, or `CancellationError`
+    /// - Throws: ``SpeechRecognitionError``, the error of the input sequence,
+    ///   Apple's Speech framework, or a custom model, or `CancellationError`
     ///   when the session is cancelled, or when a finish interrupts the sequence before it ends.
     public func analyzeSequence<InputSequence: AsyncSequence & Sendable>(
         _ inputSequence: InputSequence
@@ -456,7 +463,8 @@ public final actor SpeechAnalyzer {
     /// Later input continues from the previous input's end.
     /// - Parameter audioFile: The file. Do not use it until analysis returns.
     /// - Returns: The time of the last input sample, or `nil` for an empty file.
-    /// - Throws: A configuration, audio, or backend error, or `CancellationError`.
+    /// - Throws: ``SpeechRecognitionError``, the error of the audio file,
+    ///   Apple's Speech framework, or a custom model, or `CancellationError`.
     public func analyzeSequence(from audioFile: AVAudioFile) async throws -> CMTime? {
         try await runInput(.file(FileSource(file: audioFile)))
     }
@@ -500,18 +508,10 @@ public final actor SpeechAnalyzer {
         }
     }
 
-    /// Reports autonomous input failures and optionally finishes after the input ends.
+    /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
-        switch result {
-        case .success:
-            if finishAfter {
-                do { try await finalizeAndFinishThroughEndOfInput() } catch {
-                    _ = await fail(error)
-                }
-            }
-        case .failure(let error):
-            if !(error is CancellationError) { _ = await fail(error) }
-        }
+        guard finishAfter, case .success = result else { return }
+        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = await fail(error) }
     }
 
     /// Claims the single input slot.
@@ -524,17 +524,26 @@ public final actor SpeechAnalyzer {
         inputActive = true
     }
 
+    /// Whether the caller of an input operation has cancelled it.
+    private final class CancellationFlag: Sendable {
+        private let value = Mutex(false)
+        var isSet: Bool { value.withLock { $0 } }
+        func set() { value.withLock { $0 = true } }
+    }
+
     private func runInput(_ source: InputSource) async throws -> CMTime? {
         try checkUsable()
         try reserveInput()
+        let cancelled = CancellationFlag()
         let task = Task<CMTime?, any Error>(priority: options?.priority) {
-            try await Self.consume(source, for: { self })
+            try await Self.consume(source, cancelled: { cancelled.isSet }, for: { self })
         }
         input.withLock { $0 = task }
         do {
             return try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
+                cancelled.set()
                 task.cancel()
                 Task { await self.cancelAndFinishNow() }
             }
@@ -552,12 +561,32 @@ public final actor SpeechAnalyzer {
         }
     }
 
+    /// Reads one source, and records its failure before the input's task ends,
+    /// so that no finish that waits for the task, or starts after it, can miss the failure.
+    /// - Parameters:
+    ///   - source: The input.
+    ///   - cancelled: Whether the caller of an input operation cancelled it.
+    ///     A cancelled source can throw any error, and the cancellation ends the session.
+    ///   - owner: Returns the analyzer, or `nil` after its release.
+    private static func consume(
+        _ source: InputSource,
+        cancelled: @Sendable () -> Bool = { false },
+        for owner: @Sendable () -> SpeechAnalyzer?
+    ) async throws -> CMTime? {
+        do {
+            return try await read(source, for: owner)
+        } catch {
+            if !(error is CancellationError), !cancelled() { _ = await owner()?.fail(error) }
+            throw error
+        }
+    }
+
     /// Reads one source, sending each buffer to every module branch.
     ///
     /// The method keeps no analyzer while it waits for the source or for a module's capacity,
     /// so that releasing an analyzer that reads input by itself ends the input.
     /// - Parameter owner: Returns the analyzer, or `nil` after its release.
-    private static func consume(
+    private static func read(
         _ source: InputSource,
         for owner: @Sendable () -> SpeechAnalyzer?
     ) async throws -> CMTime? {
@@ -675,7 +704,7 @@ public final actor SpeechAnalyzer {
                         try await slot.engine.finalize(through: time, branch: slot.input.branch)
                     }
                 }
-                // A cancelled call leaves the session as it is; a backend error fails it,
+                // A cancelled call leaves the session as it is; another error fails it,
                 // as the same error would during analysis, before the group waits for
                 // the other modules.
                 do {
@@ -693,7 +722,8 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finishes after the current input ends, finalizing all results.
-    /// - Throws: An invalid-state or backend error.
+    /// - Throws: ``SpeechRecognitionError``,
+    ///   or the error of Apple's Speech framework or of a custom model.
     public func finalizeAndFinishThroughEndOfInput() async throws {
         try await finish(finalizing: true, after: nil)
     }
@@ -704,7 +734,8 @@ public final actor SpeechAnalyzer {
     /// That operation then throws `CancellationError`, although the session finishes
     /// without an error. A module can read audio after the time before the session finishes.
     /// - Parameter time: The inclusive source time.
-    /// - Throws: An invalid-state or backend error, or `CancellationError`.
+    /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
+    ///   or of a custom model, or `CancellationError`.
     public func finalizeAndFinish(through time: CMTime) async throws {
         try await finalize(through: time)
         try await finish(after: time)
@@ -848,7 +879,6 @@ public final actor SpeechAnalyzer {
     private func fail(_ error: any Error) async -> any Error {
         if let failure { return failure }
         if state == .cancelled || state == .finished { return CancellationError() }
-        let error = recognitionError(error)
         failure = error
         state = error is CancellationError ? .cancelled : .failed
         startCleanup(error: error)
@@ -959,6 +989,14 @@ public final actor SpeechAnalyzer {
             // to cancel, and would not cancel an engine that is created after it.
             try checkUsable()
             if !added.isEmpty { try await addEngines(for: added, natural: lastInputFormat) }
+        } catch is EngineClosed {
+            // The session has ended, or a finish has closed the engine and waits for another one.
+            // The change ends without the added modules, none of which has an engine.
+            let ids = Set(added.map(\.id))
+            bindings.removeAll { ids.contains($0.id) }
+            modules.removeAll { ids.contains(ObjectIdentifier($0)) }
+            for binding in added { binding.finish(failure, false) }
+            throw failure ?? CancellationError()
         } catch {
             throw await fail(error)
         }

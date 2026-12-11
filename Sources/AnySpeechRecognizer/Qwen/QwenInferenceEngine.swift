@@ -131,7 +131,7 @@ final class CoreMLQwenEngine: QwenInferenceEngine {
             pointer.baseAddress!.update(from: window.baseAddress!, count: window.count)
         }
         melLength[0] = NSNumber(value: Int32(validFrameCount))
-        let result = try encoder.prediction(from: encoderInput)
+        let result = try reportingBackendFailures { try encoder.prediction(from: encoderInput) }
         guard let embeddings = result.featureValue(for: "audio_embeddings")?.multiArrayValue,
             embeddings.shape.map(\.intValue) == [1, audio.windowTokens, hidden]
         else {
@@ -194,7 +194,7 @@ final class CoreMLQwenEngine: QwenInferenceEngine {
                     (values + allowed).update(repeating: Self.maskedValue, count: context - allowed)
                 }
             }
-            let result = try decoder.prediction(from: decoderInput, using: state)
+            let result = try reportingBackendFailures { try decoder.prediction(from: decoderInput, using: state) }
             guard let ids = result.featureValue(for: "token_ids")?.multiArrayValue,
                 let logProbabilities = result.featureValue(for: "token_log_probs")?.multiArrayValue,
                 ids.count == block, logProbabilities.count == block

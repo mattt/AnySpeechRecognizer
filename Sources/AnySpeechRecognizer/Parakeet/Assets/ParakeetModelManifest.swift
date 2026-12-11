@@ -96,10 +96,10 @@ struct ParakeetModelManifest: Sendable, Hashable, Codable {
     }
 
     /// Checks the revision, paths, sizes, and digests before any file system or network use.
-    /// - Throws: `ModelAssetError.invalidManifest` with the first problem found.
+    /// - Throws: ``SpeechRecognitionError/unsupportedConfiguration(_:)`` with the first problem found.
     func validate() throws {
-        func fail(_ reason: String) -> ModelAssetError {
-            .invalidManifest("The \(identifier) manifest is invalid: \(reason)")
+        func fail(_ reason: String) -> SpeechRecognitionError {
+            .unsupportedConfiguration("The \(identifier) manifest is invalid: \(reason)")
         }
         try Self.validatePinnedFiles(
             identifier: identifier,
