@@ -500,7 +500,32 @@ struct AppleIntegration {
             }
             #expect(await analyzer.state == .cancelled)
         }
+        // The finish's work on its modules also ends, although the custom module is held.
+        let work = try #require(await analyzer.lastFinishWork)
+        let ended = await finishing(within: .seconds(2)) {
+            _ = await work.result
+            return true
+        }
+        #expect(ended != nil)
         await gate.open()
+    }
+
+    /// A finish ends when Speech's finish throws `CancellationError`
+    /// while a custom module waits for input through the time.
+    @Test func aFinishEndsWhenSpeechCancelsWhileAnotherModuleWaits() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let custom = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [apple, custom])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await #require(analyzer.native).use(finishAfter: { _, _ in throw CancellationError() })
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(2)) {
+                try await analyzer.finish(after: time + seconds(10))
+            }
+        }
+        #expect(await analyzer.state == .cancelled)
     }
 
     /// Cleanup ends a finalization's wait for Speech
@@ -529,10 +554,10 @@ struct AppleIntegration {
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(2)) { try await finalization.value }
         }
-        await cancelGate.open()
-        await cancellation.value
-        _ = await change.result
         await never.open()
+        await cancelGate.open()
+        try await completing { await cancellation.value }
+        _ = try await completing { await change.result }
     }
 
     /// Cancelling a session ends a finalization's wait for Speech
@@ -564,9 +589,9 @@ struct AppleIntegration {
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(2)) { try await finish.value }
         }
-        await gate.open()
-        await cancellation.value
         await never.open()
+        await gate.open()
+        try await completing { await cancellation.value }
     }
 
     /// A finalization that is cancelled before it starts does not reach Speech.

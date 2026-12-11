@@ -195,3 +195,30 @@ func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async
         _ = await waiting.result
     }
 }
+
+/// When the session is cancelled, a finish stops its work on a module
+/// whose finalization waits behind an earlier finalization that does not return.
+@Test func aCancelledSessionStopsTheWorkOfAFinish() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = Gate()
+    let executor = FakeExecutor(finalizeGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let time = try #require(try await analyzer.analyzeSequence(from: file))
+    let finalization = Task { try await analyzer.finalize(through: time) }
+    try await completing { await executor.finalizeEntered.wait() }
+    let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    await eventually { await analyzer.lastFinishWork != nil }
+    let work = try #require(await analyzer.lastFinishWork)
+    try await completing { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) {
+        try await completing(within: .seconds(2)) { try await finish.value }
+    }
+    let ended = await finishing(within: .seconds(2)) {
+        _ = await work.result
+        return true
+    }
+    #expect(ended != nil)
+    await gate.open()
+    _ = await finishing(within: .seconds(2)) { try await finalization.value }
+}

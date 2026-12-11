@@ -79,6 +79,8 @@ public final actor SpeechAnalyzer {
     private var finishing = false
     /// The wait of a finish for its modules, which cleanup ends.
     private var finishWait: CancellableWait?
+    /// The last finish's work on its modules, for tests.
+    private(set) var lastFinishWork: Task<Void, any Error>?
     private var controls: Task<Void, Never>?
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
@@ -786,6 +788,9 @@ public final actor SpeechAnalyzer {
         }
         do {
             if finalizing { try await flushConverters() }
+            // Cleanup can start during the flush, and it ends only a wait that it can see,
+            // so the check and the registration of the wait below do not suspend between them.
+            try checkUsable()
             let end = timeline.lastEnd
             let slots = slots
             let work = Task<Void, any Error> {
@@ -807,14 +812,25 @@ public final actor SpeechAnalyzer {
                             }
                         }
                     }
-                    try await group.waitForAll()
+                    // The first error ends the session, and cleanup then ends the other modules,
+                    // which could otherwise wait for input that does not come.
+                    do {
+                        while try await group.next() != nil {}
+                    } catch {
+                        throw await self.fail(error)
+                    }
                 }
             }
+            lastFinishWork = work
             // A module can stay suspended after the session ends,
             // so cleanup and the caller's cancellation end the wait.
             let wait = CancellableWait()
             finishWait = wait
-            defer { finishWait = nil }
+            // Cancelling the work ends its modules' cancellable waits.
+            defer {
+                finishWait = nil
+                work.cancel()
+            }
             try await withTaskCancellationHandler {
                 try await wait.wait(for: work)
             } onCancel: {
