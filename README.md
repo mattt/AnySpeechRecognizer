@@ -197,6 +197,13 @@ a feeder that receives this error while the state is `finished` has reached the 
 A module can read audio after the time before the session finishes,
 so the time is not a limit on the audio that the analyzer reads.
 
+A finish does not wait for `setModules(_:)`.
+If the session finishes while a change is adding a module,
+the module's results close without a finalization.
+A module that is installed after the finish has chosen its modules
+loses the results that it has not published when the session finishes,
+also when `setModules(_:)` has returned.
+
 When a session fails, the results of each module that are still open end with the error.
 A consumer first reads the results that are still in the buffer,
 and then receives the error once.
