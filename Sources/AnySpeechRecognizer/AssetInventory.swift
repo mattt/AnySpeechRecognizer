@@ -98,7 +98,8 @@ public enum AssetInventory {
     /// so assets that several modules share install once.
     /// - Parameter modules: Package modules.
     /// - Returns: A request, or `nil` when assets are already installed.
-    /// - Throws: A configuration, availability, or backend error.
+    /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support,
+    ///   or the error of Apple's inventory or of a custom provider.
     public static func assetInstallationRequest(supporting modules: [any SpeechModule])
         async throws -> AssetInstallationRequest?
     {
@@ -246,12 +247,18 @@ public final class AssetInstallationRequest: NSObject, ProgressReporting, Sendab
     }
 
     /// Installs the requested assets.
-    /// - Throws: A backend error or `CancellationError`.
+    /// - Throws: ``SpeechRecognitionError`` for a file that fails verification,
+    ///   the error of Apple's inventory, the network, the file system, or a custom provider,
+    ///   or `CancellationError`.
     public func downloadAndInstall() async throws {
         try Task.checkCancellation()
-        do {
-            try await install()
-            try Task.checkCancellation()
-        } catch { throw recognitionError(error) }
+        do { try await install() } catch {
+            // URLSession reports the cancellation of its task as a `URLError`.
+            if Task.isCancelled, (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            throw error
+        }
+        try Task.checkCancellation()
     }
 }

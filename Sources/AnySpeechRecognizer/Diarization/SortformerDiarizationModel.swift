@@ -273,7 +273,11 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
         manifest: SortformerModelManifest,
         store: ModelAssetStore,
         makeInference: @escaping @Sendable (URL, MLComputeUnits) throws -> any SortformerInference =
-            { try CoreMLSortformerEngine(contentsOf: $0, computeUnits: $1) }
+            { url, units in
+                try reportingBackendFailures {
+                    try CoreMLSortformerEngine(contentsOf: url, computeUnits: units)
+                }
+            }
     ) {
         if case .compiledModel(let url) = assets {
             self.assets = .compiledModel(url.standardizedFileURL)

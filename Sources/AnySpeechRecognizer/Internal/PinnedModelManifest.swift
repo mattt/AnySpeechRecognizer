@@ -32,7 +32,7 @@ extension ParakeetModelManifest: PinnedModelManifest {}
 
 extension ParakeetModelManifest {
     /// Checks a repository, revision, and file list, and that files provide each component.
-    /// - Throws: `ModelAssetError.invalidManifest` with the first problem found.
+    /// - Throws: ``SpeechRecognitionError/unsupportedConfiguration(_:)`` with the first problem found.
     static func validatePinnedFiles(
         identifier: String,
         repository: String,
@@ -40,8 +40,8 @@ extension ParakeetModelManifest {
         files: [File],
         components: [String]
     ) throws {
-        func fail(_ reason: String) -> ModelAssetError {
-            .invalidManifest("The \(identifier) manifest is invalid: \(reason)")
+        func fail(_ reason: String) -> SpeechRecognitionError {
+            .unsupportedConfiguration("The \(identifier) manifest is invalid: \(reason)")
         }
         let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
         guard parts.count == 2, parts.allSatisfy(isSafeComponent) else {

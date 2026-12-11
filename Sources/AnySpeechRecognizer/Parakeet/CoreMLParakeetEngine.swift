@@ -159,7 +159,9 @@ final class CoreMLParakeetEngine: ParakeetInferenceEngine {
         }
         try state.hidden.withUnsafeBufferPointer { try hiddenInput.writeLogical($0) }
         try state.cell.withUnsafeBufferPointer { try cellInput.writeLogical($0) }
-        let result = try decoder.prediction(from: decoderInput, options: decoderOptions)
+        let result = try reportingBackendFailures {
+            try decoder.prediction(from: decoderInput, options: decoderOptions)
+        }
         guard let projection = result.featureValue(for: "decoder")?.multiArrayValue,
             let hidden = result.featureValue(for: "h_out")?.multiArrayValue,
             let cell = result.featureValue(for: "c_out")?.multiArrayValue,
@@ -182,7 +184,7 @@ final class CoreMLParakeetEngine: ParakeetInferenceEngine {
     ) throws -> ParakeetJointDecision {
         try encoderStep.writeLogical(encoderFrame)
         try decoderStep.writeLogical(decoderOutput)
-        _ = try jointNetwork.prediction(from: jointInput, options: jointOptions)
+        _ = try reportingBackendFailures { try jointNetwork.prediction(from: jointInput, options: jointOptions) }
         let token = tokenOutput.withUnsafeBufferPointer(ofType: Int32.self) { Int($0[0]) }
         let probability = probabilityOutput.withUnsafeBufferPointer(ofType: Float.self) { $0[0] }
         let durationClass = durationOutput.withUnsafeBufferPointer(ofType: Int32.self) {
@@ -265,7 +267,7 @@ private final class WindowEncoder {
         precondition(features.count == model.melBinCount * model.melFrameCount)
         try mel.writeLogical(features)
         melLength[0] = NSNumber(value: Int32(validFrameCount))
-        let result = try encoder.prediction(from: input)
+        let result = try reportingBackendFailures { try encoder.prediction(from: input) }
         guard let encoded = result.featureValue(for: "encoder")?.multiArrayValue,
             let length = result.featureValue(for: "encoder_length")?.multiArrayValue,
             encoded.shape.map(\.intValue)

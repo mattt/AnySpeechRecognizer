@@ -119,13 +119,12 @@ private typealias Channel = ResultChannel<SpeechTranscriber.Result>
     let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
     let analyzer = SpeechAnalyzer(modules: [transcriber])
     _ = try await analyzer.analyzeSequence(from: file)
-    await #expect(throws: SpeechRecognitionError.self) {
+    await #expect(throws: TestFailure.backend) {
         try await analyzer.finalizeAndFinishThroughEndOfInput()
     }
     #expect(await analyzer.state == .failed)
     var iterator = transcriber.results.makeAsyncIterator()
     #expect(try await iterator.next().map { String($0.text.characters) } == "Hello.")
-    let error = await #expect(throws: SpeechRecognitionError.self) { try await iterator.next() }
-    #expect(error?.underlyingError as? TestFailure == .backend)
+    await #expect(throws: TestFailure.backend) { try await iterator.next() }
     #expect(try await iterator.next() == nil)
 }

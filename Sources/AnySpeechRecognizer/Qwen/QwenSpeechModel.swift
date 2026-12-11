@@ -331,12 +331,14 @@ actor QwenExecutor: SpeechRecognitionExecutor {
                 contentsOf: directory.appending(path: CoreMLQwenEngine.vocabularyName),
                 skipping: Set(configuration.skippedTokenIds)
             )
-            let engine = try CoreMLQwenEngine(
-                directory: directory,
-                configuration: configuration,
-                encoderComputeUnits: encoderUnits,
-                decoderComputeUnits: decoderUnits
-            )
+            let engine = try reportingBackendFailures {
+                try CoreMLQwenEngine(
+                    directory: directory,
+                    configuration: configuration,
+                    encoderComputeUnits: encoderUnits,
+                    decoderComputeUnits: decoderUnits
+                )
+            }
             return UncheckedRecognizer(
                 QwenRecognizer(engine: engine, vocabulary: vocabulary, prefill: prefill)
             )

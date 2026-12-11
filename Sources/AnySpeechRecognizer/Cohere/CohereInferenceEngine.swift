@@ -117,7 +117,7 @@ final class CoreMLCohereEngine: CohereInferenceEngine {
             values.baseAddress!.update(from: features.baseAddress!, count: features.count)
         }
         melLength[0] = NSNumber(value: Int32(validFrameCount))
-        let result = try encoder.prediction(from: encoderInput)
+        let result = try reportingBackendFailures { try encoder.prediction(from: encoderInput) }
         for (output, name) in [("cross_keys", "cross_key"), ("cross_values", "cross_value")] {
             let shape = [
                 configuration.decoderLayers, configuration.attentionHeads,
@@ -156,7 +156,7 @@ final class CoreMLCohereEngine: CohereInferenceEngine {
         inputIds[0] = NSNumber(value: Int32(token))
         positionIds[0] = NSNumber(value: Int32(position))
         causalMask[position] = 0
-        let result = try decoder.prediction(from: decoderInput, using: state)
+        let result = try reportingBackendFailures { try decoder.prediction(from: decoderInput, using: state) }
         position += 1
         guard let ids = result.featureValue(for: "token_ids")?.multiArrayValue, ids.count == 1,
             (0 ..< configuration.vocabularySize).contains(ids[0].intValue)
@@ -168,11 +168,13 @@ final class CoreMLCohereEngine: CohereInferenceEngine {
         guard let aligner, let encoded, let states = encoded.featureValue(for: "timestamp_states"),
             let boundaryStates = encoded.featureValue(for: "boundary_states")
         else { throw Self.invalidOutput("encoder") }
-        let input = try MLDictionaryFeatureProvider(dictionary: [
-            "timestamp_states": states, "boundary_states": boundaryStates, "mel": mel,
-            "mel_length": melLength,
-        ])
-        let result = try aligner.prediction(from: input)
+        let result = try reportingBackendFailures {
+            let input = try MLDictionaryFeatureProvider(dictionary: [
+                "timestamp_states": states, "boundary_states": boundaryStates, "mel": mel,
+                "mel_length": melLength,
+            ])
+            return try aligner.prediction(from: input)
+        }
         let audio = configuration.audio
         guard let labels = result.featureValue(for: "ctc_logits")?.multiArrayValue,
             let boundaries = result.featureValue(for: "boundary_logits")?.multiArrayValue,

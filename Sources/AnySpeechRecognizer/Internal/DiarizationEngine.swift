@@ -114,7 +114,6 @@ actor DiarizationEngine: AnalysisEngine {
                 result.resultsFinalizationTime
             )
         } catch {
-            let error = recognitionError(error)
             await events.fail(error)
             throw error
         }

@@ -401,11 +401,13 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
             options.encoderComputeUnits = units
             options.encoderName = selection.encoder
             options.forcedCommitEncoderName = selection.forcedCommitEncoder
-            let engine = try CoreMLParakeetEngine(
-                directory: directory,
-                configuration: options,
-                model: description
-            )
+            let engine = try reportingBackendFailures {
+                try CoreMLParakeetEngine(
+                    directory: directory,
+                    configuration: options,
+                    model: description
+                )
+            }
             return (UncheckedEngine(engine), vocabulary)
         }.value
         try Task.checkCancellation()

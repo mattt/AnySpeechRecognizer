@@ -127,7 +127,8 @@ struct ParakeetAssetTests {
             replacing(digest: String(repeating: "A", count: 64)),
             replacing(digest: "abc"), replacing(revision: "main"),
         ] {
-            #expect(throws: ModelAssetError.self) { try invalid.validate() }
+            let error = #expect(throws: SpeechRecognitionError.self) { try invalid.validate() }
+            #expect(error?.kind == .unsupportedConfiguration)
         }
     }
 
@@ -324,12 +325,12 @@ struct ParakeetAssetTests {
             size: 1,
             sha256: String(repeating: "a", count: 64)
         )
-        #expect(throws: ModelAssetError.self) {
+        #expect(throws: SpeechRecognitionError.self) {
             try manifest(liveEncoder: "Encoder8s.mlmodelc", files: valid.files).validate()
         }
         try manifest(liveEncoder: "Encoder8s.mlmodelc", files: valid.files + [liveFile]).validate()
         // The live encoder cannot contain or be a required component.
-        #expect(throws: ModelAssetError.self) {
+        #expect(throws: SpeechRecognitionError.self) {
             try manifest(liveEncoder: "Encoder.mlmodelc", files: valid.files).validate()
         }
         let nested = ParakeetModelManifest.File(
@@ -337,7 +338,7 @@ struct ParakeetAssetTests {
             size: 1,
             sha256: String(repeating: "b", count: 64)
         )
-        #expect(throws: ModelAssetError.self) {
+        #expect(throws: SpeechRecognitionError.self) {
             try manifest(
                 liveEncoder: "Decoder.mlmodelc/Live.mlmodelc",
                 files: valid.files + [nested]
@@ -411,20 +412,14 @@ struct ParakeetAssetTests {
             let store = server.makeStore(root: root)
             let manifest = Fixture.manifest()
 
-            let error = await #expect(throws: ModelAssetError.self) {
+            let error = await #expect(throws: SpeechRecognitionError.self) {
                 try await store.install(manifest)
             }
 
-            guard case .verificationFailed(let path, let reason) = error else {
-                Issue.record("Unexpected error: \(String(describing: error))")
-                return
-            }
-            #expect(path == Fixture.decoderProgram)
-            #expect(reason.contains("SHA-256"))
-            let mapped = recognitionError(try #require(error))
-            let recognitionError = try #require(mapped as? SpeechRecognitionError)
-            #expect(recognitionError.kind == .assetVerificationFailed)
-            #expect(recognitionError.message.contains(Fixture.decoderProgram))
+            let path = Fixture.decoderProgram
+            #expect(error?.kind == .assetVerificationFailed)
+            #expect(error?.message.contains(path) == true)
+            #expect(error?.message.contains("SHA-256") == true)
             let directory = store.directory(for: manifest)
             #expect(!FileManager.default.fileExists(atPath: directory.appending(path: path).path))
             #expect(
@@ -456,19 +451,87 @@ struct ParakeetAssetTests {
             let store = server.makeStore(root: root)
             let manifest = Fixture.manifest()
 
-            let error = await #expect(throws: ModelAssetError.self) {
+            let error = await #expect(throws: SpeechRecognitionError.self) {
                 try await store.install(manifest)
             }
 
-            guard case .verificationFailed(let path, let reason) = error else {
-                Issue.record("Unexpected error: \(String(describing: error))")
-                return
-            }
-            #expect(path == Fixture.jointProgram)
-            #expect(reason.contains("bytes"))
+            let path = Fixture.jointProgram
+            #expect(error?.kind == .assetVerificationFailed)
+            #expect(error?.message.contains(path) == true)
+            #expect(error?.message.contains("bytes") == true)
             let directory = store.directory(for: manifest)
             #expect(!FileManager.default.fileExists(atPath: directory.appending(path: path).path))
             #expect(store.status(of: manifest) == .missing)
+        }
+    }
+
+    /// A file system error reaches the caller as it is.
+    @Test func passesFileSystemErrorsThrough() async throws {
+        try await withTemporaryModelRoot { root in
+            // A file where the cache needs a directory makes every write fail.
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let blocked = root.appending(path: "blocked")
+            try Data().write(to: blocked)
+            let store = StubModelServer(files: Fixture.files).makeStore(root: blocked)
+            let error = await #expect(throws: CocoaError.self) {
+                try await store.install(Fixture.manifest())
+            }
+            let underlying = error?.userInfo[NSUnderlyingErrorKey] as? NSError
+            #expect(underlying?.domain == NSPOSIXErrorDomain)
+            #expect(underlying?.code == Int(ENOTDIR))
+        }
+    }
+
+    /// Verification reports the error of a file that the file system cannot look up.
+    /// Only a file that does not exist is a verification failure.
+    @Test func verificationPassesLookupErrorsThrough() async throws {
+        try await withTemporaryModelRoot { root in
+            let store = StubModelServer(files: Fixture.files).makeStore(root: root)
+            let manifest = Fixture.manifest()
+            let file = try #require(manifest.files.first { $0.path == Fixture.encoderProgram })
+            let url = store.directory(for: manifest).appending(path: file.path)
+            let parent = url.deletingLastPathComponent()
+            let directory = parent.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+            let missing = #expect(throws: SpeechRecognitionError.self) {
+                try store.verify(file, of: manifest)
+            }
+            #expect(missing?.kind == .assetVerificationFailed)
+
+            try Data().write(to: parent)
+            let blocked = #expect(throws: POSIXError.self) { try store.verify(file, of: manifest) }
+            #expect(blocked?.code == .ENOTDIR)
+
+            try FileManager.default.removeItem(at: parent)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(
+                atPath: url.path,
+                withDestinationPath: url.lastPathComponent
+            )
+            let loop = #expect(throws: POSIXError.self) { try store.verify(file, of: manifest) }
+            #expect(loop?.code == .ELOOP)
+        }
+    }
+
+    /// An error of the network reaches the caller of the public installation request.
+    @Test func passesNetworkErrorsThrough() async throws {
+        try await withTemporaryModelRoot { root in
+            let server = StubModelServer(files: Fixture.files)
+            server.setFailure(.cannotConnectToHost)
+            let model = ParakeetSpeechModel(
+                manifest: Fixture.manifest(),
+                store: server.makeStore(root: root)
+            )
+            let request = try #require(
+                try await AssetInventory.assetInstallationRequest(
+                    supporting: [SpeechTranscriber(model: model)]
+                )
+            )
+            let error = await #expect(throws: URLError.self) {
+                try await request.downloadAndInstall()
+            }
+            #expect(error?.code == .cannotConnectToHost)
         }
     }
 

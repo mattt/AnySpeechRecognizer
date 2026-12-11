@@ -220,6 +220,10 @@ loses the results that it has not published when the session finishes,
 also when `setModules(_:)` has returned.
 
 When a session fails, the results of each module that are still open end with the error.
+The analyzer does not wrap the error:
+an error from Apple's Speech framework, your input sequence, or your own model arrives as it is.
+The package's own checks and the built-in Core ML models throw `SpeechRecognitionError`,
+whose `kind` is `backendFailure` when Core ML fails.
 A consumer first reads the results that are still in the buffer,
 and then receives the error once.
 After the error, the iterator returns `nil`.
@@ -269,7 +273,7 @@ or the OS 27 capture and asset input providers.
 | Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set |
 | Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server |
 
-Requests for an unsupported module or option fail before the analyzer reads audio.
+Requests for an unsupported module or option fail before the model processes audio.
 
 ### Apple
 
@@ -361,7 +365,7 @@ Results arrive when a segment is complete:
 at a cut, at a gap in the input, or at finalization.
 Live input works, but results trail the audio by up to 40 seconds.
 Requests for volatile or fast results, word timing, confidence, or dictation
-fail with `SpeechRecognitionError.unsupportedConfiguration` before the analyzer reads audio.
+fail with `SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
 The model card's separate forced-alignment model, Qwen3-ForcedAligner-0.6B,
 predicts word timing but is not integrated,
 so results have no time attributes.
@@ -417,7 +421,7 @@ in Chinese and Japanese, each token of the model's vocabulary has one.
 Punctuation that stands alone has no time,
 and no word does in a segment whose speech is too fast to align.
 Requests for volatile or fast results, confidence, or dictation
-fail with `SpeechRecognitionError.unsupportedConfiguration` before the analyzer reads audio.
+fail with `SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
 
 By default, the encoder runs on the GPU and the decoder on the CPU.
 The published conversions store Nano's encoder and decoder in float16
@@ -483,13 +487,15 @@ and a header that keeps it in an encoded form is left out.
 A body that keeps it in an encoded form, or that starts as JSON but does not parse,
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
+Do not put credentials in the base URL,
+because the `URLError` of a request that fails on the way names the request's URL.
 The model reads at most 4 MiB of a response;
 it stops a larger response, and the error has a message about the size and no body.
 `options` sets the temperature, from 0 through 1, the longest segment,
 and extra form fields for parameters that the model does not send.
 An extra field's name is one or more ASCII letters, digits, and the characters
 `_`, `-`, `.`, `[`, and `]`, which the request sends exactly as written.
-Options outside these limits fail before the analyzer reads audio.
+Options outside these limits fail before the model processes audio.
 The model sends a language's ISO 639-1 code, which OpenAI requires.
 For a language without one, such as Cantonese,
 it sends the locale's code, such as `yue`, which OpenAI rejects
@@ -533,14 +539,13 @@ fails the session with the server's message;
 request the transcriber without `.audioTimeRange` for that server.
 Requests for volatile or fast results, confidence, or dictation
 fail with `SpeechRecognitionError.unsupportedConfiguration`
-before the analyzer reads audio.
+before the model processes audio.
 
 The model has no assets, and `AssetInventory` and availability checks
 make no network request.
 A server that cannot be reached, or that answers with an error status,
 fails the session when analysis sends audio,
-with `SpeechRecognitionError.backendFailure`.
-Its underlying error is the `URLError` of a request that failed on the way,
+with the `URLError` of a request that failed on the way,
 or an `OpenAISpeechModelError` with the server's status, message, and headers,
 such as `Retry-After`.
 The model does not retry a request, and sends none after a request fails.
@@ -633,7 +638,7 @@ and `SpeechRecognitionExecutor` for one module's session.
 The executor pulls timed buffers from its input
 and publishes results through a sink that validates their timing.
 Capabilities declare the options the provider supports;
-other requests fail before the analyzer reads audio.
+other requests fail before the model processes audio.
 
 This provider reports placeholder text instead of recognizing speech,
 and installs an empty file in place of model weights:

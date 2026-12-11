@@ -1,7 +1,17 @@
 import Foundation
 
-/// An error in configuration, audio, session control, or a recognition backend.
-/// Task cancellation uses `CancellationError` instead.
+/// An error in configuration, audio, session control, or a built-in model.
+///
+/// The package throws this error for its own checks, with every module,
+/// and for a built-in Core ML model that fails.
+/// The analyzer and its modules' results do not change the type of another error:
+///
+/// - An error from Apple's Speech framework, such as `SFSpeechError`, is Apple's error.
+/// - An error from the input sequence or audio file that you analyze is that input's error.
+/// - An error from your own model or executor is the error that it threw.
+/// - A network or file system error from an installation is that error.
+/// - ``OpenAISpeechModel`` throws `URLError` or ``OpenAISpeechModelError``.
+/// - Task cancellation throws `CancellationError`.
 ///
 /// Every error has a ``kind`` that names what went wrong
 /// and a ``message`` that describes it.
@@ -35,8 +45,14 @@ import Foundation
 /// - Replace `switch error` over the cases with `switch error.kind`,
 ///   and add a `default` case.
 ///
-/// Two results change without a compiler error:
+/// These results change without a compiler error:
 ///
+/// - The errors in the list above arrive unchanged.
+///   Through version 0.3, the analyzer and ``AssetInstallationRequest`` wrap them,
+///   except `CancellationError`, in an error of the kind ``Kind/backendFailure``.
+/// - An Apple-backed module with a locale that Speech does not support
+///   fails analysis with Apple's `SFSpeechError`,
+///   instead of an error of the kind ``Kind/missingAssets``.
 /// - An error prints as its ``message``, without the name of the case.
 /// - An `NSError` made from an error has the same code for every kind.
 ///   Read ``kind`` instead.
@@ -71,7 +87,7 @@ public struct SpeechRecognitionError: Error, Sendable, CustomStringConvertible, 
         public static let bufferOverflow = Kind("Buffer overflow")
         /// A backend returned inconsistent text or timing.
         public static let invalidResult = Kind("Invalid result")
-        /// An upstream operation failed.
+        /// A model's backend failed, such as Core ML in a built-in model.
         public static let backendFailure = Kind("Backend failure")
     }
 
@@ -167,8 +183,8 @@ extension SpeechRecognitionError {
         SpeechRecognitionError(kind: .invalidResult, message: message)
     }
 
-    /// An upstream operation failed.
-    /// - Parameter underlying: The operation's error, which ``underlyingError`` returns.
+    /// A model's backend failed.
+    /// - Parameter underlying: The backend's error, which ``underlyingError`` returns.
     public static func backendFailure(underlying: any Error) -> SpeechRecognitionError {
         SpeechRecognitionError(
             kind: .backendFailure,
@@ -176,12 +192,4 @@ extension SpeechRecognitionError {
             underlyingError: underlying
         )
     }
-}
-
-func recognitionError(_ error: any Error) -> any Error {
-    if error is CancellationError || error is SpeechRecognitionError { return error }
-    if let error = error as? ModelAssetError, case .verificationFailed = error {
-        return SpeechRecognitionError.assetVerificationFailed(error.localizedDescription)
-    }
-    return SpeechRecognitionError.backendFailure(underlying: error)
 }

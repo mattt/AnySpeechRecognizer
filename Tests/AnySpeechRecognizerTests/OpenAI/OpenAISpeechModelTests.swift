@@ -459,26 +459,24 @@ struct OpenAISpeechModelTests {
     func reportsErrorStatuses(status: Int, body: String, message: String, code: String?) async throws {
         let server = OpenAIStubServer()
         server.enqueue(.http(status: status, headers: ["Retry-After": "7"], body: Data(body.utf8)))
-        let error = try await #require(throws: SpeechRecognitionError.self) {
+        let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: Self.key), [input(frames: 16_000)])
         }
-        #expect(error.kind == .backendFailure)
-        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
         #expect(failure.kind == .httpError)
         #expect(failure.statusCode == status)
         #expect(failure.message == message)
         #expect(failure.code == code)
         #expect(failure.headerFields["Retry-After"] == "7")
         #expect(failure.body == Data(body.utf8))
-        #expect(error.message.contains("status \(status)"))
-        #expect(error.message.contains(message))
+        #expect(failure.localizedDescription.contains("status \(status)"))
+        #expect(failure.localizedDescription.contains(message))
         #expect(server.requests.count == 1)
     }
 
     /// A response larger than the limit is not read to its end or kept in the error.
     @Test(arguments: [500, 200]) func doesNotKeepAnOversizedResponse(status: Int) async throws {
         let limit = OpenAITranscriptionClient.maximumResponseBytes
-        let (_, failure) = try await failure(
+        let failure = try await failure(
             from: .http(
                 status: status,
                 headers: ["Retry-After": "7"],
@@ -512,8 +510,7 @@ struct OpenAISpeechModelTests {
             Issue.record("The client waited for the end of an oversized response.")
             return
         }
-        let error = try #require(throws: SpeechRecognitionError.self) { try outcome.get() }
-        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
+        let failure = try #require(throws: OpenAISpeechModelError.self) { try outcome.get() }
         #expect(failure.kind == .httpError)
         #expect(failure.statusCode == 500)
         #expect(failure.body == nil)
@@ -536,10 +533,9 @@ struct OpenAISpeechModelTests {
         #expect(body.count <= limit)
         let server = OpenAIStubServer()
         server.enqueue(.http(status: 500, headers: [:], body: body))
-        let error = try await #require(throws: SpeechRecognitionError.self) {
+        let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: key), [input(frames: 16_000)])
         }
-        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
         #expect(failure.kind == .httpError)
         #expect(failure.statusCode == 500)
         #expect(failure.body == nil)
@@ -552,7 +548,7 @@ struct OpenAISpeechModelTests {
             repeating: UInt8(ascii: "a"),
             count: OpenAITranscriptionClient.maximumResponseBytes
         )
-        let (_, failure) = try await failure(from: .http(status: 500, headers: [:], body: body))
+        let failure = try await failure(from: .http(status: 500, headers: [:], body: body))
         #expect(failure.kind == .httpError)
         #expect(failure.body == body)
     }
@@ -564,13 +560,12 @@ struct OpenAISpeechModelTests {
             #"{"error":{"message":"Incorrect API key provided: \#(Self.key)."}}"#,
             status: 401
         )
-        let error = try await #require(throws: SpeechRecognitionError.self) {
+        let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: Self.key), [input(frames: 16_000)])
         }
-        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
         #expect(failure.message == "Incorrect API key provided: [redacted].")
         #expect(!String(decoding: try #require(failure.body), as: UTF8.self).contains(Self.key))
-        #expect(!error.message.contains(Self.key))
+        #expect(!failure.localizedDescription.contains(Self.key))
         #expect(!String(describing: failure).contains(Self.key))
         #expect(!String(reflecting: model(server, apiKey: Self.key)).contains(Self.key))
         #expect(!(await model(server, apiKey: Self.key).diagnostics().computeConfiguration.contains(Self.key)))
@@ -579,10 +574,9 @@ struct OpenAISpeechModelTests {
     @Test func reportsAnUnreadableAnswer() async throws {
         let server = OpenAIStubServer()
         server.enqueueJSON(#"{"transcript":"Hello."}"#)
-        let error = try await #require(throws: SpeechRecognitionError.self) {
+        let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server), [input(frames: 16_000)])
         }
-        let failure = try #require(error.underlyingError as? OpenAISpeechModelError)
         #expect(failure.kind == .decodingError)
         #expect(failure.statusCode == 200)
         #expect(failure.underlyingError is DecodingError)
@@ -592,11 +586,10 @@ struct OpenAISpeechModelTests {
     @Test func passesNetworkErrorsThrough() async throws {
         let server = OpenAIStubServer()
         server.enqueue(.failure(.cannotConnectToHost))
-        let error = try await #require(throws: SpeechRecognitionError.self) {
+        let error = try await #require(throws: URLError.self) {
             try await transcribe(model(server), [input(frames: 16_000)])
         }
-        #expect(error.kind == .backendFailure)
-        #expect((error.underlyingError as? URLError)?.code == .cannotConnectToHost)
+        #expect(error.code == .cannotConnectToHost)
         #expect(server.requests.count == 1)
     }
 
@@ -932,12 +925,11 @@ struct OpenAISpeechModelTests {
             await session.analyzer.cancelAndFinishNow()
             return
         }
-        let error = await #expect(throws: SpeechRecognitionError.self) {
+        let error = await #expect(throws: OpenAISpeechModelError.self) {
             try await session.consumer.value
         }
-        #expect(error?.kind == .backendFailure)
-        #expect((error?.underlyingError as? OpenAISpeechModelError)?.statusCode == 500)
-        await #expect(throws: SpeechRecognitionError.self) {
+        #expect(error?.statusCode == 500)
+        await #expect(throws: OpenAISpeechModelError.self) {
             try await session.siblingConsumer?.value
         }
 
@@ -1015,23 +1007,18 @@ struct OpenAISpeechModelTests {
 
     func failure(
         from response: OpenAIStubServer.Response
-    ) async throws -> (SpeechRecognitionError, OpenAISpeechModelError) {
+    ) async throws -> OpenAISpeechModelError {
         let server = OpenAIStubServer()
         server.enqueue(response)
-        let error = try await #require(throws: SpeechRecognitionError.self) {
+        return try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: Self.secret), [input(frames: 16_000)])
         }
-        return (error, try #require(error.underlyingError as? OpenAISpeechModelError))
     }
 
     /// Checks that no public text of an error contains the secret:
     /// as it is, percent-decoded, or with JSON `\u` escapes decoded.
-    func expectNoSecret(_ error: SpeechRecognitionError, _ failure: OpenAISpeechModelError) {
-        var texts: [String] = [
-            error.message, String(describing: error), error.localizedDescription,
-            error.errorDescription ?? "",
-        ]
-        texts += [String(describing: failure), failure.errorDescription ?? ""]
+    func expectNoSecret(_ failure: OpenAISpeechModelError) {
+        var texts = [String(describing: failure), failure.errorDescription ?? ""]
         texts += [failure.localizedDescription, failure.message ?? "", failure.code ?? ""]
         for (key, value) in failure.headerFields { texts += [key, value] }
         if let body = failure.body { texts.append(String(decoding: body, as: UTF8.self)) }
@@ -1052,7 +1039,7 @@ struct OpenAISpeechModelTests {
     /// Headers that repeat the key keep their other text, and an encoded copy is left out.
     @Test func redactsTheKeyFromHeaders() async throws {
         let encoded = Self.secret.replacingOccurrences(of: "-", with: "%2D")
-        let (error, failure) = try await failure(
+        let failure = try await failure(
             from: .http(
                 status: 401,
                 headers: ["X-Echo": "Bearer \(Self.secret)", "X-Encoded": encoded, "X-Other": "kept"],
@@ -1062,29 +1049,29 @@ struct OpenAISpeechModelTests {
         #expect(failure.headerFields["X-Echo"] == "Bearer [redacted]")
         #expect(failure.headerFields["X-Encoded"] == nil)
         #expect(failure.headerFields["X-Other"] == "kept")
-        expectNoSecret(error, failure)
+        expectNoSecret(failure)
     }
 
     /// A body that is not UTF-8 is left out, and its message has the key replaced.
     @Test func redactsTheKeyFromABodyThatIsNotUTF8() async throws {
         let body = Data([0xFF, 0xFE]) + Data("bad key \(Self.secret)".utf8)
-        let (error, failure) = try await failure(from: .http(status: 401, headers: [:], body: body))
+        let failure = try await failure(from: .http(status: 401, headers: [:], body: body))
         #expect(failure.body == nil)
         #expect(failure.message?.hasSuffix("bad key [redacted]") == true)
-        expectNoSecret(error, failure)
+        expectNoSecret(failure)
     }
 
     /// A key behind JSON escapes is replaced in the decoded message, and the body is left out.
     @Test func redactsAnEscapedKeyFromJSON() async throws {
         let escaped = Self.secret.replacingOccurrences(of: "-", with: "\\u002d")
         let body = #"{"error":{"message":"Bad key \#(escaped)","code":"\#(escaped)"}}"#
-        let (error, failure) = try await failure(
+        let failure = try await failure(
             from: .http(status: 401, headers: [:], body: Data(body.utf8))
         )
         #expect(failure.message == "Bad key [redacted]")
         #expect(failure.code == "[redacted]")
         #expect(failure.body == nil)
-        expectNoSecret(error, failure)
+        expectNoSecret(failure)
     }
 
     /// The shapes of error bodies that keep the key behind a JSON escape.
@@ -1111,33 +1098,33 @@ struct OpenAISpeechModelTests {
     /// is left out with its preview; the status and a safely decoded message remain.
     @Test(arguments: EscapedKeyBody.allCases)
     func leavesOutABodyThatKeepsTheKey(body: EscapedKeyBody) async throws {
-        let (error, failure) = try await failure(
+        let failure = try await failure(
             from: .http(status: 422, headers: [:], body: Data(body.text.utf8))
         )
         #expect(failure.statusCode == 422)
         #expect(failure.message == (body == .recognizedMessage ? "Unauthorized" : nil))
         #expect(failure.body == nil)
-        expectNoSecret(error, failure)
+        expectNoSecret(failure)
     }
 
     /// A body of an unfamiliar shape without the key is the message.
     @Test func showsAnUnfamiliarBodyWithoutTheKey() async throws {
         let body = #"{"detail":[{"msg":"Field required"}]}"#
-        let (error, failure) = try await failure(
+        let failure = try await failure(
             from: .http(status: 422, headers: [:], body: Data(body.utf8))
         )
         #expect(failure.message == body)
-        #expect(error.message.contains("Field required"))
+        #expect(failure.localizedDescription.contains("Field required"))
     }
 
     /// The key is redacted from a long body before its message is shortened.
     @Test func redactsTheKeyBeforeShortening() async throws {
         let body = String(repeating: "x", count: 490) + Self.secret
-        let (error, failure) = try await failure(
+        let failure = try await failure(
             from: .http(status: 500, headers: [:], body: Data(body.utf8))
         )
         #expect(failure.message?.contains("sk-synth") == false)
-        expectNoSecret(error, failure)
+        expectNoSecret(failure)
     }
 
     // MARK: - Lenient words

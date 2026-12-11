@@ -20,7 +20,7 @@ import Speech
 /// Chinese and Japanese, of each token. Punctuation that stands alone, and all words of a
 /// segment whose speech is too fast to align, have no time.
 /// The model does not support volatile or fast results, confidence, alternatives,
-/// or dictation; requests for them fail before the analyzer reads audio.
+/// or dictation; requests for them fail before the model processes audio.
 ///
 /// Built-in assets install on demand.
 /// To use your own conversion, convert a model with `Tools/CohereConversion`
@@ -377,13 +377,15 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         let timesWords = options.attributeOptions.contains(.audioTimeRange)
         let loaded = try await Task.detached {
             let files = try CohereModelFiles(directory: directory)
-            let engine = try CoreMLCohereEngine(
-                directory: directory,
-                configuration: files.configuration,
-                encoderComputeUnits: model.encoderComputeUnits.coreML,
-                decoderComputeUnits: model.decoderComputeUnits.coreML,
-                loadsAligner: timesWords
-            )
+            let engine = try reportingBackendFailures {
+                try CoreMLCohereEngine(
+                    directory: directory,
+                    configuration: files.configuration,
+                    encoderComputeUnits: model.encoderComputeUnits.coreML,
+                    decoderComputeUnits: model.decoderComputeUnits.coreML,
+                    loadsAligner: timesWords
+                )
+            }
             return try UncheckedRecognizer(
                 value: CohereRecognizer(
                     engine: engine,

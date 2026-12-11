@@ -79,16 +79,10 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     }
 
     public func assetInstallationRequest() async throws -> AssetInstallationRequest? {
-        switch await availability() {
-        case .unsupportedHardware:
+        guard Speech.SpeechTranscriber.isAvailable else {
             throw SpeechRecognitionError.unavailableProvider(
                 "Apple Speech is unavailable on this device."
             )
-        case .unsupportedLanguage:
-            throw SpeechRecognitionError.unsupportedLanguage(
-                "Apple Speech does not support \(locale.identifier)."
-            )
-        default: break
         }
         let module = Speech.SpeechTranscriber(locale: locale, preset: .transcription)
         guard

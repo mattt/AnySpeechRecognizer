@@ -98,21 +98,13 @@ import Testing
         model: FakeModel(executor: FakeExecutor(backendError: .backend))
     )
     let analyzer = SpeechAnalyzer(modules: [transcriber])
-    do {
+    await #expect(throws: TestFailure.backend) {
         _ = try await analyzer.analyzeSequence(from: file)
         try await analyzer.finalizeAndFinishThroughEndOfInput()
-        Issue.record("Expected the backend failure.")
-    } catch let error as SpeechRecognitionError where error.kind == .backendFailure {
-        #expect(error.underlyingError as? TestFailure == .backend)
     }
     await analyzer.cancelAndFinishNow()
     #expect(await analyzer.state == .failed)
-    do {
-        _ = try await collect(transcriber)
-        Issue.record("Expected the original result error.")
-    } catch let error as SpeechRecognitionError where error.kind == .backendFailure {
-        #expect(error.underlyingError as? TestFailure == .backend)
-    }
+    await #expect(throws: TestFailure.backend) { try await collect(transcriber) }
 }
 
 @Test func sequentialInputsContinueTheTimeline() async throws {

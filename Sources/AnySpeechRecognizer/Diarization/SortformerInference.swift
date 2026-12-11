@@ -49,6 +49,9 @@ final class CoreMLSortformerEngine: SortformerInference {
     ///   - url: The `.mlmodelc` directory.
     ///   - computeUnits: The Core ML compute units.
     init(contentsOf url: URL, computeUnits: MLComputeUnits) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw SpeechRecognitionError.missingAssets("Missing Sortformer model \(url.path).")
+        }
         let options = MLModelConfiguration()
         options.computeUnits = computeUnits
         model = try MLModel(contentsOf: url, configuration: options)
@@ -127,7 +130,7 @@ final class CoreMLSortformerEngine: SortformerInference {
         chunkLength[0] = NSNumber(value: Int32(chunkFrames))
         speakerCacheLength[0] = NSNumber(value: Int32(cache.count / size))
         fifoLength[0] = NSNumber(value: Int32(queue.count / size))
-        let output = try model.prediction(from: provider)
+        let output = try reportingBackendFailures { try model.prediction(from: provider) }
         guard let predictions = output.featureValue(for: "speaker_preds")?.multiArrayValue,
             let embeddings = output.featureValue(for: "chunk_pre_encoder_embs_out")?
                 .multiArrayValue,

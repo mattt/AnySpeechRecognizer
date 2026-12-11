@@ -52,7 +52,7 @@ import Speech
 /// A server that answers without words, or with words that it cannot read,
 /// gives results without times, with the segment's range.
 /// The model does not support volatile or fast results, confidence, alternatives,
-/// or dictation; requests for them fail before the analyzer reads audio.
+/// or dictation; requests for them fail before the model processes audio.
 ///
 /// The analysis context's contextual strings become the request's `prompt`.
 ///
@@ -60,8 +60,7 @@ import Speech
 /// A server that cannot be reached, or that answers with an error status,
 /// fails the session when analysis sends audio,
 /// with the `URLError` of a request that failed on the way,
-/// or an ``OpenAISpeechModelError`` with the server's status and message;
-/// the analyzer wraps either in ``SpeechRecognitionError/backendFailure(underlying:)``.
+/// or an ``OpenAISpeechModelError`` with the server's status and message.
 /// After a failed request, the model sends no more requests.
 /// The model does not retry a request.
 ///
@@ -82,7 +81,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
 
         /// The sampling temperature, from 0 through 1, or `nil` for the server's default.
         /// Another value, including one that is not finite, fails analysis
-        /// before the analyzer reads audio.
+        /// before the model processes audio.
         public var temperature: Double?
 
         /// The longest segment of audio that one request sends.
@@ -93,7 +92,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         /// longer than about a minute.
         /// OpenAI accepts files of up to 25 MB, about 780 seconds of the model's WAV files.
         /// A value outside ``supportedSegmentDurations`` fails analysis
-        /// before the analyzer reads audio.
+        /// before the model processes audio.
         public var maximumSegmentDuration: Duration
 
         /// Additional form fields to send with every request,
@@ -103,7 +102,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         /// `[`, and `]`, which the request sends exactly as written.
         /// Another name, or the name of a field that the model sends,
         /// such as `model` or `response_format`,
-        /// fails analysis before the analyzer reads audio.
+        /// fails analysis before the model processes audio.
         public var extraFields: [String: String]
 
         /// Creates request options.
@@ -157,6 +156,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     ///
     /// - Parameters:
     ///   - baseURL: The base URL for the API endpoint. Defaults to OpenAI's API.
+    ///     Do not put credentials in it, because a `URLError` names the URL of the request.
     ///   - apiKey: The API key, or an expression that returns it, which the model evaluates
     ///     for each request. `nil` or an empty key, the default for a local server,
     ///     sends no `Authorization` header.
@@ -310,10 +310,8 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
 /// or a successful answer could not be read.
 ///
 /// A request that fails on the way, such as one that the network drops,
-/// throws the session's `URLError` instead.
-/// The analyzer wraps this error or a `URLError` in
-/// ``SpeechRecognitionError/backendFailure(underlying:)``.
-/// A cancelled request throws `CancellationError`, which the analyzer passes through.
+/// throws the session's `URLError` instead, which names the URL of the request.
+/// A cancelled request throws `CancellationError`.
 ///
 /// The error never contains the API key.
 /// A key that the server repeats in its answer is replaced with `[redacted]`,
