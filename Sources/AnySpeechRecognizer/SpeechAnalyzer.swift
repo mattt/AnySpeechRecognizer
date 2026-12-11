@@ -77,6 +77,8 @@ public final actor SpeechAnalyzer {
     private var failure: (any Error)?
     private var cleanup: Task<Void, Never>?
     private var finishing = false
+    /// The wait of a finish for its modules, which cleanup ends.
+    private var finishWait: CancellableWait?
     private var controls: Task<Void, Never>?
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
@@ -753,7 +755,9 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The requested source time.
     ///   A session that is preparing or prepared finishes
     ///   when every module has read through this time.
-    /// - Throws: `CancellationError` if the session ends before input reaches the time.
+    /// - Throws: The session's error if the session fails before it finishes,
+    ///   or `CancellationError` if the session is cancelled before it finishes,
+    ///   also after input has passed the time.
     public func finish(after time: CMTime) async throws {
         try await finish(finalizing: false, after: time)
     }
@@ -784,25 +788,38 @@ public final actor SpeechAnalyzer {
             if finalizing { try await flushConverters() }
             let end = timeline.lastEnd
             let slots = slots
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for slot in slots {
-                    group.addTask {
-                        if let time {
-                            try await slot.engine.finish(
-                                after: time,
-                                branch: slot.input.branch,
-                                run: slot.run
-                            )
-                        } else {
-                            try await slot.engine.finishThroughEndOfInput(
-                                end: end,
-                                branch: slot.input.branch,
-                                run: slot.run
-                            )
+            let work = Task<Void, any Error> {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for slot in slots {
+                        group.addTask {
+                            if let time {
+                                try await slot.engine.finish(
+                                    after: time,
+                                    branch: slot.input.branch,
+                                    run: slot.run
+                                )
+                            } else {
+                                try await slot.engine.finishThroughEndOfInput(
+                                    end: end,
+                                    branch: slot.input.branch,
+                                    run: slot.run
+                                )
+                            }
                         }
                     }
+                    try await group.waitForAll()
                 }
-                try await group.waitForAll()
+            }
+            // A module can stay suspended after the session ends,
+            // so cleanup and the caller's cancellation end the wait.
+            let wait = CancellableWait()
+            finishWait = wait
+            defer { finishWait = nil }
+            try await withTaskCancellationHandler {
+                try await wait.wait(for: work)
+            } onCancel: {
+                work.cancel()
+                wait.cancel()
             }
             try checkUsable()
             input.withLock { $0 }?.cancel()
@@ -859,14 +876,19 @@ public final actor SpeechAnalyzer {
         // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
         let preparing = preparingEngines
         preparingEngines.removeAll()
+        finishWait?.cancel()
         let task = Task<Void, Never> {
             for slot in slots {
                 slot.input.branch.finish(throwing: error ?? CancellationError())
                 slot.input.terminate(error ?? CancellationError())
             }
             for binding in bindings { binding.finish(error, error == nil) }
-            for engine in preparing { await engine.cancel(error: error) }
-            for slot in slots { await slot.engine.cancel(error: error) }
+            // Engines cancel at the same time, so that one that is slow to cancel
+            // does not keep another's callers waiting.
+            await withTaskGroup(of: Void.self) { group in
+                for engine in preparing { group.addTask { await engine.cancel(error: error) } }
+                for slot in slots { group.addTask { await slot.engine.cancel(error: error) } }
+            }
             for slot in slots { await slot.run.value }
             _ = await active?.result
         }

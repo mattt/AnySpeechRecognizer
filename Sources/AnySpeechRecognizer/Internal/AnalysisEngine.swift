@@ -347,6 +347,8 @@ actor NativeEngine: AnalysisEngine {
     /// The waits for Speech's finalizations and finishes, which end when the engine is cancelled.
     private var speechWaits: [Int: Task<Void, any Error>] = [:]
     private var speechWaitCount = 0
+    /// The last call to Speech's analyzer, for tests.
+    private(set) var lastSpeechCall: Task<Void, any Error>?
 
     /// Replaces Speech's calls, for tests.
     func use(
@@ -477,7 +479,8 @@ actor NativeEngine: AnalysisEngine {
     ///
     /// Speech's call can stay suspended after its analyzer is cancelled,
     /// so the wait ends when the caller or the session is cancelled, or the session fails.
-    /// The call then reports a later failure to the session itself.
+    /// The call then reports a later failure, other than `CancellationError`,
+    /// to the session itself.
     private func callSpeech(_ body: @escaping @Sendable () async throws -> Void) async throws {
         guard !cancelled else { throw CancellationError() }
         try Task.checkCancellation()
@@ -486,6 +489,7 @@ actor NativeEngine: AnalysisEngine {
             try Task.checkCancellation()
             try await FinalizationQueue.reportingFailure(to: events, body)
         }
+        lastSpeechCall = call
         let wait = Task { try await FinalizationQueue.wait(for: call) }
         speechWaitCount += 1
         let id = speechWaitCount
@@ -573,12 +577,13 @@ actor NativeEngine: AnalysisEngine {
     }
 
     func cancel(error: (any Error)?) async {
+        // A settled engine still answers finalizations until the session is cancelled.
+        cancelled = true
+        for wait in speechWaits.values { wait.cancel() }
         guard !closed else { return }
         closed = true
-        cancelled = true
         failConsumptionWaiters()
         for (binding, _) in members { binding.finish(error, error == nil) }
-        for wait in speechWaits.values { wait.cancel() }
         await analyzer?.cancelAndFinishNow()
         for forwarder in forwarders.values { forwarder.cancel() }
         for forwarder in forwarders.values { await forwarder.value }
