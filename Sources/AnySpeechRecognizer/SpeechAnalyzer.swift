@@ -904,6 +904,8 @@ public final actor SpeechAnalyzer {
                 slot.input.terminate(error ?? CancellationError())
             }
             for binding in bindings { binding.finish(error, error == nil) }
+            // A module that decodes without suspending sees only the cancellation of its task.
+            for slot in slots { slot.run.cancel() }
             // Engines cancel at the same time, so that one that is slow to cancel
             // does not keep another's callers waiting.
             await withTaskGroup(of: Void.self) { group in
