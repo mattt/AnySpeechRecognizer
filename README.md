@@ -172,6 +172,13 @@ but final results are never dropped;
 too many unread final results fail the session with
 `SpeechRecognitionError.bufferOverflow`.
 
+If a module that is not Apple-backed was added after the last buffer,
+its removal with `setModules(_:)` waits until the next buffer arrives,
+the active input operation ends after it has read audio,
+or the session is cancelled.
+`finish(after:)` does not end this wait.
+To avoid the wait, remove the module after it has received a buffer.
+
 If you stop reading results early, cancel the analyzer:
 
 ```swift
