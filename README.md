@@ -49,7 +49,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.2.0")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.2.1")
 ```
 
 The package uses
@@ -471,9 +471,7 @@ let timed = SpeechTranscriber(
 )
 ```
 
-These examples follow OpenAI's API reference,
-which lists `verbose_json` and word times for `whisper-1` only;
-they have not been run against OpenAI.
+OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
@@ -938,8 +936,9 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Cohere Transcribe transcribes files only.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
-- `OpenAISpeechModel` is tested only against a stub of the API in the unit tests.
-  It has not been run against OpenAI, OpenRouter, Groq, or a local server,
+- `OpenAISpeechModel` has been run against OpenAI
+  with only two short recordings of synthetic speech.
+  It has not been run against OpenRouter, Groq, or a local server,
   and the opt-in integration tests have not been run.
 - With Apple's analyzer, `finalize(through:)` for the newest audio
   can wait until more input arrives while the input stream stays open.
