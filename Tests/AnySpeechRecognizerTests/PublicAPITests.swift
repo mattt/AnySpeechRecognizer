@@ -238,7 +238,7 @@ private struct Version01Model: SpeechRecognitionModel {
     }
 }
 
-/// A provider that implements the asset methods that version 0.3.0 keeps.
+/// A provider that implements the asset methods that version 0.4.0 keeps.
 /// Its live requests use assets that only improve them.
 private struct MigratedModel: SpeechRecognitionModel {
     let modelID = "test/migrated"
@@ -427,7 +427,7 @@ private struct Version01Executor: SpeechRecognitionExecutor {
     func cancel() async {}
 }
 
-/// An executor that implements the preparation method that version 0.3.0 keeps.
+/// An executor that implements the preparation method that version 0.4.0 keeps.
 private struct PreparationExecutor: SpeechRecognitionExecutor {
     let log: PreparationLog
 
@@ -462,7 +462,7 @@ private struct Version01DiarizationExecutor: SpeakerDiarizationExecutor {
     func cancel() async {}
 }
 
-/// A diarization executor that implements the preparation method that version 0.3.0 keeps.
+/// A diarization executor that implements the preparation method that version 0.4.0 keeps.
 private struct PreparationDiarizationExecutor: SpeakerDiarizationExecutor {
     let log: PreparationLog
 

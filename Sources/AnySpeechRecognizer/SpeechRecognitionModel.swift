@@ -22,7 +22,7 @@ public protocol SpeechRecognitionModel: Sendable {
     /// Checks hardware, language, and the local assets that every request needs,
     /// without downloading.
     ///
-    /// Version 0.3.0 removes this requirement,
+    /// Version 0.4.0 removes this requirement,
     /// and nothing calls an implementation that remains.
     /// A provider should implement ``availability(for:)``, ``assetStatus(for:)``,
     /// and ``assetInstallationRequest(supporting:)``.
@@ -37,7 +37,7 @@ public protocol SpeechRecognitionModel: Sendable {
     /// A model can report ``SpeechRecognitionAvailability/missingAssets`` for assets that
     /// only improve a request; analysis still proceeds when ``availability()``
     /// reports ``SpeechRecognitionAvailability/ready``, and the executor runs without them.
-    /// In version 0.3.0, this method reports whether analysis of the request can start now,
+    /// In version 0.4.0, this method reports whether analysis of the request can start now,
     /// and assets that only improve the request do not affect it.
     /// The default implementation returns ``availability()``.
     /// - Parameter request: A module's request.
@@ -47,7 +47,7 @@ public protocol SpeechRecognitionModel: Sendable {
     /// ``AssetInventory/status(forModules:)`` calls this method.
     /// The status includes assets that only improve the request,
     /// so it can be ``AssetInventory/Status/supported`` while analysis can start.
-    /// In version 0.3.0, this method is the only source of asset status,
+    /// In version 0.4.0, this method is the only source of asset status,
     /// and ``availability(for:)`` reports only whether analysis can start.
     /// The default implementation maps ``availability(for:)``:
     /// ``SpeechRecognitionAvailability/ready`` to ``AssetInventory/Status/installed``,
@@ -60,7 +60,7 @@ public protocol SpeechRecognitionModel: Sendable {
     /// or returns `nil` when they exist.
     /// The returned request performs network work only when its download method is called.
     ///
-    /// Version 0.3.0 removes this requirement,
+    /// Version 0.4.0 removes this requirement,
     /// and nothing calls an implementation that remains.
     /// A provider should implement ``availability(for:)``, ``assetStatus(for:)``,
     /// and ``assetInstallationRequest(supporting:)`` instead.
@@ -94,7 +94,7 @@ public protocol SpeechRecognitionModel: Sendable {
 public protocol SpeechRecognitionExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
     ///
-    /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
+    /// Version 0.4.0 removes this requirement in favor of ``prepare(_:)``.
     /// The analyzer calls that method, whose default implementation calls this one.
     /// Until then, every provider must implement this method,
     /// which can call the provider's own ``prepare(_:)``.
@@ -113,7 +113,7 @@ public protocol SpeechRecognitionExecutor: Sendable {
     ///
     /// The analyzer calls this method once, before ``analyze(_:results:)``.
     /// The default implementation calls ``prepare(request:format:context:)``.
-    /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
+    /// Version 0.4.0 removes that method and this method's `@_disfavoredOverload` attribute,
     /// so a provider should implement this method.
     /// - Parameter preparation: The request, audio format, context,
     ///   and analyzer options to prepare for.
@@ -387,7 +387,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 
         /// Creates a transcription capability description.
         ///
-        /// Version 0.3.0 changes the default `attributeOptions` to an empty set,
+        /// Version 0.4.0 changes the default `attributeOptions` to an empty set,
         /// so a provider that reports word times should pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - transcriptionOptions: Supported text options.
@@ -426,7 +426,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 
         /// Creates a dictation capability description.
         ///
-        /// Version 0.3.0 changes the default `attributeOptions` to an empty set,
+        /// Version 0.4.0 changes the default `attributeOptions` to an empty set,
         /// so a provider that reports word times should pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - contentHints: Whether content hints are supported.
@@ -468,7 +468,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 
     /// Creates a provider capability description.
     ///
-    /// Version 0.3.0 removes word times from the default `transcription`,
+    /// Version 0.4.0 removes word times from the default `transcription`,
     /// so a provider that reports them should pass `.init(attributeOptions: [.audioTimeRange])`.
     /// - Parameters:
     ///   - transcription: ``SpeechTranscriber`` support, or `nil`.
