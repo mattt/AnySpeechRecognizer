@@ -96,7 +96,7 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
 
     /// Core ML compute units.
     ///
-    /// Version 0.3.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
+    /// Version 0.4.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
     /// so do not depend on the string raw values or the `Codable` conformance.
     public enum ComputeUnits: String, Sendable, Codable {
         case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all

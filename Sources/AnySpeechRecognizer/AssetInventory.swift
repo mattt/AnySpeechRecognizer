@@ -8,7 +8,7 @@ import Speech
 public enum AssetInventory {
     /// The combined asset state of the selected modules.
     ///
-    /// Version 0.3.0 orders ``downloading`` before ``supported``, as OS 27 does,
+    /// Version 0.4.0 orders ``downloading`` before ``supported``, as OS 27 does,
     /// and removes the raw value, which Speech's type does not have,
     /// so match cases instead of using their order or raw values.
     public enum Status: Int, Sendable, Hashable, Comparable {

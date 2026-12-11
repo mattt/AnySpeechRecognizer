@@ -21,14 +21,14 @@ public protocol SpeakerDiarizationModel: Sendable {
     /// Checks hardware and the local assets that a request uses, without downloading.
     ///
     /// Analyzer preparation calls this method.
-    /// In version 0.3.0, this method reports whether diarization of the request can start now.
+    /// In version 0.4.0, this method reports whether diarization of the request can start now.
     /// The default implementation returns ``SpeechRecognitionAvailability/ready``.
     /// - Parameter request: A diarizer's request.
     func availability(for request: SpeakerDiarizationRequest) async -> SpeechRecognitionAvailability
     /// Reports how complete the asset installation for one request is, without downloading.
     ///
     /// ``AssetInventory/status(forModules:)`` calls this method.
-    /// In version 0.3.0, this method is the only source of asset status,
+    /// In version 0.4.0, this method is the only source of asset status,
     /// and ``availability(for:)`` reports only whether diarization can start.
     /// The default implementation maps ``availability(for:)``:
     /// ``SpeechRecognitionAvailability/ready`` to ``AssetInventory/Status/installed``,
@@ -61,7 +61,7 @@ public protocol SpeakerDiarizationModel: Sendable {
 public protocol SpeakerDiarizationExecutor: Sendable {
     /// Validates the request and loads local resources without downloading.
     ///
-    /// Version 0.3.0 removes this requirement in favor of ``prepare(_:)``.
+    /// Version 0.4.0 removes this requirement in favor of ``prepare(_:)``.
     /// The analyzer calls that method, whose default implementation calls this one.
     /// Until then, every provider must implement this method,
     /// which can call the provider's own ``prepare(_:)``.
@@ -75,7 +75,7 @@ public protocol SpeakerDiarizationExecutor: Sendable {
     ///
     /// The analyzer calls this method once, before ``analyze(_:results:)``.
     /// The default implementation calls ``prepare(request:format:)``.
-    /// Version 0.3.0 removes that method and this method's `@_disfavoredOverload` attribute,
+    /// Version 0.4.0 removes that method and this method's `@_disfavoredOverload` attribute,
     /// so a provider should implement this method.
     /// - Parameter preparation: The request, audio format, and analyzer options to prepare for.
     /// - Throws: A configuration, availability, or preparation error.

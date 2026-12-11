@@ -49,7 +49,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.2.1")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.3.0")
 ```
 
 The package uses
@@ -758,7 +758,7 @@ has then handled all the audio to finalize.
 
 The analyzer calls `prepare(_:)` with the request, the audio format, the context,
 and the analyzer's options, such as the model retention that the caller asked for.
-Version 0.3.0 removes `prepare(request:format:context:)` and `prepare(request:format:)`,
+Version 0.4.0 removes `prepare(request:format:context:)` and `prepare(request:format:)`,
 so until then the example forwards the old method to the new one.
 
 `availability(for:)` tells the analyzer whether it can start a request,
@@ -767,7 +767,7 @@ and `assetStatus(for:)` tells `AssetInventory` how complete the request's assets
 without downloading them;
 the request's `downloadAndInstall()` method does the work.
 
-In version 0.2.0, the analyzer also calls `availability()`.
+Until version 0.4.0, the analyzer also calls `availability()`.
 When `availability(for:)` reports `.missingAssets`
 and `availability()` reports `.ready`,
 analysis starts without the missing assets,
@@ -776,7 +776,7 @@ because they might only improve the request.
 so a provider that cannot run without an asset
 reports it as missing from both methods, as this example does.
 
-Version 0.3.0 removes `availability()` and `assetInstallationRequest()`,
+Version 0.4.0 removes `availability()` and `assetInstallationRequest()`,
 and `availability(for:)` alone decides whether analysis starts.
 It reports `.missingAssets` only for assets that the request cannot run without.
 A provider that implements only the removed methods will still compile,

@@ -3,7 +3,7 @@ import Foundation
 /// An error in configuration, audio, session control, or a recognition backend.
 /// Task cancellation uses `CancellationError` instead.
 ///
-/// Version 0.3.0 makes this type a structure with the same factories,
+/// Version 0.4.0 makes this type a structure with the same factories,
 /// so use ``kind``, ``message``, and ``underlyingError`` instead of matching cases.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
