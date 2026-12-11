@@ -39,8 +39,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 
 ## Requirements
 
-- Swift 6.2 or later, with Xcode 26.1 or later
-  (the Speech SDK in Xcode 26.0 does not build the package)
+- Swift 6.3 or later, with Xcode 26.4 or later
 - macOS 26 or later, or iOS 26 or later
 - Apple silicon for the Core ML models
 
@@ -927,8 +926,7 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Parakeet sometimes decodes a window of speech as silence,
   mostly in live mode and in meetings with overlapping speech.
 - Parakeet Unified's word start times are currently about 300 ms late.
-- Parakeet on a physical iPhone, the OS 26 runtime,
-  and the minimum Swift 6.2 toolchain are not yet tested.
+- Parakeet on a physical iPhone and the OS 26 runtime are not yet tested.
 - Qwen3-ASR transcribes files only, with no word timing and no context prompt,
   and it is not tested on iOS devices.
   Its decoder runs only on the GPU, and file mode takes 8 to 21 minutes per hour of audio,

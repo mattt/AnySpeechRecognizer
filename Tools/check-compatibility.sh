@@ -37,7 +37,7 @@ add_fixture_targets() {
 
 write_manifest() {
     cat > "$package_dir/Package.swift" <<MANIFEST
-// swift-tools-version: 6.2
+// swift-tools-version: 6.3
 import PackageDescription
 let package = Package(
     name: "CompatibilityFixtures",
