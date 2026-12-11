@@ -381,6 +381,27 @@ private struct AssetStatusDiarizationModel: SpeakerDiarizationModel {
     #expect(await AssetInventory.status(forModules: [diarizer]) == .supported)
 }
 
+@Test func assetStatusHasTheOrderOfSpeechInOS27() {
+    let order: [AssetInventory.Status] = [.unsupported, .downloading, .supported, .installed]
+    #expect(order.reversed().sorted() == order)
+    #expect(Set(order).count == order.count)
+}
+
+@Test func inventoryCombinesModulesIntoTheLowestStatus() async {
+    func status(_ states: SpeechRecognitionAvailability...) async -> AssetInventory.Status {
+        await AssetInventory.status(
+            forModules: states.map {
+                SpeechTranscriber(model: RequestAvailabilityModel(state: $0))
+            }
+        )
+    }
+    #expect(await status(.preparing, .missingAssets) == .downloading)
+    #expect(await status(.missingAssets, .preparing) == .downloading)
+    #expect(await status(.ready, .preparing) == .downloading)
+    #expect(await status(.ready, .missingAssets) == .supported)
+    #expect(await status(.preparing, .unsupportedLanguage) == .unsupported)
+}
+
 @Test func defaultAssetStatusMapsAvailability() async {
     for (availability, _, status) in availabilityCases {
         let model: any SpeechRecognitionModel = RequestAvailabilityModel(state: availability)

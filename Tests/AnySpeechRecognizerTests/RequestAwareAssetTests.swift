@@ -85,6 +85,13 @@ struct OptionalAssetModel: SpeechRecognitionModel {
     )
 }
 
+@Test func nativeStatusesConvertByName() {
+    #expect(AssetInventory.Status(Speech.AssetInventory.Status.unsupported) == .unsupported)
+    #expect(AssetInventory.Status(Speech.AssetInventory.Status.downloading) == .downloading)
+    #expect(AssetInventory.Status(Speech.AssetInventory.Status.supported) == .supported)
+    #expect(AssetInventory.Status(Speech.AssetInventory.Status.installed) == .installed)
+}
+
 @Test func optionalAssetsDoNotBlockAnalysis() async throws {
     let model = OptionalAssetModel(base: .ready)
     let live = SpeechTranscriber(model: model, reportingOptions: [.volatileResults])

@@ -8,19 +8,26 @@ import Speech
 public enum AssetInventory {
     /// The combined asset state of the selected modules.
     ///
-    /// Version 0.4.0 orders ``downloading`` before ``supported``, as OS 27 does,
-    /// and removes the raw value, which Speech's type does not have,
-    /// so match cases instead of using their order or raw values.
-    public enum Status: Int, Sendable, Hashable, Comparable {
+    /// The cases have the order that Speech declares in OS 27,
+    /// on every OS version that this package supports.
+    /// In OS 26, Speech orders `supported` before `downloading`.
+    /// In both orders, `status < .installed` is true for every state except ``installed``,
+    /// including ``unsupported``.
+    ///
+    /// More states can be added, so give a `switch` over them an `@unknown default`.
+    /// Unlike Speech's type, this type conforms to `Sendable`.
+    @nonexhaustive
+    public enum Status: Comparable, Hashable, Sendable {
         /// At least one module cannot run on this device or locale.
         case unsupported
-        /// Assets must be installed before use.
-        case supported
         /// Installation or preparation is in progress.
         case downloading
+        /// Assets are available to install.
+        ///
+        /// Some models can start without assets that only improve a request.
+        case supported
         /// All required assets are local.
         case installed
-        public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
     /// The maximum number of locales Apple allows an app to reserve.
@@ -54,8 +61,13 @@ public enum AssetInventory {
     /// Model-backed modules and diarizers report the assets that their own request uses,
     /// such as the Parakeet live encoder for volatile or fast results,
     /// through their model's `assetStatus(for:)` method.
+    ///
+    /// Speech combines the states of Apple-backed modules.
+    /// In OS 26, it reports ``Status/supported`` for a mix of
+    /// ``Status/supported`` and ``Status/downloading`` Apple-backed modules.
+    /// A state that this package does not know is reported as ``Status/unsupported``.
     /// - Parameter modules: Package modules.
-    /// - Returns: The least-ready state among the modules.
+    /// - Returns: The lowest state among the modules, in the order of ``Status``.
     public static func status(forModules modules: [any SpeechModule]) async -> Status {
         guard let groups = try? ModuleGroups(modules) else { return .unsupported }
         var status = Status.installed

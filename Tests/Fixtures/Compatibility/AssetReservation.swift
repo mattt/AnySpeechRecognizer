@@ -1,6 +1,17 @@
 import AVFoundation
 import Speech
 
+/// Describes an asset status, with a default for states that a later version adds.
+func describe(_ status: AssetInventory.Status) -> String {
+    switch status {
+    case .unsupported: "unsupported"
+    case .downloading: "downloading"
+    case .supported: "supported"
+    case .installed: "installed"
+    @unknown default: "unknown"
+    }
+}
+
 /// Reserves a locale, checks module assets, installs them, and releases the reservation.
 func prepareAssets(for locale: Locale) async throws -> Bool {
     guard
@@ -30,7 +41,9 @@ func prepareAssets(for locale: Locale) async throws -> Bool {
         try await request.downloadAndInstall()
     }
     print(await SpeechTranscriber.installedLocales.count, SpeechTranscriber.isAvailable)
-    return await AssetInventory.status(forModules: modules) == .installed
+    let status = await AssetInventory.status(forModules: modules)
+    print(describe(status))
+    return status == .installed
 }
 
 @main enum AssetReservationExample {
