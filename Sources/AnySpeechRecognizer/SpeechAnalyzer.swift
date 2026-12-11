@@ -872,6 +872,11 @@ public final actor SpeechAnalyzer {
     ///
     /// Added modules receive input after the current buffer.
     /// Removed modules finalize their consumed input and close their results.
+    /// If a module that is not Apple-backed was added after the last buffer,
+    /// its removal waits until the next buffer arrives, the active input operation ends
+    /// after it has read audio, or the session is cancelled.
+    /// ``finish(after:)`` does not end this wait.
+    /// To avoid the wait, remove the module after it has received a buffer.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
