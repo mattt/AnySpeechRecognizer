@@ -901,13 +901,15 @@ public final actor SpeechAnalyzer {
         // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
         let preparing = preparingEngines
         preparingEngines.removeAll()
+        // The results close with the session's error before a finish or a release of the analyzer
+        // can let a module end its results without it.
+        for binding in bindings { binding.finish(error, error == nil) }
         finishWait?.cancel()
         let task = Task<Void, Never> {
             for slot in slots {
                 slot.input.branch.finish(throwing: error ?? CancellationError())
                 slot.input.terminate(error ?? CancellationError())
             }
-            for binding in bindings { binding.finish(error, error == nil) }
             // Engines cancel at the same time, so that one that is slow to cancel
             // does not keep another's callers waiting.
             await withTaskGroup(of: Void.self) { group in
