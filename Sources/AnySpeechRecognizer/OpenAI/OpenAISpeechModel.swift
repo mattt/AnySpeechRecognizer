@@ -261,8 +261,8 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         .available
     }
 
-    /// Reports ``AssetInventory/Status/installed`` for a request that the model supports,
-    /// because the model has no assets, and ``AssetInventory/Status/unsupported`` otherwise.
+    /// Reports ``AssetInventory-enum/Status/installed`` for a request that the model supports,
+    /// because the model has no assets, and ``AssetInventory-enum/Status/unsupported`` otherwise.
     public func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
         (try? request.validate(for: capabilities)) == nil ? .unsupported : .installed
     }

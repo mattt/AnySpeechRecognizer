@@ -18,7 +18,7 @@ import Speech
 ///   and ``SpeechRecognitionAvailability/UnavailableReason/assetsInstalling``
 ///   give the kind ``SpeechRecognitionError/Kind/missingAssets``.
 ///   While assets install, await the installation request's
-///   ``AssetInstallationRequest/downloadAndInstall()`` before analysis.
+///   ``AssetInstallationRequest-6zjus/downloadAndInstall()`` before analysis.
 /// - ``SpeechRecognitionAvailability/UnavailableReason/unsupportedHardware``
 ///   gives the kind ``SpeechRecognitionError/Kind/unavailableProvider``.
 /// - ``SpeechRecognitionAvailability/UnavailableReason/unsupportedLanguage``
@@ -40,7 +40,7 @@ import Speech
 ///
 /// - A provider that implemented only `assetInstallationRequest()`
 ///   must implement ``assetInstallationRequest(supporting:)``,
-///   or ``AssetInventory`` never installs its assets.
+///   or ``AssetInventory-enum`` never installs its assets.
 /// - A provider that implemented only `availability()`
 ///   must implement ``availability(for:)``,
 ///   or analysis starts without its assets.
@@ -62,7 +62,7 @@ import Speech
 /// - Return `.available` where the old result reported missing or downloading assets
 ///   that only improve the request, or a shared model load that preparation can wait for.
 ///   Report those assets through ``assetStatus(for:)``,
-///   as ``AssetInventory/Status/supported`` or ``AssetInventory/Status/downloading``.
+///   as ``AssetInventory-enum/Status/supported`` or ``AssetInventory-enum/Status/downloading``.
 /// - Replace `.unsupportedHardware` and `.unsupportedLanguage`
 ///   with `.unavailable` and the reason of the same name.
 ///
@@ -93,23 +93,23 @@ public protocol SpeechRecognitionModel: Sendable {
     func availability(for request: SpeechRecognitionRequest) async -> SpeechRecognitionAvailability
     /// Reports how complete the asset installation for one request is, without downloading.
     ///
-    /// ``AssetInventory/status(forModules:)`` calls this method.
+    /// ``AssetInventory-enum/status(forModules:)`` calls this method.
     /// The status includes assets that only improve the request,
-    /// so it can be ``AssetInventory/Status/supported``
+    /// so it can be ``AssetInventory-enum/Status/supported``
     /// while ``availability(for:)`` reports ``SpeechRecognitionAvailability/available``.
     /// The default implementation maps ``availability(for:)``:
-    /// ``SpeechRecognitionAvailability/available`` to ``AssetInventory/Status/installed``,
+    /// ``SpeechRecognitionAvailability/available`` to ``AssetInventory-enum/Status/installed``,
     /// ``SpeechRecognitionAvailability/UnavailableReason/assetsNotInstalled``
-    /// to ``AssetInventory/Status/supported``,
+    /// to ``AssetInventory-enum/Status/supported``,
     /// ``SpeechRecognitionAvailability/UnavailableReason/assetsInstalling``
-    /// to ``AssetInventory/Status/downloading``,
-    /// and any other reason to ``AssetInventory/Status/unsupported``.
+    /// to ``AssetInventory-enum/Status/downloading``,
+    /// and any other reason to ``AssetInventory-enum/Status/unsupported``.
     /// - Parameter request: A module's request.
     func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status
     /// Creates one explicit installation request for the assets that a set of requests use,
     /// or returns `nil` when they exist.
     ///
-    /// ``AssetInventory/assetInstallationRequest(supporting:)`` calls this method once
+    /// ``AssetInventory-enum/assetInstallationRequest(supporting:)`` calls this method once
     /// for each model, with the requests of every module that uses the model,
     /// so that assets the requests share install once.
     /// The returned request performs network work only when its download method is called.
@@ -235,9 +235,9 @@ public struct SpeechRecognitionPreparation: Sendable {
 /// More modules can be added, so a `switch` over requests needs an `@unknown default`.
 @nonexhaustive
 public enum SpeechRecognitionRequest: Sendable, Hashable {
-    /// A ``SpeechTranscriber`` request.
+    /// A ``SpeechTranscriber-4hzdf`` request.
     case transcription(SpeechRecognitionConfiguration)
-    /// A ``DictationTranscriber`` request.
+    /// A ``DictationTranscriber-718h6`` request.
     case dictation(DictationRecognitionConfiguration)
 
     /// Whether word timing attributes were requested.
@@ -346,7 +346,7 @@ public enum SpeechRecognitionRequest: Sendable, Hashable {
 /// AnyLanguageModel lets each provider declare its own reason type;
 /// here, every provider uses the shared ``UnavailableReason``,
 /// because the analyzer maps each reason to a ``SpeechRecognitionError`` kind
-/// and ``AssetInventory`` maps it to an ``AssetInventory/Status``
+/// and ``AssetInventory-enum`` maps it to an ``AssetInventory-enum/Status``
 /// for modules of any provider.
 /// A provider cannot add its own reasons, and a new reason needs a package release.
 ///
@@ -399,7 +399,7 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
 public struct SpeechRecognitionCapabilities: Sendable, Hashable {
-    /// Options a provider supports for ``SpeechTranscriber``.
+    /// Options a provider supports for ``SpeechTranscriber-4hzdf``.
     public struct Transcription: Sendable, Hashable {
         /// Supported text options.
         public var transcriptionOptions: Set<SpeechTranscriber.TranscriptionOption>
@@ -436,7 +436,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         }
     }
 
-    /// Options a provider supports for ``DictationTranscriber``.
+    /// Options a provider supports for ``DictationTranscriber-718h6``.
     public struct Dictation: Sendable, Hashable {
         /// Whether content hints are supported.
         public var contentHints: Bool
@@ -479,9 +479,9 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         }
     }
 
-    /// ``SpeechTranscriber`` support, or `nil` if the provider cannot serve it.
+    /// ``SpeechTranscriber-4hzdf`` support, or `nil` if the provider cannot serve it.
     public var transcription: Transcription?
-    /// ``DictationTranscriber`` support, or `nil` if the provider cannot serve it.
+    /// ``DictationTranscriber-718h6`` support, or `nil` if the provider cannot serve it.
     public var dictation: Dictation?
     /// Whether the provider produces results while input continues,
     /// with latency suitable for live audio.
@@ -494,8 +494,8 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     /// The default `transcription` supports no options or result attributes,
     /// so a provider that reports word times must pass `.init(attributeOptions: [.audioTimeRange])`.
     /// - Parameters:
-    ///   - transcription: ``SpeechTranscriber`` support, or `nil`.
-    ///   - dictation: ``DictationTranscriber`` support, or `nil`.
+    ///   - transcription: ``SpeechTranscriber-4hzdf`` support, or `nil`.
+    ///   - dictation: ``DictationTranscriber-718h6`` support, or `nil`.
     ///   - liveInput: Whether the provider supports live input.
     ///   - languageControl: Whether the provider can constrain the language.
     public init(
@@ -511,7 +511,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     }
 }
 
-/// The requested ``SpeechTranscriber`` options.
+/// The requested ``SpeechTranscriber-4hzdf`` options.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -540,7 +540,7 @@ public struct SpeechRecognitionConfiguration: Sendable, Hashable {
     }
 }
 
-/// The requested ``DictationTranscriber`` options.
+/// The requested ``DictationTranscriber-718h6`` options.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible

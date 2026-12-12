@@ -4,7 +4,7 @@ import Foundation
 
 /// A module that identifies who speaks when, with an explicitly selected model.
 ///
-/// A diarizer runs beside a ``SpeechTranscriber`` in the same ``SpeechAnalyzer``
+/// A diarizer runs beside a ``SpeechTranscriber-4hzdf`` in the same ``SpeechAnalyzer-15uy6``
 /// and receives the same input on the same source timeline.
 /// It does not change which audio is transcribed or the transcriber's results.
 /// Use ``SpeakerTimeline`` to attribute transcript words to speakers.

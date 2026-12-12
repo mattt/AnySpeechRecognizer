@@ -72,7 +72,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     /// More sources can be added, so a `switch` over them needs an `@unknown default`.
     @nonexhaustive
     public enum Assets: Sendable, Hashable {
-        /// The pinned files, installed with ``AssetInventory`` into the Hugging Face cache
+        /// The pinned files, installed with ``AssetInventory-enum`` into the Hugging Face cache
         /// and loaded from there.
         case builtIn
         /// A compiled model directory (`.mlmodelc`) used as is,

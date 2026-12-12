@@ -76,7 +76,7 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
     @nonexhaustive
     public enum Assets: Sendable, Hashable {
         /// The size's pinned files from its published conversion, installed with
-        /// ``AssetInventory`` into the Hugging Face cache and loaded from there.
+        /// ``AssetInventory-enum`` into the Hugging Face cache and loaded from there.
         /// A size that the package does not pin reports missing assets, and its installation fails.
         case builtIn
         /// A directory with `AudioEncoder.mlmodelc`, `TextDecoder.mlmodelc`, `vocab.json`, and

@@ -82,7 +82,7 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     @nonexhaustive
     public enum Assets: Sendable, Hashable {
         /// The variant's pinned files from its published conversion, installed with
-        /// ``AssetInventory`` into the Hugging Face cache and loaded from there.
+        /// ``AssetInventory-enum`` into the Hugging Face cache and loaded from there.
         case builtIn
         /// A directory that `Tools/CohereConversion/convert.py` wrote, used as is,
         /// without download or digest verification.

@@ -29,14 +29,14 @@ public protocol SpeakerDiarizationModel: Sendable {
     func availability(for request: SpeakerDiarizationRequest) async -> SpeechRecognitionAvailability
     /// Reports how complete the asset installation for one request is, without downloading.
     ///
-    /// ``AssetInventory/status(forModules:)`` calls this method.
+    /// ``AssetInventory-enum/status(forModules:)`` calls this method.
     /// The default implementation maps ``availability(for:)``:
-    /// ``SpeechRecognitionAvailability/available`` to ``AssetInventory/Status/installed``,
+    /// ``SpeechRecognitionAvailability/available`` to ``AssetInventory-enum/Status/installed``,
     /// ``SpeechRecognitionAvailability/UnavailableReason/assetsNotInstalled``
-    /// to ``AssetInventory/Status/supported``,
+    /// to ``AssetInventory-enum/Status/supported``,
     /// ``SpeechRecognitionAvailability/UnavailableReason/assetsInstalling``
-    /// to ``AssetInventory/Status/downloading``,
-    /// and any other reason to ``AssetInventory/Status/unsupported``.
+    /// to ``AssetInventory-enum/Status/downloading``,
+    /// and any other reason to ``AssetInventory-enum/Status/unsupported``.
     /// - Parameter request: A diarizer's request.
     func assetStatus(for request: SpeakerDiarizationRequest) async -> AssetInventory.Status
     /// Creates one explicit installation request for the assets that a set of requests use,

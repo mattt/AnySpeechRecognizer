@@ -48,7 +48,7 @@ import Foundation
 /// These results change without a compiler error:
 ///
 /// - The errors in the list above arrive unchanged.
-///   Through version 0.3, the analyzer and ``AssetInstallationRequest`` wrap them,
+///   Through version 0.3, the analyzer and ``AssetInstallationRequest-6zjus`` wrap them,
 ///   except `CancellationError`, in an error of the kind ``Kind/backendFailure``.
 /// - An Apple-backed module with a locale that Speech does not support
 ///   fails analysis with Apple's `SFSpeechError`,

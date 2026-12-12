@@ -9,10 +9,10 @@ import Foundation
 // which would make the package's names ambiguous.
 @_exported import Speech
 
-/// An analysis module that a ``SpeechAnalyzer`` can drive.
+/// An analysis module that a ``SpeechAnalyzer-15uy6`` can drive.
 ///
-/// The package provides ``SpeechTranscriber``, ``DictationTranscriber``, ``SpeechDetector``,
-/// and ``SpeakerDiarizer``.
+/// The package provides ``SpeechTranscriber-4hzdf``, ``DictationTranscriber-718h6``,
+/// ``SpeechDetector-88d0e``, and ``SpeakerDiarizer``.
 /// The analyzer accepts only these package modules.
 /// Package modules do not conform to `Speech.SpeechModule`.
 public protocol SpeechModule: AnyObject, Sendable {

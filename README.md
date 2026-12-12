@@ -812,31 +812,28 @@ or analysis starts without its assets.
 
 ## Migrating to 0.4.0
 
-Version 0.4.0 makes these changes to the models, the enums, and the capability defaults,
-in addition to the changes to the provider protocols in [Custom providers](#custom-providers):
+Version 0.4.0 has these breaking changes.
+The DocC article
+[Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
+shows the code before and after each change.
 
-- The `ComputeUnits` type of `ParakeetSpeechModel`, `QwenSpeechModel`,
-  `CohereSpeechModel`, and `SortformerDiarizationModel` is now Core ML's `MLComputeUnits`,
-  with the same case names and defaults.
-  The old name remains as a deprecated type alias.
-  `MLComputeUnits` has an `Int` raw value and does not conform to `Codable`,
-  so code that stored the old string raw values must map them to the cases itself.
-  Core ML can add cases to `MLComputeUnits`,
-  so a `switch` over compute units needs an `@unknown default`.
-- `QwenSpeechModel.Variant` is a struct with the static values `.small` and `.large`,
-  as the variants of Parakeet and Cohere Transcribe are.
-  Its raw values and its coded form, a single string such as `"1.7b"`, do not change.
-  A `switch` over it needs a `default`, or compare the values instead.
-- More cases can be added to `SpeechAnalyzer.State`, `SpeakerDiarizer.ReportingOption`,
-  `SpeechRecognitionRequest`, and the `Assets` enums of `ParakeetSpeechModel`,
-  `QwenSpeechModel`, `CohereSpeechModel`, and `SortformerDiarizationModel`.
-  A `switch` over one of them needs an `@unknown default`.
-- The default `attributeOptions` of `SpeechRecognitionCapabilities.Transcription`
-  and `SpeechRecognitionCapabilities.Dictation` is now `[]` instead of `[.audioTimeRange]`.
-  A provider that reports word times must state `attributeOptions: [.audioTimeRange]`.
-  Otherwise, when the analyzer prepares the module,
-  it rejects a request for `.audioTimeRange` before the executor's `prepare(_:)`
-  with an error of the kind `unsupportedConfiguration`.
+- `SpeechRecognitionError` is a struct with `kind`, `message`, and `underlyingError`,
+  so match `error.kind` instead of the enum's cases.
+- Errors from Speech, from your input sequence, and from custom models
+  arrive unchanged instead of wrapped in a `backendFailure` error.
+- `AssetInventory.Status` has the case order of OS 27, with `downloading` before `supported`,
+  and no raw value.
+- `SpeechRecognitionAvailability` has the two cases `available` and `unavailable(reason)`,
+  and `SpeechRecognitionModel` no longer has `availability()` or `assetInstallationRequest()`.
+- Executors implement only `prepare(_:)`,
+  without `prepare(request:format:context:)` or `prepare(request:format:)`.
+- The Core ML models take Core ML's `MLComputeUnits` instead of their own `ComputeUnits` enum.
+- A `switch` over `SpeechAnalyzer.State`, `SpeechRecognitionRequest`, the `Assets` enums,
+  and the other non-exhaustive enums needs an `@unknown default`,
+  and `QwenSpeechModel.Variant` is a struct.
+- `SpeechRecognitionCapabilities` excludes word times by default,
+  so a provider that reports them must state `attributeOptions: [.audioTimeRange]`.
+- Swift 6.3 is the minimum Swift version.
 
 ## Command-line tool
 
