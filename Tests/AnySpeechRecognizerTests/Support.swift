@@ -145,8 +145,12 @@ actor FakeExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelCount += 1
-        await cancelEntered.open()
-        if cancelCount == 1 { await cancelGate?.wait() }
+        // The first call is selected before it suspends,
+        // so a concurrent second call cannot make it skip the gate.
+        if cancelCount == 1 {
+            await cancelEntered.open()
+            await cancelGate?.wait()
+        }
         await prepareGate?.open()
         await analyzeGate?.open()
         sink = nil
