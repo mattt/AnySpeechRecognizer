@@ -101,7 +101,7 @@ struct SortformerModelTests {
         )
         let model = try SortformerFixtures.model()
         let pipeline = SortformerPipeline(
-            inference: try model.makeInference(model.modelURL, model.computeUnits.coreML),
+            inference: try model.makeInference(model.modelURL, model.computeUnits),
             parameters: model.postProcessing.segmenterParameters,
             reportsVolatileResults: false
         )

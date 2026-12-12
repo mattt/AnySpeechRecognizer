@@ -71,6 +71,9 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
     }
 
     /// The source of model files.
+    ///
+    /// More sources can be added, so a `switch` over them needs an `@unknown default`.
+    @nonexhaustive
     public enum Assets: Sendable, Hashable {
         /// The variant's pinned files, installed with ``AssetInventory``
         /// into the Hugging Face cache and loaded from there.
@@ -84,22 +87,9 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
         case directory(URL)
     }
 
-    /// The Core ML compute units for the encoder.
-    ///
-    /// Version 0.4.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
-    /// so do not depend on the string raw values or the `Codable` conformance.
-    public enum ComputeUnits: String, Sendable, Codable {
-        case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
-
-        var coreML: MLComputeUnits {
-            switch self {
-            case .cpuOnly: .cpuOnly
-            case .cpuAndNeuralEngine: .cpuAndNeuralEngine
-            case .cpuAndGPU: .cpuAndGPU
-            case .all: .all
-            }
-        }
-    }
+    /// The former compute units type, which is now Core ML's `MLComputeUnits`.
+    @available(*, deprecated, renamed: "MLComputeUnits")
+    public typealias ComputeUnits = MLComputeUnits
 
     /// The encoders that one configuration loads.
     struct EncoderSelection: Sendable, Hashable {
@@ -120,7 +110,7 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
     /// The source of model files.
     public let assets: Assets
     /// The compute units for the encoder.
-    public let computeUnits: ComputeUnits
+    public let computeUnits: MLComputeUnits
     /// The pinned files of built-in assets, and the component names of a staged directory.
     let manifest: ParakeetModelManifest
     /// The store that installs and checks built-in assets.
@@ -143,7 +133,7 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
     public init(
         variant: Variant = .v3,
         assets: Assets = .builtIn,
-        computeUnits: ComputeUnits = .cpuAndNeuralEngine
+        computeUnits: MLComputeUnits = .cpuAndNeuralEngine
     ) {
         self.init(
             variant: variant,
@@ -158,7 +148,7 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
     init(
         variant: Variant = .v3,
         assets: Assets = .builtIn,
-        computeUnits: ComputeUnits = .cpuAndNeuralEngine,
+        computeUnits: MLComputeUnits = .cpuAndNeuralEngine,
         manifest: ParakeetModelManifest,
         store: ModelAssetStore
     ) {
@@ -326,7 +316,7 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
             modelRepository: builtIn ? manifest.repository : directory.path,
             modelRevision: builtIn ? manifest.revision : nil,
             computeConfiguration:
-                "encoder \(computeUnits.rawValue); decoder and joint cpuAndNeuralEngine; "
+                "encoder \(computeUnits.name); decoder and joint cpuAndNeuralEngine; "
                 + "no language constraint; file results use \(file.encoder); \(liveDescription)",
             capabilities: capabilities
         )
@@ -383,7 +373,7 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
         // and the regular encoder for forced commits, which have no right context.
         // Without it, they use the regular encoder, and the window sets the live settings.
         let selection = model.encoderSelection(live: live)
-        let units = model.computeUnits.coreML
+        let units = model.computeUnits
         let variant = model.variant
         let description = variant.modelDescription
         let (engine, vocabulary) = try await Task.detached {

@@ -29,6 +29,9 @@ public final actor SpeechAnalyzer {
     ///   and using it means your code is no longer drop-in compatible
     ///   with the Speech framework.
     ///   Speech's analyzer does not report its state.
+    ///
+    /// More states can be added, so a `switch` over them needs an `@unknown default`.
+    @nonexhaustive
     public enum State: String, Sendable, Codable {
         /// No input has been analyzed.
         case configured

@@ -68,6 +68,9 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     }
 
     /// The source of the compiled model.
+    ///
+    /// More sources can be added, so a `switch` over them needs an `@unknown default`.
+    @nonexhaustive
     public enum Assets: Sendable, Hashable {
         /// The pinned files, installed with ``AssetInventory`` into the Hugging Face cache
         /// and loaded from there.
@@ -77,22 +80,9 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
         case compiledModel(URL)
     }
 
-    /// The Core ML compute units for the model.
-    ///
-    /// Version 0.4.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
-    /// so do not depend on the string raw values or the `Codable` conformance.
-    public enum ComputeUnits: String, Sendable, Codable {
-        case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
-
-        var coreML: MLComputeUnits {
-            switch self {
-            case .cpuOnly: .cpuOnly
-            case .cpuAndNeuralEngine: .cpuAndNeuralEngine
-            case .cpuAndGPU: .cpuAndGPU
-            case .all: .all
-            }
-        }
-    }
+    /// The former compute units type, which is now Core ML's `MLComputeUnits`.
+    @available(*, deprecated, renamed: "MLComputeUnits")
+    public typealias ComputeUnits = MLComputeUnits
 
     /// Thresholds and durations that turn frame probabilities into speaker segments,
     /// as in NeMo's diarization post-processing.
@@ -223,7 +213,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     /// The source of the compiled model.
     public let assets: Assets
     /// The compute units for the model.
-    public let computeUnits: ComputeUnits
+    public let computeUnits: MLComputeUnits
     /// The post-processing parameters.
     public let postProcessing: PostProcessing
     let manifest: SortformerModelManifest
@@ -251,7 +241,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     public init(
         version: Version = .v2,
         assets: Assets = .builtIn,
-        computeUnits: ComputeUnits = .cpuAndNeuralEngine,
+        computeUnits: MLComputeUnits = .cpuAndNeuralEngine,
         postProcessing: PostProcessing = .callHome
     ) {
         self.init(
@@ -268,7 +258,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     init(
         version: Version = .v2,
         assets: Assets = .builtIn,
-        computeUnits: ComputeUnits = .cpuAndNeuralEngine,
+        computeUnits: MLComputeUnits = .cpuAndNeuralEngine,
         postProcessing: PostProcessing = .callHome,
         manifest: SortformerModelManifest,
         store: ModelAssetStore,
@@ -374,7 +364,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
             modelRepository: builtIn ? "\(manifest.repository)/\(manifest.model)" : modelURL.path,
             modelRevision: builtIn ? manifest.revision : nil,
             computeConfiguration:
-                "\(computeUnits.rawValue); up to 4 speakers; onset \(processing.onset), "
+                "\(computeUnits.name); up to 4 speakers; onset \(processing.onset), "
                 + "offset \(processing.offset), pad \(processing.padOnset)/\(processing.padOffset) s, "
                 + "minimum speech \(processing.minimumSpeechDuration) s, "
                 + "minimum gap \(processing.minimumGapDuration) s"
@@ -411,7 +401,7 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
             )
         }
         let url = model.modelURL
-        let units = model.computeUnits.coreML
+        let units = model.computeUnits
         let make = model.makeInference
         let inference = try await Task.detached {
             UncheckedInference(try make(url, units))

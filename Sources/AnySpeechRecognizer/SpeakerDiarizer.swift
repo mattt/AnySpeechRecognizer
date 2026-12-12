@@ -16,6 +16,9 @@ import Foundation
 ///   with the Speech framework.
 public final class SpeakerDiarizer: SpeechModule, AnalyzerModule {
     /// Options that affect result delivery.
+    ///
+    /// More options can be added, so a `switch` over them needs an `@unknown default`.
+    @nonexhaustive
     public enum ReportingOption: String, Sendable, Hashable, Codable, CaseIterable {
         /// Publishes volatile results for audio whose speakers can still change.
         case volatileResults

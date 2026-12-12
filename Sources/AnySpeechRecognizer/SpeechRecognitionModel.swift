@@ -231,6 +231,9 @@ public struct SpeechRecognitionPreparation: Sendable {
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
+///
+/// More modules can be added, so a `switch` over requests needs an `@unknown default`.
+@nonexhaustive
 public enum SpeechRecognitionRequest: Sendable, Hashable {
     /// A ``SpeechTranscriber`` request.
     case transcription(SpeechRecognitionConfiguration)
@@ -363,9 +366,7 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 
     /// Why analysis of a request cannot start. More reasons can be added,
     /// so a `switch` over them needs an `@unknown default`.
-    #if hasAttribute(nonexhaustive)
-        @nonexhaustive
-    #endif
+    @nonexhaustive
     public enum UnavailableReason: Sendable, Hashable {
         /// Assets must be installed explicitly.
         case assetsNotInstalled

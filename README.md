@@ -275,6 +275,11 @@ or the OS 27 capture and asset input providers.
 
 Requests for an unsupported module or option fail before the model processes audio.
 
+The models that run on Core ML take Core ML's `MLComputeUnits`
+for each `computeUnits`, `encoderComputeUnits`, or `decoderComputeUnits` parameter.
+The package re-exports the type,
+so `ParakeetSpeechModel(computeUnits: .cpuAndGPU)` needs no `import CoreML`.
+
 ### Apple
 
 Modules created with a locale use Apple's Speech framework through `SystemSpeechModel`,
@@ -333,9 +338,9 @@ The runtime does not verify a staged directory.
 ### Qwen3-ASR
 
 `QwenSpeechModel` runs Alibaba's
-[Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf) or
-[Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) on Core ML
-for file transcription.
+[Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf) (`.small`) or
+[Qwen3-ASR-1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B-hf) (`.large`, the default)
+on Core ML for file transcription.
 It recognizes 30 languages and 22 Chinese dialects,
 including Mandarin, Cantonese, Japanese, and Korean, which Parakeet does not cover.
 The conversions are published at
@@ -804,6 +809,26 @@ or `AssetInventory` never installs its assets.
 A provider that implemented only `availability()`
 must implement `availability(for:)`,
 or analysis starts without its assets.
+
+## Migrating to 0.4.0
+
+Version 0.4.0 makes these changes to the models and enums,
+in addition to the changes for custom providers in [Custom providers](#custom-providers):
+
+- The `ComputeUnits` type of `ParakeetSpeechModel`, `QwenSpeechModel`,
+  `CohereSpeechModel`, and `SortformerDiarizationModel` is now Core ML's `MLComputeUnits`,
+  with the same case names and defaults.
+  The old name remains as a deprecated type alias.
+  `MLComputeUnits` has an `Int` raw value and does not conform to `Codable`,
+  so code that stored the old string raw values must map them to the cases itself.
+- `QwenSpeechModel.Variant` is a struct with the static values `.small` and `.large`,
+  as the variants of Parakeet and Cohere Transcribe are.
+  Its raw values and its coded form, a single string such as `"1.7b"`, do not change.
+  A `switch` over it needs a `default`, or compare the values instead.
+- More cases can be added to `SpeechAnalyzer.State`, `SpeakerDiarizer.ReportingOption`,
+  `SpeechRecognitionRequest`, and the `Assets` enums of `ParakeetSpeechModel`,
+  `QwenSpeechModel`, `CohereSpeechModel`, and `SortformerDiarizationModel`.
+  A `switch` over one of them needs an `@unknown default`.
 
 ## Command-line tool
 

@@ -1,6 +1,9 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+// Models take Core ML's compute units, as AnyLanguageModel's `CoreMLLanguageModel` does.
+// The re-export lets clients write `.cpuAndGPU` without `import CoreML`.
+@_exported import enum CoreML.MLComputeUnits
 // The package uses Speech's own value types, whose members belong to Speech.
 // The re-export lets clients reach those members without `import Speech`,
 // which would make the package's names ambiguous.
