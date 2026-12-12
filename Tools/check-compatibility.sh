@@ -4,7 +4,8 @@
 # Builds each package-only fixture, which uses APIs that Speech does not have,
 # against AnySpeechRecognizer alone in the same way.
 # Launches every executable without arguments to check linking without installing assets.
-# Then checks that a file that imports both modules fails to compile with an ambiguity error.
+# Then checks that a file that imports both modules fails to compile with an ambiguity error,
+# and that a `switch` without `@unknown default` over a non-exhaustive enum fails to compile.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -126,3 +127,92 @@ else
         "update the README's import advice" >&2
     exit 1
 fi
+
+# `@nonexhaustive` has no effect inside the package, so check each enum from outside it.
+# The fixture NonexhaustiveSwitches checks that the same switches compile with `@unknown default`.
+echo "Checking switches without @unknown default over non-exhaustive enums"
+mkdir -p "$package_dir/Sources/ExhaustiveSwitches"
+cat > "$package_dir/Sources/ExhaustiveSwitches/main.swift" <<'SOURCE'
+import AnySpeechRecognizer
+
+func check(_ state: SpeechAnalyzer.State) {
+    switch state {
+    case .configured, .preparing, .analyzing, .draining, .finished, .failed, .cancelled: break
+    }
+}
+
+func check(_ option: SpeakerDiarizer.ReportingOption) {
+    switch option {
+    case .volatileResults: break
+    }
+}
+
+func check(_ request: SpeechRecognitionRequest) {
+    switch request {
+    case .transcription, .dictation: break
+    }
+}
+
+func check(_ reason: SpeechRecognitionAvailability.UnavailableReason) {
+    switch reason {
+    case .assetsNotInstalled, .assetsInstalling, .unsupportedHardware, .unsupportedLanguage: break
+    }
+}
+
+func check(_ status: AssetInventory.Status) {
+    switch status {
+    case .unsupported, .downloading, .supported, .installed: break
+    }
+}
+
+func check(_ assets: ParakeetSpeechModel.Assets) {
+    switch assets {
+    case .builtIn, .directory: break
+    }
+}
+
+func check(_ assets: QwenSpeechModel.Assets) {
+    switch assets {
+    case .builtIn, .directory: break
+    }
+}
+
+func check(_ assets: CohereSpeechModel.Assets) {
+    switch assets {
+    case .builtIn, .directory: break
+    }
+}
+
+func check(_ assets: SortformerDiarizationModel.Assets) {
+    switch assets {
+    case .builtIn, .compiledModel: break
+    }
+}
+SOURCE
+add_target "ExhaustiveSwitches" ""
+write_manifest
+exhaustive_log="$temporary_dir/ExhaustiveSwitches.log"
+if xcrun swift build --package-path "$package_dir" --target ExhaustiveSwitches \
+    > "$exhaustive_log" 2>&1; then
+    echo "error: switches without @unknown default over non-exhaustive enums compiled" >&2
+    exit 1
+fi
+for type_name in \
+    SpeechAnalyzer.State \
+    SpeakerDiarizer.ReportingOption \
+    SpeechRecognitionRequest \
+    SpeechRecognitionAvailability.UnavailableReason \
+    AssetInventory.Status \
+    ParakeetSpeechModel.Assets \
+    QwenSpeechModel.Assets \
+    CohereSpeechModel.Assets \
+    SortformerDiarizationModel.Assets; do
+    if ! grep -q "error: .*switch covers known cases, but '$type_name' may have additional unknown values" \
+        "$exhaustive_log"; then
+        cat "$exhaustive_log" >&2
+        echo "error: a switch over $type_name without @unknown default" \
+            "did not fail with the expected diagnostic" >&2
+        exit 1
+    fi
+done
+echo "Switches without @unknown default fail for every non-exhaustive enum"

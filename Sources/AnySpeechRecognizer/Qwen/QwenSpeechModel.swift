@@ -25,31 +25,55 @@ import Speech
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
 public struct QwenSpeechModel: SpeechRecognitionModel {
-    /// Qwen3-ASR model sizes.
-    public enum Variant: String, Sendable, Codable, CaseIterable {
+    /// A Qwen3-ASR model size.
+    public struct Variant: RawRepresentable, CaseIterable, Sendable, Hashable, Codable {
         /// Qwen3-ASR-0.6B: an 18-layer audio encoder and a 28-layer Qwen3 decoder.
-        case small = "0.6b"
+        public static let small = Self(
+            rawValue: "0.6b",
+            title: "Qwen3-ASR 0.6B",
+            repository: "Qwen/Qwen3-ASR-0.6B-hf"
+        )
         /// Qwen3-ASR-1.7B: a 24-layer audio encoder and a 28-layer Qwen3 decoder twice as wide.
-        case large = "1.7b"
+        public static let large = Self(
+            rawValue: "1.7b",
+            title: "Qwen3-ASR 1.7B",
+            repository: "Qwen/Qwen3-ASR-1.7B-hf"
+        )
+
+        /// Every size that the package supports.
+        public static let allCases: [Self] = [.small, .large]
+
+        /// The size's name, such as `1.7b`, which is also its coded form.
+        public let rawValue: String
+        let title: String
+        /// The Hugging Face repository of the original model.
+        let repository: String
+
+        /// Returns the size with a name, or `nil` if no supported size has that name.
+        public init?(rawValue: String) {
+            guard let variant = Self.allCases.first(where: { $0.rawValue == rawValue }) else {
+                return nil
+            }
+            self = variant
+        }
+
+        private init(rawValue: String, title: String, repository: String) {
+            self.rawValue = rawValue
+            self.title = title
+            self.repository = repository
+        }
 
         var identifier: String { "qwen3-asr-\(rawValue)" }
 
-        var title: String {
-            switch self {
-            case .small: "Qwen3-ASR 0.6B"
-            case .large: "Qwen3-ASR 1.7B"
-            }
-        }
+        public static func == (lhs: Self, rhs: Self) -> Bool { lhs.rawValue == rhs.rawValue }
 
-        var repository: String {
-            switch self {
-            case .small: "Qwen/Qwen3-ASR-0.6B-hf"
-            case .large: "Qwen/Qwen3-ASR-1.7B-hf"
-            }
-        }
+        public func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
     }
 
     /// The source of model files.
+    ///
+    /// More sources can be added, so a `switch` over them needs an `@unknown default`.
+    @nonexhaustive
     public enum Assets: Sendable, Hashable {
         /// The size's pinned files from its published conversion, installed with
         /// ``AssetInventory`` into the Hugging Face cache and loaded from there.
@@ -60,22 +84,9 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
         case directory(URL)
     }
 
-    /// Core ML compute units.
-    ///
-    /// Version 0.4.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
-    /// so do not depend on the string raw values or the `Codable` conformance.
-    public enum ComputeUnits: String, Sendable, Codable {
-        case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
-
-        var coreML: MLComputeUnits {
-            switch self {
-            case .cpuOnly: .cpuOnly
-            case .cpuAndNeuralEngine: .cpuAndNeuralEngine
-            case .cpuAndGPU: .cpuAndGPU
-            case .all: .all
-            }
-        }
-    }
+    /// The former compute units type, which is now Core ML's `MLComputeUnits`.
+    @available(*, deprecated, message: "Replace the qualified name with MLComputeUnits.")
+    public typealias ComputeUnits = MLComputeUnits
 
     /// The language codes that the model can be forced to, from the model card.
     public static let supportedLanguageCodes: Set<String> = [
@@ -90,11 +101,11 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
     /// The forced language, or `nil` to identify the language of each segment automatically.
     public let language: Locale.Language?
     /// The compute units for the audio encoder.
-    public let encoderComputeUnits: ComputeUnits
+    public let encoderComputeUnits: MLComputeUnits
     /// The compute units for the text decoder.
     /// Core ML cannot build the 28-layer stateful decoder for the Neural Engine (error -14),
     /// so use the GPU or the CPU; `Tools/QwenConversion/README.md` describes the tests.
-    public let decoderComputeUnits: ComputeUnits
+    public let decoderComputeUnits: MLComputeUnits
     /// The pinned files of the size's published conversion, or `nil` when none is pinned.
     let manifest: QwenModelManifest?
     /// The store that installs and checks built-in assets.
@@ -133,8 +144,8 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
         variant: Variant = .large,
         assets: Assets = .builtIn,
         language: Locale.Language? = nil,
-        encoderComputeUnits: ComputeUnits = .cpuAndGPU,
-        decoderComputeUnits: ComputeUnits = .cpuAndGPU
+        encoderComputeUnits: MLComputeUnits = .cpuAndGPU,
+        decoderComputeUnits: MLComputeUnits = .cpuAndGPU
     ) {
         self.init(
             variant: variant,
@@ -152,8 +163,8 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
         variant: Variant,
         assets: Assets,
         language: Locale.Language? = nil,
-        encoderComputeUnits: ComputeUnits = .cpuAndGPU,
-        decoderComputeUnits: ComputeUnits = .cpuAndGPU,
+        encoderComputeUnits: MLComputeUnits = .cpuAndGPU,
+        decoderComputeUnits: MLComputeUnits = .cpuAndGPU,
         manifest: QwenModelManifest?,
         store: ModelAssetStore
     ) {
@@ -264,7 +275,7 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
             modelRepository: builtIn ? manifest?.repository : directory?.path,
             modelRevision: builtIn ? manifest?.revision : nil,
             computeConfiguration:
-                "encoder \(encoderComputeUnits.rawValue); decoder \(decoderComputeUnits.rawValue); "
+                "encoder \(encoderComputeUnits.name); decoder \(decoderComputeUnits.name); "
                 + "greedy decoding; segments of up to "
                 + "\(QwenSegmenter.maximumSamples / QwenSegmenter.sampleRate) s; "
                 + (languageCode.map { "language forced to \($0)" } ?? "automatic language"),
@@ -324,8 +335,8 @@ actor QwenExecutor: SpeechRecognitionExecutor {
             )
         }
         let languageCode = model.languageCode
-        let encoderUnits = model.encoderComputeUnits.coreML
-        let decoderUnits = model.decoderComputeUnits.coreML
+        let encoderUnits = model.encoderComputeUnits
+        let decoderUnits = model.decoderComputeUnits
         let loaded = try await Task.detached {
             let configuration = try QwenModelConfiguration(
                 contentsOf: directory.appending(path: CoreMLQwenEngine.configurationName)

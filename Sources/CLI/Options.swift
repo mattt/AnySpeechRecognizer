@@ -241,8 +241,13 @@ struct DiarizerOptions: ParsableArguments {
     )
     var diarizerModel: String?
 
-    @Option(help: ArgumentHelp("Core ML compute units for the diarizer.", valueName: "units"))
-    var diarizerComputeUnits: SortformerDiarizationModel.ComputeUnits = .cpuAndNeuralEngine
+    @Option(
+        help: ArgumentHelp(
+            "Core ML compute units for the diarizer (default: cpuAndNeuralEngine).",
+            valueName: "units"
+        )
+    )
+    var diarizerComputeUnits: ComputeUnitsArgument?
 
     @Option(
         help: ArgumentHelp(
@@ -256,11 +261,11 @@ struct DiarizerOptions: ParsableArguments {
         guard
             diarize
                 || (diarizerModel == nil && diarizerVersion == nil
-                    && diarizerPostProcessing == nil)
+                    && diarizerComputeUnits == nil && diarizerPostProcessing == nil)
         else {
             throw ValidationError(
-                "--diarizer-model, --diarizer-version, and --diarizer-post-processing "
-                    + "require --diarize."
+                "--diarizer-model, --diarizer-version, --diarizer-compute-units, "
+                    + "and --diarizer-post-processing require --diarize."
             )
         }
     }
@@ -272,7 +277,7 @@ struct DiarizerOptions: ParsableArguments {
         let model = SortformerDiarizationModel(
             version: diarizerVersion ?? .v2,
             assets: diarizerModel.map { .compiledModel(URL(fileURLWithPath: $0)) } ?? .builtIn,
-            computeUnits: diarizerComputeUnits,
+            computeUnits: (diarizerComputeUnits ?? .cpuAndNeuralEngine).computeUnits,
             postProcessing: (diarizerPostProcessing ?? .callHome).postProcessing
         )
         return SpeakerDiarizer(model: model, reportingOptions: live ? [.volatileResults] : [])
@@ -292,8 +297,17 @@ enum PostProcessingPreset: String, CaseIterable, ExpressibleByArgument {
 }
 
 extension SortformerDiarizationModel.Version: ExpressibleByArgument {}
-extension SortformerDiarizationModel.ComputeUnits: ExpressibleByArgument {
-    public static var allValueStrings: [String] {
-        [Self.cpuOnly, .cpuAndNeuralEngine, .cpuAndGPU, .all].map(\.rawValue)
+
+/// A compute-units argument, named as `MLComputeUnits` names its cases.
+enum ComputeUnitsArgument: String, CaseIterable, ExpressibleByArgument {
+    case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
+
+    var computeUnits: MLComputeUnits {
+        switch self {
+        case .cpuOnly: .cpuOnly
+        case .cpuAndNeuralEngine: .cpuAndNeuralEngine
+        case .cpuAndGPU: .cpuAndGPU
+        case .all: .all
+        }
     }
 }

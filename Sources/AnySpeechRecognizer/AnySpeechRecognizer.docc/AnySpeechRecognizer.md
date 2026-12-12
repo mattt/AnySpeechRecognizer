@@ -9,6 +9,8 @@ AnySpeechRecognizer implements ``SpeechAnalyzer-15uy6``, ``SpeechTranscriber-4hz
 with the same call shape as Apple's Speech framework.
 Create a ``SpeechTranscriber-4hzdf`` with a locale for Apple Speech,
 or with a ``SpeechRecognitionModel`` such as ``ParakeetSpeechModel``.
+The models that run on Core ML take Core ML's `MLComputeUnits`,
+which the package re-exports, so setting compute units needs no `import CoreML`.
 ``OpenAISpeechModel`` sends audio to a server with OpenAI's transcription API.
 Use ``AssetInventory-enum`` to install assets explicitly;
 analysis never downloads.

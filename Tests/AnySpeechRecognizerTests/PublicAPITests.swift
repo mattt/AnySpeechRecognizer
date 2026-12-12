@@ -796,6 +796,28 @@ private let samplePostProcessing = SortformerDiarizationModel.PostProcessing(
     minimumGapDuration: 0.6
 )
 
+/// Each model takes Core ML's compute units, which the package re-exports,
+/// with the defaults of the former `ComputeUnits` enums,
+/// and diagnostics name the units as Core ML names its cases.
+@Test func modelsTakeCoreMLComputeUnits() async {
+    let units: MLComputeUnits = .cpuAndGPU
+    #expect(ParakeetSpeechModel().computeUnits == .cpuAndNeuralEngine)
+    #expect(ParakeetSpeechModel(computeUnits: units).computeUnits == .cpuAndGPU)
+    let qwen = QwenSpeechModel()
+    #expect(qwen.encoderComputeUnits == .cpuAndGPU)
+    #expect(qwen.decoderComputeUnits == .cpuAndGPU)
+    let cohere = CohereSpeechModel()
+    #expect(cohere.encoderComputeUnits == .cpuAndGPU)
+    #expect(cohere.decoderComputeUnits == .cpuOnly)
+    #expect(SortformerDiarizationModel().computeUnits == .cpuAndNeuralEngine)
+
+    let staged = SortformerDiarizationModel(
+        assets: .compiledModel(URL(fileURLWithPath: "/nonexistent/Sortformer.mlmodelc")),
+        computeUnits: units
+    )
+    #expect(await staged.diagnostics().computeConfiguration.hasPrefix("cpuAndGPU;"))
+}
+
 @Test func postProcessingInitializerIsAFunctionValue() {
     let make = SortformerDiarizationModel.PostProcessing.init
     #expect(make(0.75, 0.5, 0.1, 0.2, 0.3, 0.6) == samplePostProcessing)

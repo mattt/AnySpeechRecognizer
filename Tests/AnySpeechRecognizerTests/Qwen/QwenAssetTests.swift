@@ -71,6 +71,26 @@ struct QwenAssetTests {
         #expect(Set(QwenModelManifest.builtIn.keys) == [.small, .large])
     }
 
+    /// Sizes are struct values, so that a size can be added without breaking a `switch`,
+    /// and each codes as its name alone.
+    @Test func describesSizes() throws {
+        typealias Variant = QwenSpeechModel.Variant
+        #expect(Mirror(reflecting: Variant.small).displayStyle == .struct)
+        #expect(Variant.allCases == [.small, .large])
+        #expect(Variant.allCases.map(\.rawValue) == ["0.6b", "1.7b"])
+        #expect(Variant(rawValue: "1.7b") == .large)
+        #expect(Variant(rawValue: "4b") == nil)
+        #expect(Set(Variant.allCases).count == 2)
+        #expect(Variant.small.identifier == "qwen3-asr-0.6b")
+
+        let encoded = try JSONEncoder().encode(Variant.small)
+        #expect(String(decoding: encoded, as: UTF8.self) == "\"0.6b\"")
+        #expect(try JSONDecoder().decode(Variant.self, from: Data("\"1.7b\"".utf8)) == .large)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(Variant.self, from: Data("\"4b\"".utf8))
+        }
+    }
+
     /// The default model is the larger size with built-in assets.
     @Test func defaultsToBuiltInAssetsOfTheLargerSize() {
         let model = QwenSpeechModel()

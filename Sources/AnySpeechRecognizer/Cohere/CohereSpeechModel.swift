@@ -77,6 +77,9 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     }
 
     /// The source of model files.
+    ///
+    /// More sources can be added, so a `switch` over them needs an `@unknown default`.
+    @nonexhaustive
     public enum Assets: Sendable, Hashable {
         /// The variant's pinned files from its published conversion, installed with
         /// ``AssetInventory`` into the Hugging Face cache and loaded from there.
@@ -94,22 +97,9 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
         case clean
     }
 
-    /// Core ML compute units.
-    ///
-    /// Version 0.4.0 replaces this type with Core ML's `MLComputeUnits`, which has the same cases,
-    /// so do not depend on the string raw values or the `Codable` conformance.
-    public enum ComputeUnits: String, Sendable, Codable {
-        case cpuOnly, cpuAndNeuralEngine, cpuAndGPU, all
-
-        var coreML: MLComputeUnits {
-            switch self {
-            case .cpuOnly: .cpuOnly
-            case .cpuAndNeuralEngine: .cpuAndNeuralEngine
-            case .cpuAndGPU: .cpuAndGPU
-            case .all: .all
-            }
-        }
-    }
+    /// The former compute units type, which is now Core ML's `MLComputeUnits`.
+    @available(*, deprecated, message: "Replace the qualified name with MLComputeUnits.")
+    public typealias ComputeUnits = MLComputeUnits
 
     /// The codes of the languages that the model recognizes.
     public static let supportedLanguageCodes: Set<String> = [
@@ -125,9 +115,9 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     /// Whether the transcript keeps fillers and repetitions.
     public let transcriptMode: TranscriptMode
     /// The compute units for the audio encoder.
-    public let encoderComputeUnits: ComputeUnits
+    public let encoderComputeUnits: MLComputeUnits
     /// The compute units for the text decoder.
-    public let decoderComputeUnits: ComputeUnits
+    public let decoderComputeUnits: MLComputeUnits
     /// The pinned files of the variant's published conversion, or `nil` when none is pinned.
     let manifest: CohereModelManifest?
     /// The store that installs and checks built-in assets.
@@ -168,8 +158,8 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
         assets: Assets = .builtIn,
         language: Locale.Language? = nil,
         transcriptMode: TranscriptMode = .verbatim,
-        encoderComputeUnits: ComputeUnits = .cpuAndGPU,
-        decoderComputeUnits: ComputeUnits = .cpuOnly
+        encoderComputeUnits: MLComputeUnits = .cpuAndGPU,
+        decoderComputeUnits: MLComputeUnits = .cpuOnly
     ) {
         self.init(
             variant: variant,
@@ -189,8 +179,8 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
         assets: Assets,
         language: Locale.Language? = nil,
         transcriptMode: TranscriptMode = .verbatim,
-        encoderComputeUnits: ComputeUnits = .cpuAndGPU,
-        decoderComputeUnits: ComputeUnits = .cpuOnly,
+        encoderComputeUnits: MLComputeUnits = .cpuAndGPU,
+        decoderComputeUnits: MLComputeUnits = .cpuOnly,
         manifest: CohereModelManifest?,
         store: ModelAssetStore
     ) {
@@ -296,8 +286,8 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
         let builtIn = assets == .builtIn
         let seconds = CohereSegmenter.maximumSamples / CohereSegmenter.sampleRate
         let settings: [String] = [
-            "encoder \(encoderComputeUnits.rawValue)",
-            "decoder \(decoderComputeUnits.rawValue)",
+            "encoder \(encoderComputeUnits.name)",
+            "decoder \(decoderComputeUnits.name)",
             "greedy decoding",
             "segments of up to \(seconds) s",
             "\(transcriptMode.rawValue) transcript",
@@ -365,8 +355,8 @@ actor CohereExecutor: SpeechRecognitionExecutor {
                 try CoreMLCohereEngine(
                     directory: directory,
                     configuration: files.configuration,
-                    encoderComputeUnits: model.encoderComputeUnits.coreML,
-                    decoderComputeUnits: model.decoderComputeUnits.coreML,
+                    encoderComputeUnits: model.encoderComputeUnits,
+                    decoderComputeUnits: model.decoderComputeUnits,
                     loadsAligner: timesWords
                 )
             }

@@ -56,6 +56,34 @@ struct ModelOptionsTests {
         _ = try Transcribe.parse(["recording.wav", "--backend", "cohere", "--diarize"])
     }
 
+    /// `--diarizer-compute-units` accepts Core ML's case names and passes the units to the model.
+    @Test func mapsDiarizerComputeUnitsToCoreML() throws {
+        let cases: [(String, MLComputeUnits)] = [
+            ("cpuOnly", .cpuOnly), ("cpuAndNeuralEngine", .cpuAndNeuralEngine),
+            ("cpuAndGPU", .cpuAndGPU), ("all", .all),
+        ]
+        for (argument, units) in cases {
+            let options = try DiarizerOptions.parse(["--diarize", "--diarizer-compute-units", argument])
+            let diarizer = try #require(options.diarizer(live: false))
+            let model = try #require(diarizer.model as? SortformerDiarizationModel)
+            #expect(model.computeUnits == units)
+        }
+        let defaults = try DiarizerOptions.parse(["--diarize"])
+        let model = try #require(defaults.diarizer(live: false)?.model as? SortformerDiarizationModel)
+        #expect(model.computeUnits == .cpuAndNeuralEngine)
+        #expect(throws: (any Error).self) {
+            try DiarizerOptions.parse(["--diarize", "--diarizer-compute-units", "gpu"])
+        }
+    }
+
+    /// `--diarizer-compute-units` without `--diarize` fails, as the other diarizer options do,
+    /// instead of being ignored.
+    @Test func rejectsDiarizerComputeUnitsWithoutDiarization() {
+        #expect(throws: (any Error).self) {
+            try DiarizerOptions.parse(["--diarizer-compute-units", "cpuAndGPU"])
+        }
+    }
+
     /// `status` checks the request that `transcribe` analyzes,
     /// so it rejects an option that the model does not support instead of reporting it ready.
     @Test func statusRejectsAnUnsupportedRequest() async throws {
