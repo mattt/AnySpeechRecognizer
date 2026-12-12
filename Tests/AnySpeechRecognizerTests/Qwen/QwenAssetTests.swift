@@ -142,9 +142,7 @@ struct QwenAssetTests {
             let executor = QwenExecutor(model: model)
             await #expect(throws: SpeechRecognitionError.self) {
                 try await executor.prepare(
-                    request: .transcription(.init()),
-                    format: AudioFormats.monoFloat16k,
-                    context: .init()
+                    .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
                 )
             }
         }

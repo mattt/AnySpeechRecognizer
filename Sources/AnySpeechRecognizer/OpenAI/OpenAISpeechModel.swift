@@ -157,7 +157,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     /// - Parameters:
     ///   - baseURL: The base URL for the API endpoint. Defaults to OpenAI's API.
     ///     Do not put credentials in it, because a `URLError` names the URL of the request.
-    ///   - apiKey: The API key, or an expression that returns it, which the model evaluates
+    ///   - tokenProvider: The API key, or an expression that returns it, which the model evaluates
     ///     for each request. `nil` or an empty key, the default for a local server,
     ///     sends no `Authorization` header.
     ///   - model: The model identifier, such as `"gpt-4o-transcribe"`

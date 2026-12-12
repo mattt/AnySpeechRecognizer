@@ -222,9 +222,7 @@ struct QwenExecutorTests {
         let executor = QwenExecutor(model: Self.model)
         await #expect(throws: SpeechRecognitionError.self) {
             try await executor.prepare(
-                request: request,
-                format: AudioFormats.monoFloat16k,
-                context: AnalysisContext()
+                .init(request: request, audioFormat: AudioFormats.monoFloat16k)
             )
         }
     }
@@ -241,11 +239,7 @@ private actor PreloadedExecutor: SpeechRecognitionExecutor {
 
     init(base: QwenExecutor) { self.base = base }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {}
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {}
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
         branch = input.branch

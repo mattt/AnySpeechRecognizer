@@ -358,11 +358,9 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
 
     init(model: ParakeetSpeechModel) { self.model = model }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        let request = preparation.request
+        let format = preparation.audioFormat
         try request.validate(for: model.capabilities)
         guard format.sampleRate == 16_000, format.channelCount == 1,
             format.commonFormat == .pcmFormatFloat32, !format.isInterleaved

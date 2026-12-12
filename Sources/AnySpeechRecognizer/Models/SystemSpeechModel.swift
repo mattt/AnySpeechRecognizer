@@ -137,11 +137,7 @@ struct NativeSpeechQueries: Sendable {
 
 /// Rejects direct use; Apple-backed modules run on the analyzer's native engine.
 private struct SystemSpeechExecutor: SpeechRecognitionExecutor {
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
         throw SpeechRecognitionError.unsupportedConfiguration(
             "Apple Speech modules run only inside a SpeechAnalyzer."
         )

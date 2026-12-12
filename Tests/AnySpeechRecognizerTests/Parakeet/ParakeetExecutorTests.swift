@@ -100,9 +100,7 @@ struct ParakeetExecutorTests {
             )
             let error = await #expect(throws: SpeechRecognitionError.self) {
                 try await executor.prepare(
-                    request: .transcription(.init()),
-                    format: AudioFormats.monoFloat16k,
-                    context: AnalysisContext()
+                    .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
                 )
             }
             #expect(error?.kind == .unsupportedConfiguration)

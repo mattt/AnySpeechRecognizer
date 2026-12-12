@@ -85,14 +85,6 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         prompt = Self.prompt(from: preparation.context)
     }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
-        try await prepare(.init(request: request, audioFormat: format, context: context))
-    }
-
     /// Uses the new contextual strings as the prompt of later requests.
     func setContext(_ context: AnalysisContext) async throws {
         prompt = Self.prompt(from: context)

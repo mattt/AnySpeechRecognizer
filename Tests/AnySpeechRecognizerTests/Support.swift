@@ -93,13 +93,9 @@ actor FakeExecutor: SpeechRecognitionExecutor {
         self.finalizationError = finalizationError
     }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
         prepareCount += 1
-        self.format = format
+        self.format = preparation.audioFormat
         await prepareEntered.open()
         await prepareGate?.wait()
         try Task.checkCancellation()

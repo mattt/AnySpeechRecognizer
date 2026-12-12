@@ -46,7 +46,7 @@ actor FakeDiarizationExecutor: SpeakerDiarizationExecutor {
         self.deferred = deferred
     }
 
-    func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {
+    func prepare(_ preparation: SpeakerDiarizationPreparation) async throws {
         prepareCount += 1
     }
 
