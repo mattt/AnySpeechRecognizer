@@ -37,6 +37,43 @@ struct SortformerManifestTests {
         #expect(store.directory(for: v2) != store.directory(for: latest))
     }
 
+    #if arch(arm64)
+        /// A verified model stays available while another request installs it again.
+        @Test func verifiedModelStaysAvailableWhileAnotherRequestInstallsIt() async throws {
+            let files = [
+                "Sortformer.mlmodelc/coremldata.bin": ModelFixture.bytes(4_000, seed: 31),
+                "Sortformer.mlmodelc/model.mil": ModelFixture.bytes(6_000, seed: 32),
+            ]
+            let manifest = SortformerModelManifest(
+                identifier: "sortformer-test",
+                repository: "Example/sortformer-test",
+                revision: "0123456789abcdef0123456789abcdef01234567",
+                contractVersion: 1,
+                model: "Sortformer.mlmodelc",
+                files: files.keys.sorted().map { path in
+                    .init(
+                        path: path,
+                        size: Int64(files[path]!.count),
+                        sha256: ModelFixture.sha256(files[path]!)
+                    )
+                },
+                license: "CC-BY-4.0",
+                attribution: "Test fixture."
+            )
+            try manifest.validate()
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: files)
+                try await server.makeStore(root: root).install(manifest)
+                let store = server.makeStore(root: root)
+                let model = SortformerDiarizationModel(manifest: manifest, store: store)
+                try await whileReinstallingVerifiedPart(manifest, in: store) {
+                    #expect(await model.availability(for: .init()) == .available)
+                    #expect(await model.assetStatus(for: .init()) == .installed)
+                }
+            }
+        }
+    #endif
+
     @Test func versionsSelectTheirManifestsAndAttribution() async throws {
         #expect(SortformerDiarizationModel.Version.allCases == [.v2, .v2_1])
         #expect(SortformerDiarizationModel.Version(rawValue: "v2.1") == .v2_1)

@@ -397,30 +397,37 @@ struct CohereSpeechModelTests {
         }
     }
 
-    /// Pinned files install through `AssetInventory`, from a stub server.
-    @Test func installsPinnedFiles() async throws {
-        var files = Dictionary(
-            uniqueKeysWithValues: Self.files.enumerated().map { index, path in
+    /// The pinned files of a stub conversion, with distinct contents.
+    static var pinnedFiles: [String: Data] {
+        Dictionary(
+            uniqueKeysWithValues: files.enumerated().map { index, path in
                 (path, ModelFixture.bytes(5_000, seed: UInt8(index + 1)))
             }
         )
-        func manifest() -> CohereModelManifest {
-            CohereModelManifest(
-                identifier: "cohere-test",
-                repository: "Example/cohere-test",
-                revision: "0123456789abcdef0123456789abcdef01234567",
-                contractVersion: 1,
-                files: files.keys.sorted().map { path in
-                    .init(
-                        path: path,
-                        size: Int64(files[path]!.count),
-                        sha256: ModelFixture.sha256(files[path]!)
-                    )
-                },
-                license: "Apache-2.0",
-                attribution: "Test fixture."
-            )
-        }
+    }
+
+    static func pinnedManifest(_ files: [String: Data]) -> CohereModelManifest {
+        CohereModelManifest(
+            identifier: "cohere-test",
+            repository: "Example/cohere-test",
+            revision: "0123456789abcdef0123456789abcdef01234567",
+            contractVersion: 1,
+            files: files.keys.sorted().map { path in
+                .init(
+                    path: path,
+                    size: Int64(files[path]!.count),
+                    sha256: ModelFixture.sha256(files[path]!)
+                )
+            },
+            license: "Apache-2.0",
+            attribution: "Test fixture."
+        )
+    }
+
+    /// Pinned files install through `AssetInventory`, from a stub server.
+    @Test func installsPinnedFiles() async throws {
+        var files = Self.pinnedFiles
+        func manifest() -> CohereModelManifest { Self.pinnedManifest(files) }
         let complete = manifest()
         try complete.validate()
         try await withTemporaryModelRoot { root in
@@ -445,6 +452,29 @@ struct CohereSpeechModelTests {
         files["tokenizers.json"] = nil
         #expect(throws: SpeechRecognitionError.self) { try manifest().validate() }
     }
+
+    #if arch(arm64)
+        /// Verified files stay available while another request installs them again.
+        @Test func verifiedFilesStayAvailableWhileAnotherRequestInstallsThem() async throws {
+            let files = Self.pinnedFiles
+            let manifest = Self.pinnedManifest(files)
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: files)
+                try await server.makeStore(root: root).install(manifest)
+                let store = server.makeStore(root: root)
+                let model = CohereSpeechModel(
+                    variant: .transcribe2Nano,
+                    assets: .builtIn,
+                    manifest: manifest,
+                    store: store
+                )
+                try await whileReinstallingVerifiedPart(manifest, in: store) {
+                    #expect(await model.availability(for: Self.request) == .available)
+                    #expect(await model.assetStatus(for: Self.request) == .installed)
+                }
+            }
+        }
+    #endif
 
     @Test func describesVariants() throws {
         #expect(CohereSpeechModel().variant == .transcribe2Nano)

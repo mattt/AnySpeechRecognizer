@@ -155,6 +155,18 @@ struct ModelOptions: ParsableArguments {
         return timing == true ? [.audioTimeRange] : []
     }
 
+    /// The transcriber that `transcribe` and `evaluate` analyze with,
+    /// and whose request `status` checks.
+    func transcriber(for model: any SpeechRecognitionModel, results: ResultOptions)
+        -> SpeechTranscriber
+    {
+        SpeechTranscriber(
+            model: model,
+            reportingOptions: reportingOptions(results),
+            attributeOptions: attributeOptions(for: model)
+        )
+    }
+
     func model() -> any SpeechRecognitionModel {
         switch backend {
         case .apple:

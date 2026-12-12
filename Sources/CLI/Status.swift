@@ -16,25 +16,35 @@ struct Status: CancellableCommand {
     @OptionGroup(title: "Diarization Options") var diarizer: DiarizerOptions
 
     @concurrent func execute() async throws {
-        let options = model
-        let model = model.model()
-        let request = SpeechRecognitionRequest.transcription(
-            .init(reportingOptions: options.reportingOptions(results))
-        )
-        print(
+        for line in try await report() { print(line) }
+    }
+
+    /// Checks the requests that `transcribe` analyzes, then reports for each module
+    /// whether analysis can start and how complete its asset installation is.
+    /// - Throws: ``SpeechRecognitionError`` for a request that the model does not support,
+    ///   as analysis would.
+    func report() async throws -> [String] {
+        let speechModel = model.model()
+        let transcriber = model.transcriber(for: speechModel, results: results)
+        let request = SpeechRecognitionRequest.transcription(transcriber.configuration)
+        try request.validate(for: speechModel.capabilities)
+        var lines = [
             Self.describe(
-                await model.availability(for: request),
-                await model.assetStatus(for: request)
+                await speechModel.availability(for: request),
+                await speechModel.assetStatus(for: request)
             )
-        )
+        ]
         if let diarizer = diarizer.diarizer(live: results.live) {
-            print(
+            let request = SpeakerDiarizationRequest(reportingOptions: diarizer.reportingOptions)
+            try request.validate(for: diarizer.model.capabilities)
+            lines.append(
                 Self.describe(
-                    await diarizer.model.availability(for: .init()),
-                    await diarizer.model.assetStatus(for: .init())
+                    await diarizer.model.availability(for: request),
+                    await diarizer.model.assetStatus(for: request)
                 )
             )
         }
+        return lines
     }
 
     static func describe(

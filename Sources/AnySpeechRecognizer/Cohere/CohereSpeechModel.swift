@@ -240,9 +240,10 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
             switch assets {
             case .builtIn:
                 guard let manifest else { return .unavailable(.assetsNotInstalled) }
-                if store.isInstalling(manifest) { return .unavailable(.assetsInstalling) }
-                return store.status(of: manifest) == .installed
-                    ? .available : .unavailable(.assetsNotInstalled)
+                // Verified files are installed even while another request installs them again.
+                if store.status(of: manifest) == .installed { return .available }
+                return store.isInstalling(manifest)
+                    ? .unavailable(.assetsInstalling) : .unavailable(.assetsNotInstalled)
             case .directory(let url):
                 return CohereModelManifest.components.allSatisfy {
                     FileManager.default.fileExists(atPath: url.appending(path: $0).path)

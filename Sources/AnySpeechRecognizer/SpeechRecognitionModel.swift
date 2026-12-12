@@ -42,10 +42,23 @@ import Speech
 /// ``SpeechRecognitionAvailability`` now has the cases
 /// ``SpeechRecognitionAvailability/available``
 /// and ``SpeechRecognitionAvailability/unavailable(_:)``.
-/// Replace `.ready` with `.available`, `.missingAssets` with `.unavailable(.assetsNotInstalled)`,
-/// `.preparing` with `.unavailable(.assetsInstalling)`,
-/// and `.unsupportedHardware` and `.unsupportedLanguage`
-/// with `.unavailable` and the reason of the same name.
+/// Through version 0.3, the analyzer prepared the executor
+/// for `.preparing`, and for `.missingAssets` from ``availability(for:)``
+/// when `availability()` returned `.ready`.
+/// In version 0.4, every ``SpeechRecognitionAvailability/unavailable(_:)`` stops analysis,
+/// so translate each old result by whether preparation can proceed:
+///
+/// - Replace `.ready` with `.available`.
+/// - Replace `.missingAssets` with `.unavailable(.assetsNotInstalled)`
+///   only for assets that the request cannot run without.
+/// - Replace `.preparing` with `.unavailable(.assetsInstalling)`
+///   only while an installation of required assets runs.
+/// - Return `.available` where the old result reported missing or downloading assets
+///   that only improve the request, or a shared model load that preparation can wait for.
+///   Report those assets through ``assetStatus(for:)``,
+///   as ``AssetInventory/Status/supported`` or ``AssetInventory/Status/downloading``.
+/// - Replace `.unsupportedHardware` and `.unsupportedLanguage`
+///   with `.unavailable` and the reason of the same name.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -350,6 +363,13 @@ public enum SpeechRecognitionRequest: Sendable, Hashable {
 /// Whether a model can start analysis of a request now.
 ///
 /// The cases have the same names as AnyLanguageModel's `Availability`.
+/// AnyLanguageModel lets each provider declare its own reason type;
+/// here, every provider uses the shared ``UnavailableReason``,
+/// because the analyzer maps each reason to a ``SpeechRecognitionError`` kind
+/// and ``AssetInventory`` maps it to an ``AssetInventory/Status``
+/// for modules of any provider.
+/// A provider cannot add its own reasons, and a new reason needs a package release.
+///
 /// ``available`` means that analysis of the request can start.
 /// It does not mean that every asset is installed:
 /// a model can start without assets that only improve a request.

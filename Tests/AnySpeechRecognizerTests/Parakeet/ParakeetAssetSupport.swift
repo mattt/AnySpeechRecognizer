@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import HuggingFace
 import Synchronization
+import Testing
 
 @testable import AnySpeechRecognizer
 
@@ -25,6 +26,8 @@ final class StubModelServer: Sendable {
         /// Holds responses until `release()`.
         var holding = false
         var held: [@Sendable () -> Void] = []
+        /// Callers waiting for the server to hold a request.
+        var holdWaiters: [CheckedContinuation<Void, Never>] = []
         var requests: [Request] = []
     }
 
@@ -63,6 +66,17 @@ final class StubModelServer: Sendable {
     func setStall(_ path: String, after bytes: Int?) { state.withLock { $0.stalls[path] = bytes } }
     func hold() { state.withLock { $0.holding = true } }
 
+    /// Returns once the server holds a request, after ``hold()``.
+    func waitForHeldRequest() async {
+        await withCheckedContinuation { continuation in
+            let held = state.withLock { state in
+                if state.held.isEmpty { state.holdWaiters.append(continuation) }
+                return !state.held.isEmpty
+            }
+            if held { continuation.resume() }
+        }
+    }
+
     func release() {
         let held = state.withLock { state in
             state.holding = false
@@ -88,11 +102,15 @@ final class StubModelServer: Sendable {
         let response: @Sendable () -> Void = { [self] in
             respond(method: method, path: path, revision: revision, range: range, stub)
         }
-        let deferred = state.withLock { state in
+        let (deferred, waiters) = state.withLock {
+            state -> (Bool, [CheckedContinuation<Void, Never>]) in
             state.requests.append(Request(method: method, path: path, range: range))
-            if state.holding { state.held.append(response) }
-            return state.holding
+            guard state.holding else { return (false, []) }
+            state.held.append(response)
+            defer { state.holdWaiters.removeAll() }
+            return (true, state.holdWaiters)
         }
+        for waiter in waiters { waiter.resume() }
         if !deferred { response() }
     }
 
@@ -234,6 +252,54 @@ func withTemporaryModelRoot<T>(_ body: (URL) async throws -> T) async throws -> 
     )
     defer { try? FileManager.default.removeItem(at: url) }
     return try await body(url)
+}
+
+/// Runs a test body while a store installs a part whose files are already verified,
+/// with the install held inside the path that finds the part installed.
+///
+/// The store must be new, so that the part's progress starts at zero:
+/// the installed path then reports the part's bytes, and the first report holds the install.
+/// - Parameters:
+///   - manifest: The manifest whose part is installed and verified.
+///   - part: The part to install again.
+///   - store: A store whose cache has the verified part, and which has not installed it.
+///   - body: The checks to run while the install is held.
+func whileReinstallingVerifiedPart(
+    _ manifest: some PinnedModelManifest,
+    part: ParakeetModelManifest.Part = .base,
+    in store: ModelAssetStore,
+    _ body: () async throws -> Void
+) async throws {
+    #expect(store.status(of: manifest, part: part) == .installed)
+    let progress = store.progress(for: manifest, part: part)
+    #expect(progress.completedUnitCount == 0)
+    let release = DispatchSemaphore(value: 0)
+    let first = Mutex(true)
+    let (entered, continuation) = AsyncStream<Void>.makeStream()
+    let observation = progress.observe(\.completedUnitCount) { _, _ in
+        guard
+            first.withLock({
+                let value = $0; $0 = false; return value
+            })
+        else { return }
+        continuation.yield()
+        continuation.finish()
+        // Blocks the installing thread, not the test's, until the body has run.
+        release.wait()
+    }
+    defer { observation.invalidate() }
+    let installing = Task { try await store.install(manifest, parts: [part]) }
+    for await _ in entered { break }
+    #expect(store.isInstalling(manifest, part: part))
+    do {
+        try await body()
+    } catch {
+        release.signal()
+        _ = try? await installing.value
+        throw error
+    }
+    release.signal()
+    _ = try await installing.value
 }
 
 enum ModelFixture {
