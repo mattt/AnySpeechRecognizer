@@ -812,7 +812,8 @@ shows the code before and after each change.
 - `AssetInventory.Status` has the case order of OS 27, with `downloading` before `supported`,
   and no raw value, so `status >= .downloading` is now true for `.supported`.
 - `AssetInventory.status(forModules:)` returns `.downloading` instead of `.supported`
-  for a mix of supported and downloading modules.
+  for a mix of supported and downloading modules,
+  except that Speech still combines the states of Apple-backed modules.
 - `setModules(_:)` throws `missingAssets` when it adds an Apple-backed module without assets
   to an analyzer that has prepared its Apple-backed modules.
 - `SpeechRecognitionAvailability` has the two cases `available` and `unavailable(reason)`,

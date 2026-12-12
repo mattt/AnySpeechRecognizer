@@ -309,9 +309,9 @@ For modules that are ``AssetInventory-enum/Status/supported``
 and ``AssetInventory-enum/Status/downloading``,
 it returned ``AssetInventory-enum/Status/supported`` and now returns
 ``AssetInventory-enum/Status/downloading``.
-Code that offers an installation only for ``AssetInventory-enum/Status/supported``
-must also offer it for ``AssetInventory-enum/Status/downloading``,
-because another module can still need its assets.
+Speech still combines the states of Apple-backed modules,
+so in OS 26 a group of them can still report ``AssetInventory-enum/Status/supported``.
+To find whether any module needs an installation, check the status of each module.
 
 Before:
 
@@ -324,9 +324,9 @@ if await AssetInventory.status(forModules: modules) == .supported {
 After:
 
 ```swift
-let combined = await AssetInventory.status(forModules: modules)
-if combined == .supported || combined == .downloading {
+for module in modules where await AssetInventory.status(forModules: [module]) == .supported {
     showInstallButton()
+    break
 }
 ```
 
@@ -564,16 +564,19 @@ In version 0.4, the finish stops waiting for that work
 when the session is cancelled or fails, or when the task that awaits the finish is cancelled.
 It then throws `CancellationError` or the session's error,
 while a module can still be stopping.
-A finish that finalizes first waits for the active input operation, as in version 0.3,
+``SpeechAnalyzer-15uy6/finalizeAndFinishThroughEndOfInput()``
+first waits for the active input operation to end, as in version 0.3,
 and that wait ends only when the input sequence returns from `next()`.
 A finish that returns without an error still returns
 after the finish work of every module has ended.
 The compiler does not report this change.
 
-So release a resource that a module uses only after a finish that succeeds.
-When a finish throws, leave the release to the executor that uses the resource:
-the analyzer calls its ``SpeechRecognitionExecutor/cancel()`` method
-when the session is cancelled or fails.
+So let one task own the finish of an analyzer,
+and release a resource that a module uses only after a finish that succeeds.
+In both versions, a second finish call while one is pending throws an error of the kind
+``SpeechRecognitionError/Kind/invalidSessionState``, and the modules keep running.
+When the session is cancelled or fails, leave the release to the executor that uses the resource:
+the analyzer calls its ``SpeechRecognitionExecutor/cancel()`` method.
 Do not release the resource at the end of
 ``SpeechRecognitionExecutor/analyze(_:results:)``,
 because the analyzer can call ``SpeechRecognitionExecutor/finalize(through:)`` after it.
@@ -581,8 +584,14 @@ because the analyzer can call ``SpeechRecognitionExecutor/finalize(through:)`` a
 Before:
 
 ```swift
-_ = try? await analyzer.finalizeAndFinishThroughEndOfInput()
-await sharedModel.unload()  // Every module had stopped.
+do {
+    try await analyzer.finalizeAndFinishThroughEndOfInput()
+} catch let error as SpeechRecognitionError where error.kind == .invalidSessionState {
+    throw error  // The analyzer rejected this call.
+} catch {
+    // The session was cancelled or failed.
+}
+await sharedModel.unload()
 ```
 
 After:
@@ -590,9 +599,13 @@ After:
 ```swift
 do {
     try await analyzer.finalizeAndFinishThroughEndOfInput()
-    await sharedModel.unload()  // Every module has stopped.
+    await sharedModel.unload()  // The finish work of every module has ended.
+} catch let error as SpeechRecognitionError where error.kind == .invalidSessionState {
+    throw error  // The analyzer rejected this call, and its modules can still be running.
+} catch is CancellationError {
+    // The session was cancelled. Each executor's cancel() unloads what it uses.
 } catch {
-    // A module can still be stopping, and its executor's cancel() unloads the model.
+    // The session failed. Each executor's cancel() unloads what it uses.
 }
 ```
 
