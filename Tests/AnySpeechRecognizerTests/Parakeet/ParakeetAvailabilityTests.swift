@@ -143,20 +143,17 @@ import Testing
 
         @Test func verifiedBaseStaysAvailableWhileAnotherRequestInstallsIt() async throws {
             try await withTemporaryModelRoot { root in
-                let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
                 let manifest = Fixture.manifestWithLiveEncoder()
-                try await server.makeStore(root: root).install(manifest)
-                let requests = server.requests.count
-
-                // A second store on the same cache installs the verified base again.
-                let store = server.makeStore(root: root)
-                let model = makeModel(store)
-                try await whileReinstallingVerifiedPart(manifest, in: store) {
+                try await whileInstallingVerifiedPart(
+                    manifest,
+                    files: Fixture.filesWithLiveEncoder,
+                    root: root
+                ) { store in
+                    let model = makeModel(store)
                     #expect(await model.availability(for: Self.file) == .available)
                     #expect(await model.availability(for: Self.live) == .available)
                     #expect(await model.assetStatus(for: Self.file) == .installed)
                 }
-                #expect(server.requests.count == requests)
             }
         }
 

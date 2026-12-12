@@ -454,21 +454,19 @@ struct CohereSpeechModelTests {
     }
 
     #if arch(arm64)
-        /// Verified files stay available while another request installs them again.
+        /// Verified files stay available while another request installs them.
         @Test func verifiedFilesStayAvailableWhileAnotherRequestInstallsThem() async throws {
             let files = Self.pinnedFiles
             let manifest = Self.pinnedManifest(files)
             try await withTemporaryModelRoot { root in
-                let server = StubModelServer(files: files)
-                try await server.makeStore(root: root).install(manifest)
-                let store = server.makeStore(root: root)
-                let model = CohereSpeechModel(
-                    variant: .transcribe2Nano,
-                    assets: .builtIn,
-                    manifest: manifest,
-                    store: store
-                )
-                try await whileReinstallingVerifiedPart(manifest, in: store) {
+                try await whileInstallingVerifiedPart(manifest, files: files, root: root) {
+                    store in
+                    let model = CohereSpeechModel(
+                        variant: .transcribe2Nano,
+                        assets: .builtIn,
+                        manifest: manifest,
+                        store: store
+                    )
                     #expect(await model.availability(for: Self.request) == .available)
                     #expect(await model.assetStatus(for: Self.request) == .installed)
                 }

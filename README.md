@@ -793,8 +793,11 @@ Version 0.4.0 removes `availability()` and `assetInstallationRequest()`
 from `SpeechRecognitionModel`, and the cases `.ready`, `.missingAssets`, `.preparing`,
 `.unsupportedHardware`, and `.unsupportedLanguage`
 from `SpeechRecognitionAvailability`.
-A provider that still implements `availability()` or `assetInstallationRequest()`
-compiles, but nothing calls those methods.
+A provider that still declares `availability()` or `assetInstallationRequest()`
+compiles, because the declarations no longer need to match a requirement,
+but nothing calls those methods.
+A method body that returns a removed case, such as `.ready`, does not compile:
+remove the method, or change the body to use `.available` or `.unavailable(_:)`.
 A provider that implemented only `assetInstallationRequest()`
 must implement `assetInstallationRequest(supporting:)`,
 or `AssetInventory` never installs its assets.

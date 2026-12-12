@@ -28,6 +28,8 @@ final class StubModelServer: Sendable {
         var held: [@Sendable () -> Void] = []
         /// Callers waiting for the server to hold a request.
         var holdWaiters: [CheckedContinuation<Void, Never>] = []
+        /// Whether waiting callers were woken without a held request.
+        var wokeHoldWaiters = false
         var requests: [Request] = []
     }
 
@@ -66,15 +68,28 @@ final class StubModelServer: Sendable {
     func setStall(_ path: String, after bytes: Int?) { state.withLock { $0.stalls[path] = bytes } }
     func hold() { state.withLock { $0.holding = true } }
 
-    /// Returns once the server holds a request, after ``hold()``.
+    /// Returns once the server holds a request, after ``hold()``,
+    /// or once ``wakeHoldWaiters()`` is called.
     func waitForHeldRequest() async {
         await withCheckedContinuation { continuation in
-            let held = state.withLock { state in
-                if state.held.isEmpty { state.holdWaiters.append(continuation) }
-                return !state.held.isEmpty
+            let ready = state.withLock { state in
+                let ready = !state.held.isEmpty || state.wokeHoldWaiters
+                if !ready { state.holdWaiters.append(continuation) }
+                return ready
             }
-            if held { continuation.resume() }
+            if ready { continuation.resume() }
         }
+    }
+
+    /// Returns from every current and later ``waitForHeldRequest()`` call,
+    /// such as when the work that would make a request has ended.
+    func wakeHoldWaiters() {
+        let waiters = state.withLock { state in
+            state.wokeHoldWaiters = true
+            defer { state.holdWaiters.removeAll() }
+            return state.holdWaiters
+        }
+        for waiter in waiters { waiter.resume() }
     }
 
     func release() {
@@ -254,51 +269,54 @@ func withTemporaryModelRoot<T>(_ body: (URL) async throws -> T) async throws -> 
     return try await body(url)
 }
 
-/// Runs a test body while a store installs a part whose files are already verified,
-/// with the install held inside the path that finds the part installed.
+/// Runs a test body with a store whose part is verified while the store installs it.
 ///
-/// The store must be new, so that the part's progress starts at zero:
-/// the installed path then reports the part's bytes, and the first report holds the install.
+/// The stub server holds the store's first request, so the installation suspends
+/// with ``ModelAssetStore/isInstalling(_:part:)`` true.
+/// Another store on the same cache, with a server that does not hold requests,
+/// then installs and verifies the part.
+/// After the body, the held installation continues.
 /// - Parameters:
-///   - manifest: The manifest whose part is installed and verified.
-///   - part: The part to install again.
-///   - store: A store whose cache has the verified part, and which has not installed it.
-///   - body: The checks to run while the install is held.
-func whileReinstallingVerifiedPart(
+///   - manifest: The manifest whose part to install.
+///   - part: The part to install.
+///   - files: The files that the stub servers serve.
+///   - root: The model root that both stores use.
+///   - body: The checks to run with the installing store.
+func whileInstallingVerifiedPart(
     _ manifest: some PinnedModelManifest,
     part: ParakeetModelManifest.Part = .base,
-    in store: ModelAssetStore,
-    _ body: () async throws -> Void
+    files: [String: Data],
+    root: URL,
+    _ body: (ModelAssetStore) async throws -> Void
 ) async throws {
-    #expect(store.status(of: manifest, part: part) == .installed)
-    let progress = store.progress(for: manifest, part: part)
-    #expect(progress.completedUnitCount == 0)
-    let release = DispatchSemaphore(value: 0)
-    let first = Mutex(true)
-    let (entered, continuation) = AsyncStream<Void>.makeStream()
-    let observation = progress.observe(\.completedUnitCount) { _, _ in
-        guard
-            first.withLock({
-                let value = $0; $0 = false; return value
-            })
-        else { return }
-        continuation.yield()
-        continuation.finish()
-        // Blocks the installing thread, not the test's, until the body has run.
-        release.wait()
-    }
-    defer { observation.invalidate() }
+    let server = StubModelServer(files: files)
+    server.hold()
+    let store = server.makeStore(root: root)
     let installing = Task { try await store.install(manifest, parts: [part]) }
-    for await _ in entered { break }
+    // Wakes the waiter below if the installation ends without a held request.
+    let watcher = Task {
+        _ = await installing.result
+        server.wakeHoldWaiters()
+    }
+    defer { watcher.cancel() }
+    await server.waitForHeldRequest()
+    guard store.isInstalling(manifest, part: part) else {
+        Issue.record("The installation ended before the server held a request.")
+        _ = try await installing.value
+        return
+    }
+
+    try await StubModelServer(files: files).makeStore(root: root).install(manifest, parts: [part])
+    #expect(store.status(of: manifest, part: part) == .installed)
     #expect(store.isInstalling(manifest, part: part))
     do {
-        try await body()
+        try await body(store)
     } catch {
-        release.signal()
-        _ = try? await installing.value
+        server.release()
+        _ = await installing.result
         throw error
     }
-    release.signal()
+    server.release()
     _ = try await installing.value
 }
 

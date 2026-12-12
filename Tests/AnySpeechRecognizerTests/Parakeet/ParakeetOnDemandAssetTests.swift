@@ -120,206 +120,212 @@ struct ParakeetOnDemandAssetTests {
         }
     }
 
-    @Test func requestAwareStatusAndInstallation() async throws {
-        try await withTemporaryModelRoot { root in
-            let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
-            let store = server.makeStore(root: root)
-            let model = makeModel(store)
-            let manifest = model.manifest
-            let file = transcriber(model)
-            let live = transcriber(model, [.volatileResults])
-            let fast = transcriber(model, [.fastResults])
+    // These tests need a model that can run: on Macs without Apple silicon,
+    // Parakeet reports unsupported hardware for every request.
+    #if arch(arm64)
+        @Test func requestAwareStatusAndInstallation() async throws {
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
+                let store = server.makeStore(root: root)
+                let model = makeModel(store)
+                let manifest = model.manifest
+                let file = transcriber(model)
+                let live = transcriber(model, [.volatileResults])
+                let fast = transcriber(model, [.fastResults])
 
-            #expect(await AssetInventory.status(forModules: [file]) == .supported)
-            #expect(await AssetInventory.status(forModules: [live]) == .supported)
+                #expect(await AssetInventory.status(forModules: [file]) == .supported)
+                #expect(await AssetInventory.status(forModules: [live]) == .supported)
 
-            // A module without volatile or fast results installs only the base files.
-            let baseRequest = try #require(
-                try await AssetInventory.assetInstallationRequest(supporting: [file])
-            )
-            #expect(baseRequest.progress.totalUnitCount == manifest.byteCount(of: .base))
-            try await baseRequest.downloadAndInstall()
-            #expect(baseRequest.progress.completedUnitCount == manifest.byteCount(of: .base))
-            for path in Self.basePaths { #expect(server.requestCount(for: path) == 1) }
-            for path in Self.livePaths { #expect(server.requestCount(for: path) == 0) }
-
-            let requests = server.requests.count
-            #expect(await AssetInventory.status(forModules: [file]) == .installed)
-            #expect(await AssetInventory.status(forModules: [live]) == .supported)
-            #expect(await AssetInventory.status(forModules: [fast]) == .supported)
-            #expect(await AssetInventory.status(forModules: [file, live]) == .supported)
-            // The live encoder only improves volatile and fast results,
-            // so their asset status stays supported while analysis can start.
-            #expect(await model.assetStatus(for: .transcription(.init())) == .installed)
-            for option in [SpeechTranscriber.ReportingOption.volatileResults, .fastResults] {
-                let request = SpeechRecognitionRequest.transcription(
-                    .init(reportingOptions: [option])
+                // A module without volatile or fast results installs only the base files.
+                let baseRequest = try #require(
+                    try await AssetInventory.assetInstallationRequest(supporting: [file])
                 )
-                #expect(await model.assetStatus(for: request) == .supported)
-            }
-            // Analysis of every request can start without the live encoder.
-            #expect(await model.availability(for: .transcription(.init())) == .available)
-            for option in [SpeechTranscriber.ReportingOption.volatileResults, .fastResults] {
-                let request = SpeechRecognitionRequest.transcription(
-                    .init(reportingOptions: [option])
+                #expect(baseRequest.progress.totalUnitCount == manifest.byteCount(of: .base))
+                try await baseRequest.downloadAndInstall()
+                #expect(baseRequest.progress.completedUnitCount == manifest.byteCount(of: .base))
+                for path in Self.basePaths { #expect(server.requestCount(for: path) == 1) }
+                for path in Self.livePaths { #expect(server.requestCount(for: path) == 0) }
+
+                let requests = server.requests.count
+                #expect(await AssetInventory.status(forModules: [file]) == .installed)
+                #expect(await AssetInventory.status(forModules: [live]) == .supported)
+                #expect(await AssetInventory.status(forModules: [fast]) == .supported)
+                #expect(await AssetInventory.status(forModules: [file, live]) == .supported)
+                // The live encoder only improves volatile and fast results,
+                // so their asset status stays supported while analysis can start.
+                #expect(await model.assetStatus(for: .transcription(.init())) == .installed)
+                for option in [SpeechTranscriber.ReportingOption.volatileResults, .fastResults] {
+                    let request = SpeechRecognitionRequest.transcription(
+                        .init(reportingOptions: [option])
+                    )
+                    #expect(await model.assetStatus(for: request) == .supported)
+                }
+                // Analysis of every request can start without the live encoder.
+                #expect(await model.availability(for: .transcription(.init())) == .available)
+                for option in [SpeechTranscriber.ReportingOption.volatileResults, .fastResults] {
+                    let request = SpeechRecognitionRequest.transcription(
+                        .init(reportingOptions: [option])
+                    )
+                    #expect(await model.availability(for: request) == .available)
+                }
+                #expect(try await AssetInventory.assetInstallationRequest(supporting: [file]) == nil)
+                #expect(try await model.assetInstallationRequest(supporting: [.transcription(.init())]) == nil)
+                // Status checks make no requests.
+                #expect(server.requests.count == requests)
+
+                // A module with volatile results adds only the live encoder.
+                let liveRequest = try #require(
+                    try await AssetInventory.assetInstallationRequest(supporting: [file, live])
                 )
-                #expect(await model.availability(for: request) == .available)
-            }
-            #expect(try await AssetInventory.assetInstallationRequest(supporting: [file]) == nil)
-            #expect(try await model.assetInstallationRequest(supporting: [.transcription(.init())]) == nil)
-            // Status checks make no requests.
-            #expect(server.requests.count == requests)
-
-            // A module with volatile results adds only the live encoder.
-            let liveRequest = try #require(
-                try await AssetInventory.assetInstallationRequest(supporting: [file, live])
-            )
-            #expect(liveRequest.progress.totalUnitCount == manifest.byteCount(of: .liveEncoder))
-            try await liveRequest.downloadAndInstall()
-            for path in Self.basePaths { #expect(server.requestCount(for: path) == 1) }
-            for path in Self.livePaths { #expect(server.requestCount(for: path) == 1) }
-            #expect(await AssetInventory.status(forModules: [file, live, fast]) == .installed)
-            #expect(
-                try await AssetInventory.assetInstallationRequest(supporting: [file, live, fast])
-                    == nil
-            )
-        }
-    }
-
-    @Test func mixedModulesShareOneInstallation() async throws {
-        try await withTemporaryModelRoot { root in
-            let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
-            let store = server.makeStore(root: root)
-            let model = makeModel(store)
-            let manifest = model.manifest
-            let modules = [
-                transcriber(model), transcriber(model, [.volatileResults]),
-                transcriber(model, [.fastResults]),
-            ]
-
-            let request = try #require(
-                try await AssetInventory.assetInstallationRequest(supporting: modules)
-            )
-            #expect(request.progress.totalUnitCount == manifest.totalByteCount)
-            let recorder = ProgressRecorder(request.progress)
-            try await request.downloadAndInstall()
-            recorder.invalidate()
-
-            for path in Self.basePaths + Self.livePaths {
-                #expect(server.requestCount(for: path) == 1)
-            }
-            let values = recorder.recorded
-            #expect(values == values.sorted())
-            #expect(values.last == manifest.totalByteCount)
-            #expect(await AssetInventory.status(forModules: modules) == .installed)
-            #expect(store.status(of: manifest, part: .base) == .installed)
-            #expect(store.status(of: manifest, part: .liveEncoder) == .installed)
-        }
-    }
-
-    @Test func requestsHaveTheirOwnProgress() async throws {
-        try await withTemporaryModelRoot { root in
-            let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
-            let model = makeModel(server.makeStore(root: root))
-            let live = transcriber(model, [.volatileResults])
-            let first = try #require(try await model.assetInstallationRequest(supporting: [.transcription(.init())]))
-            let second = try #require(
-                try await model.assetInstallationRequest(supporting: [.transcription(.init())])
-            )
-            #expect(first.progress !== second.progress)
-            // A combined request adds each model request's progress as a child,
-            // which fails if another parent already has it.
-            let combined = AssetInstallationRequest(combining: [first, second])
-            let again = try #require(
-                try await AssetInventory.assetInstallationRequest(supporting: [live])
-            )
-            _ = AssetInstallationRequest(combining: [again])
-            try await combined.downloadAndInstall()
-            #expect(combined.progress.fractionCompleted == 1)
-            try await again.downloadAndInstall()
-            #expect(again.progress.completedUnitCount == again.progress.totalUnitCount)
-        }
-    }
-
-    @Test func liveResultsFallBackUntilTheLiveEncoderIsVerified() async throws {
-        try await withTemporaryModelRoot { root in
-            let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
-            let store = server.makeStore(root: root)
-            let model = makeModel(store)
-            let manifest = model.manifest
-            let regular = ParakeetSpeechModel.EncoderSelection(
-                encoder: "Encoder.mlmodelc",
-                forcedCommitEncoder: nil
-            )
-            try await store.install(manifest)
-            #expect(model.encoderSelection(live: false) == regular)
-            #expect(model.encoderSelection(live: true) == regular)
-            #expect(
-                await model.diagnostics().computeConfiguration.hasSuffix(
-                    "file results use Encoder.mlmodelc; volatile and fast results use "
-                        + "Encoder.mlmodelc because the live encoder Encoder8s.mlmodelc "
-                        + "is not installed"
-                )
-            )
-
-            // Live encoder files without a verification marker are not used.
-            for (path, data) in Fixture.liveFiles {
-                try await store.cache.storeData(
-                    data,
-                    repo: "Example/parakeet-test",
-                    kind: .model,
-                    revision: manifest.revision,
-                    filename: path,
-                    etag: Fixture.sha256(data)
+                #expect(liveRequest.progress.totalUnitCount == manifest.byteCount(of: .liveEncoder))
+                try await liveRequest.downloadAndInstall()
+                for path in Self.basePaths { #expect(server.requestCount(for: path) == 1) }
+                for path in Self.livePaths { #expect(server.requestCount(for: path) == 1) }
+                #expect(await AssetInventory.status(forModules: [file, live, fast]) == .installed)
+                #expect(
+                    try await AssetInventory.assetInstallationRequest(supporting: [file, live, fast])
+                        == nil
                 )
             }
-            #expect(
-                FileManager.default.fileExists(
-                    atPath: model.directory.appending(path: Fixture.liveEncoderWeights).path
-                )
-            )
-            #expect(model.encoderSelection(live: true) == regular)
-            #expect(await AssetInventory.status(forModules: [transcriber(model)]) == .installed)
-            let live = transcriber(model, [.volatileResults])
-            #expect(await AssetInventory.status(forModules: [live]) == .supported)
-
-            let requests = server.downloads.count
-            try await store.install(manifest, parts: [.liveEncoder])
-            // The cached files are verified without downloading them.
-            #expect(server.downloads.count == requests)
-            #expect(model.encoderSelection(live: false) == regular)
-            #expect(
-                model.encoderSelection(live: true)
-                    == .init(encoder: "Encoder8s.mlmodelc", forcedCommitEncoder: "Encoder.mlmodelc")
-            )
-            #expect(
-                await model.diagnostics().computeConfiguration.hasSuffix(
-                    "file results use Encoder.mlmodelc; volatile and fast results use "
-                        + "Encoder8s.mlmodelc, with Encoder.mlmodelc for forced commits"
-                )
-            )
         }
-    }
 
-    @Test func analysisDoesNotWaitForOrDownloadTheLiveEncoder() async throws {
-        try await withTemporaryModelRoot { root in
-            let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
-            let store = server.makeStore(root: root)
-            let model = makeModel(store)
-            try await store.install(model.manifest)
-            let requests = server.requests.count
-            let live = transcriber(model, [.volatileResults])
-            let analyzer = SpeechAnalyzer(modules: [live])
-            // The fixture files are not Core ML models, so loading fails after the
-            // availability check; the check itself does not report missing assets.
-            let error = await #expect(throws: (any Error).self) {
-                try await analyzer.prepareToAnalyze(in: nil)
+        @Test func mixedModulesShareOneInstallation() async throws {
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
+                let store = server.makeStore(root: root)
+                let model = makeModel(store)
+                let manifest = model.manifest
+                let modules = [
+                    transcriber(model), transcriber(model, [.volatileResults]),
+                    transcriber(model, [.fastResults]),
+                ]
+
+                let request = try #require(
+                    try await AssetInventory.assetInstallationRequest(supporting: modules)
+                )
+                #expect(request.progress.totalUnitCount == manifest.totalByteCount)
+                let recorder = ProgressRecorder(request.progress)
+                try await request.downloadAndInstall()
+                recorder.invalidate()
+
+                for path in Self.basePaths + Self.livePaths {
+                    #expect(server.requestCount(for: path) == 1)
+                }
+                let values = recorder.recorded
+                #expect(values == values.sorted())
+                #expect(values.last == manifest.totalByteCount)
+                #expect(await AssetInventory.status(forModules: modules) == .installed)
+                #expect(store.status(of: manifest, part: .base) == .installed)
+                #expect(store.status(of: manifest, part: .liveEncoder) == .installed)
             }
-            #expect((error as? SpeechRecognitionError)?.kind != .missingAssets)
-            await analyzer.cancelAndFinishNow()
-            #expect(server.requests.count == requests)
         }
-    }
+
+        @Test func requestsHaveTheirOwnProgress() async throws {
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
+                let model = makeModel(server.makeStore(root: root))
+                let live = transcriber(model, [.volatileResults])
+                let first = try #require(
+                    try await model.assetInstallationRequest(supporting: [.transcription(.init())])
+                )
+                let second = try #require(
+                    try await model.assetInstallationRequest(supporting: [.transcription(.init())])
+                )
+                #expect(first.progress !== second.progress)
+                // A combined request adds each model request's progress as a child,
+                // which fails if another parent already has it.
+                let combined = AssetInstallationRequest(combining: [first, second])
+                let again = try #require(
+                    try await AssetInventory.assetInstallationRequest(supporting: [live])
+                )
+                _ = AssetInstallationRequest(combining: [again])
+                try await combined.downloadAndInstall()
+                #expect(combined.progress.fractionCompleted == 1)
+                try await again.downloadAndInstall()
+                #expect(again.progress.completedUnitCount == again.progress.totalUnitCount)
+            }
+        }
+
+        @Test func liveResultsFallBackUntilTheLiveEncoderIsVerified() async throws {
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
+                let store = server.makeStore(root: root)
+                let model = makeModel(store)
+                let manifest = model.manifest
+                let regular = ParakeetSpeechModel.EncoderSelection(
+                    encoder: "Encoder.mlmodelc",
+                    forcedCommitEncoder: nil
+                )
+                try await store.install(manifest)
+                #expect(model.encoderSelection(live: false) == regular)
+                #expect(model.encoderSelection(live: true) == regular)
+                #expect(
+                    await model.diagnostics().computeConfiguration.hasSuffix(
+                        "file results use Encoder.mlmodelc; volatile and fast results use "
+                            + "Encoder.mlmodelc because the live encoder Encoder8s.mlmodelc "
+                            + "is not installed"
+                    )
+                )
+
+                // Live encoder files without a verification marker are not used.
+                for (path, data) in Fixture.liveFiles {
+                    try await store.cache.storeData(
+                        data,
+                        repo: "Example/parakeet-test",
+                        kind: .model,
+                        revision: manifest.revision,
+                        filename: path,
+                        etag: Fixture.sha256(data)
+                    )
+                }
+                #expect(
+                    FileManager.default.fileExists(
+                        atPath: model.directory.appending(path: Fixture.liveEncoderWeights).path
+                    )
+                )
+                #expect(model.encoderSelection(live: true) == regular)
+                #expect(await AssetInventory.status(forModules: [transcriber(model)]) == .installed)
+                let live = transcriber(model, [.volatileResults])
+                #expect(await AssetInventory.status(forModules: [live]) == .supported)
+
+                let requests = server.downloads.count
+                try await store.install(manifest, parts: [.liveEncoder])
+                // The cached files are verified without downloading them.
+                #expect(server.downloads.count == requests)
+                #expect(model.encoderSelection(live: false) == regular)
+                #expect(
+                    model.encoderSelection(live: true)
+                        == .init(encoder: "Encoder8s.mlmodelc", forcedCommitEncoder: "Encoder.mlmodelc")
+                )
+                #expect(
+                    await model.diagnostics().computeConfiguration.hasSuffix(
+                        "file results use Encoder.mlmodelc; volatile and fast results use "
+                            + "Encoder8s.mlmodelc, with Encoder.mlmodelc for forced commits"
+                    )
+                )
+            }
+        }
+
+        @Test func analysisDoesNotWaitForOrDownloadTheLiveEncoder() async throws {
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
+                let store = server.makeStore(root: root)
+                let model = makeModel(store)
+                try await store.install(model.manifest)
+                let requests = server.requests.count
+                let live = transcriber(model, [.volatileResults])
+                let analyzer = SpeechAnalyzer(modules: [live])
+                // The fixture files are not Core ML models, so loading fails after the
+                // availability check; the check itself does not report missing assets.
+                let error = await #expect(throws: (any Error).self) {
+                    try await analyzer.prepareToAnalyze(in: nil)
+                }
+                #expect((error as? SpeechRecognitionError)?.kind != .missingAssets)
+                await analyzer.cancelAndFinishNow()
+                #expect(server.requests.count == requests)
+            }
+        }
+    #endif
 
     @Test func stagedDirectoriesUseTheLiveEncoderWhenPresent() throws {
         let directory = URL.temporaryDirectory.appending(path: "anyspeech-staged-\(UUID())")

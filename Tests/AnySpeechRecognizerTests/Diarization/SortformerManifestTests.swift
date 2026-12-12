@@ -38,7 +38,7 @@ struct SortformerManifestTests {
     }
 
     #if arch(arm64)
-        /// A verified model stays available while another request installs it again.
+        /// A verified model stays available while another request installs it.
         @Test func verifiedModelStaysAvailableWhileAnotherRequestInstallsIt() async throws {
             let files = [
                 "Sortformer.mlmodelc/coremldata.bin": ModelFixture.bytes(4_000, seed: 31),
@@ -62,11 +62,9 @@ struct SortformerManifestTests {
             )
             try manifest.validate()
             try await withTemporaryModelRoot { root in
-                let server = StubModelServer(files: files)
-                try await server.makeStore(root: root).install(manifest)
-                let store = server.makeStore(root: root)
-                let model = SortformerDiarizationModel(manifest: manifest, store: store)
-                try await whileReinstallingVerifiedPart(manifest, in: store) {
+                try await whileInstallingVerifiedPart(manifest, files: files, root: root) {
+                    store in
+                    let model = SortformerDiarizationModel(manifest: manifest, store: store)
                     #expect(await model.availability(for: .init()) == .available)
                     #expect(await model.assetStatus(for: .init()) == .installed)
                 }

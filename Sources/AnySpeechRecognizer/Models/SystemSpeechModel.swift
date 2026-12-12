@@ -23,17 +23,17 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
         languageControl: true
     )
 
-    /// The native asset inventory that status queries and installation requests use.
-    let inventory: NativeAssetInventory
+    /// The native locale and asset inventory queries that the model makes.
+    let native: NativeSpeechQueries
 
     /// Creates an Apple model configuration without loading or downloading assets.
     /// - Parameter locale: The recognition locale.
-    public init(locale: Locale) { self.init(locale: locale, inventory: .speech) }
+    public init(locale: Locale) { self.init(locale: locale, native: .speech) }
 
-    /// Creates a configuration with a specific native inventory, for tests.
-    init(locale: Locale, inventory: NativeAssetInventory) {
+    /// Creates a configuration with specific native queries, for tests.
+    init(locale: Locale, native: NativeSpeechQueries) {
         self.locale = locale
-        self.inventory = inventory
+        self.native = native
     }
 
     /// Returns an executor that rejects use outside an analyzer.
@@ -70,10 +70,10 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
         -> SpeechRecognitionAvailability
     {
         guard Speech.SpeechTranscriber.isAvailable else { return .unavailable(.unsupportedHardware) }
-        guard await Speech.SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil else {
+        guard await native.supportedLocale(locale) != nil else {
             return .unavailable(.unsupportedLanguage)
         }
-        return Self.availability(await inventory.status([nativeModule(for: request)]))
+        return Self.availability(await native.status([nativeModule(for: request)]))
     }
 
     static func availability(_ status: Speech.AssetInventory.Status)
@@ -98,11 +98,11 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
         }
         let modules = requests.map(nativeModule(for:))
         guard !modules.isEmpty else { return nil }
-        return try await inventory.installationRequest(modules)
+        return try await native.installationRequest(modules)
     }
 
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
-        let effective = await Speech.SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        let effective = await native.supportedLocale(locale)
         return .init(
             provider: "Apple Speech",
             modelID: modelID,
@@ -114,16 +114,19 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     }
 }
 
-/// The native asset inventory calls that ``SystemSpeechModel`` makes.
+/// The native locale and asset inventory queries that ``SystemSpeechModel`` makes.
 /// Tests replace them to record the native modules without asking Speech.
-struct NativeAssetInventory: Sendable {
+struct NativeSpeechQueries: Sendable {
+    /// Returns the supported transcription locale that is equivalent to a locale, if any.
+    let supportedLocale: @Sendable (Locale) async -> Locale?
     /// Reports the combined status of native modules without downloading.
     let status: @Sendable ([any Speech.SpeechModule]) async -> Speech.AssetInventory.Status
     /// Creates one installation request for native modules, or returns `nil`.
     let installationRequest: @Sendable ([any Speech.SpeechModule]) async throws -> AssetInstallationRequest?
 
-    /// Apple's asset inventory.
-    static let speech = NativeAssetInventory(
+    /// Apple's Speech framework.
+    static let speech = NativeSpeechQueries(
+        supportedLocale: { await Speech.SpeechTranscriber.supportedLocale(equivalentTo: $0) },
         status: { await Speech.AssetInventory.status(forModules: $0) },
         installationRequest: { modules in
             try await Speech.AssetInventory.assetInstallationRequest(supporting: modules)

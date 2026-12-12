@@ -320,9 +320,12 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
         #else
             switch assets {
             case .builtIn:
+                // Read whether the files are installing before the marker, so that an
+                // installation that finishes between the reads reports verified files.
                 // Verified files are installed even while another request installs them again.
+                let installing = store.isInstalling(manifest)
                 if store.status(of: manifest) == .installed { return .available }
-                return store.isInstalling(manifest)
+                return installing
                     ? .unavailable(.assetsInstalling) : .unavailable(.assetsNotInstalled)
             case .compiledModel(let url):
                 return FileManager.default.fileExists(

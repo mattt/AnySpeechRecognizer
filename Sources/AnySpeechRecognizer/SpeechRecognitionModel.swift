@@ -30,7 +30,13 @@ import Speech
 /// ## Migration from version 0.3
 ///
 /// Version 0.4 removes the requirements `availability()` and `assetInstallationRequest()`.
-/// A provider that still implements them compiles, but nothing calls them:
+/// A provider that still declares them compiles,
+/// because the declarations no longer need to match a requirement,
+/// but nothing calls them.
+/// A method body that returns a removed ``SpeechRecognitionAvailability`` case,
+/// such as `.ready`, does not compile:
+/// remove the method, or change the body to use the cases below.
+/// A provider that kept either method needs its replacement:
 ///
 /// - A provider that implemented only `assetInstallationRequest()`
 ///   must implement ``assetInstallationRequest(supporting:)``,

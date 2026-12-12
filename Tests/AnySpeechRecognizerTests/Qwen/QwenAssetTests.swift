@@ -38,21 +38,19 @@ struct QwenAssetTests {
     }
 
     #if arch(arm64)
-        /// Verified files stay available while another request installs them again.
+        /// Verified files stay available while another request installs them.
         @Test func verifiedFilesStayAvailableWhileAnotherRequestInstallsThem() async throws {
             let manifest = Self.manifest()
             try await withTemporaryModelRoot { root in
-                let server = StubModelServer(files: Self.files)
-                try await server.makeStore(root: root).install(manifest)
-                let store = server.makeStore(root: root)
-                let model = QwenSpeechModel(
-                    variant: .large,
-                    assets: .builtIn,
-                    manifest: manifest,
-                    store: store
-                )
                 let request = SpeechRecognitionRequest.transcription(.init())
-                try await whileReinstallingVerifiedPart(manifest, in: store) {
+                try await whileInstallingVerifiedPart(manifest, files: Self.files, root: root) {
+                    store in
+                    let model = QwenSpeechModel(
+                        variant: .large,
+                        assets: .builtIn,
+                        manifest: manifest,
+                        store: store
+                    )
                     #expect(await model.availability(for: request) == .available)
                     #expect(await model.assetStatus(for: request) == .installed)
                 }

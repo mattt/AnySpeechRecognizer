@@ -221,10 +221,15 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
         #else
             switch assets {
             case .builtIn:
+                // Read whether each part is installing before its marker, so that an
+                // installation that finishes between the reads reports a verified part.
                 // A verified part is installed even while another request installs it again.
-                let missing = parts.filter { store.status(of: manifest, part: $0) != .installed }
+                let installing = parts.map { store.isInstalling(manifest, part: $0) }
+                let missing = zip(parts, installing).filter {
+                    store.status(of: manifest, part: $0.0) != .installed
+                }
                 if missing.isEmpty { return .available }
-                return missing.contains(where: { store.isInstalling(manifest, part: $0) })
+                return missing.contains(where: \.1)
                     ? .unavailable(.assetsInstalling) : .unavailable(.assetsNotInstalled)
             case .directory(let url):
                 let components = manifest.components
