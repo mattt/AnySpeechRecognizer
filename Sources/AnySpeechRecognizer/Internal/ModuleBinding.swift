@@ -21,8 +21,14 @@ struct ModuleBinding: Sendable {
     let detach: @Sendable () -> Void
     /// Publishes an executor result to the module's results.
     let deliver: @Sendable (SpeechRecognitionResult) throws -> Void
+    /// Closes the module's results, with an error or by discarding buffered results,
+    /// and returns the discarded results.
+    let close: @Sendable (_ error: (any Error)?, _ discardBuffered: Bool) -> any Sendable
+
     /// Closes the module's results, with an error or by discarding buffered results.
-    let finish: @Sendable (_ error: (any Error)?, _ discardBuffered: Bool) -> Void
+    func finish(_ error: (any Error)?, _ discardBuffered: Bool) {
+        _ = close(error, discardBuffered)
+    }
 }
 
 /// A native Speech module and the task body that forwards its results.
@@ -60,7 +66,7 @@ extension ModuleBinding {
             attach: { channel.attach() },
             detach: { channel.detach() },
             deliver: { try channel.publish(convert($0)) },
-            finish: { channel.finish(throwing: $0, discardBuffered: $1) }
+            close: { channel.finish(throwing: $0, discardBuffered: $1) }
         )
     }
 }

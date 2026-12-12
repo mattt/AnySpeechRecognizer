@@ -59,6 +59,10 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
 
     func publish(_ result: Element) throws {
         let bytes = result.textByteCount
+        // Releasing a result can run code in its attributes,
+        // so superseded results are released after the lock.
+        var superseded: [Element] = []
+        defer { _ = superseded }
         let waiter: CheckedContinuation<Element?, any Error>? = try state.withLock { state in
             if let error = state.error { throw error }
             guard !state.finished else { throw CancellationError() }
@@ -72,6 +76,7 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
             state.queue.removeAll { queued in
                 guard !queued.isFinal, Self.supersedes(result, queued) else { return false }
                 state.textBytes -= queued.textByteCount
+                superseded.append(queued)
                 return true
             }
             guard state.queue.count < Self.maximumResults,
@@ -94,24 +99,30 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
         return newer.range.start <= older.range.start && newer.range.end >= older.range.end
     }
 
-    func finish(throwing error: (any Error)? = nil, discardBuffered: Bool = false) {
+    /// Closes the channel.
+    /// - Returns: The results that the channel discarded. The caller chooses where to release them,
+    ///   because releasing a result can run code that its attributes hold.
+    @discardableResult
+    func finish(throwing error: (any Error)? = nil, discardBuffered: Bool = false) -> [Element] {
+        var discarded: [Element] = []
         let waiter: CheckedContinuation<Element?, any Error>? = state.withLock { state in
             guard !state.finished else { return nil }
             state.finished = true
             state.error = error
             if discardBuffered || error is CancellationError {
-                state.queue.removeAll()
+                swap(&discarded, &state.queue)
                 state.textBytes = 0
             }
             defer { state.waiter = nil }
             return state.waiter?.1
         }
-        guard let waiter else { return }
+        guard let waiter else { return discarded }
         if let error {
             waiter.resume(throwing: error)
         } else {
             waiter.resume(returning: nil)
         }
+        return discarded
     }
 
     func next() async throws -> Element? {

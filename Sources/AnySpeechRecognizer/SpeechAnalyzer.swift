@@ -77,6 +77,10 @@ public final actor SpeechAnalyzer {
     private var failure: (any Error)?
     private var cleanup: Task<Void, Never>?
     private var finishing = false
+    /// The wait of a finish for its modules, which cleanup ends.
+    private var finishWait: CancellableWait?
+    /// The last finish's work on its modules, for tests.
+    private(set) var lastFinishWork: Task<Void, any Error>?
     private var controls: Task<Void, Never>?
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
@@ -189,6 +193,12 @@ public final actor SpeechAnalyzer {
     /// Results that the modules have published can still be read.
     deinit {
         input.withLock { $0 }?.cancel()
+        // A cleanup that has started closes the modules' results with the session's error
+        // and cancels the engines, so only the analysis tasks remain to cancel.
+        if cleanup != nil {
+            for slot in slots { slot.run.cancel() }
+            return
+        }
         // The results end before an engine's cancellation, which discards unread results.
         for binding in bindings { binding.finish(nil, false) }
         for slot in slots {
@@ -723,7 +733,8 @@ public final actor SpeechAnalyzer {
 
     /// Finishes after the current input ends, finalizing all results.
     /// - Throws: ``SpeechRecognitionError``,
-    ///   or the error of Apple's Speech framework or of a custom model.
+    ///   the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` when the session is cancelled before it finishes.
     public func finalizeAndFinishThroughEndOfInput() async throws {
         try await finish(finalizing: true, after: nil)
     }
@@ -752,7 +763,9 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The requested source time.
     ///   A session that is preparing or prepared finishes
     ///   when every module has read through this time.
-    /// - Throws: `CancellationError` if the session ends before input reaches the time.
+    /// - Throws: The session's error if the session fails before it finishes,
+    ///   or `CancellationError` if the session is cancelled before it finishes,
+    ///   also after input has passed the time.
     public func finish(after time: CMTime) async throws {
         try await finish(finalizing: false, after: time)
     }
@@ -781,27 +794,57 @@ public final actor SpeechAnalyzer {
         }
         do {
             if finalizing { try await flushConverters() }
+            // Cleanup can start during the flush, and it ends only a wait that it can see,
+            // so the check and the registration of the wait below do not suspend between them.
+            try checkUsable()
             let end = timeline.lastEnd
             let slots = slots
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for slot in slots {
-                    group.addTask {
-                        if let time {
-                            try await slot.engine.finish(
-                                after: time,
-                                branch: slot.input.branch,
-                                run: slot.run
-                            )
-                        } else {
-                            try await slot.engine.finishThroughEndOfInput(
-                                end: end,
-                                branch: slot.input.branch,
-                                run: slot.run
-                            )
+            // The work holds the analyzer weakly, so that a module that is slow to stop
+            // does not keep a session that has ended alive.
+            let work = Task<Void, any Error> { [weak self] in
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for slot in slots {
+                        group.addTask {
+                            if let time {
+                                try await slot.engine.finish(
+                                    after: time,
+                                    branch: slot.input.branch,
+                                    run: slot.run
+                                )
+                            } else {
+                                try await slot.engine.finishThroughEndOfInput(
+                                    end: end,
+                                    branch: slot.input.branch,
+                                    run: slot.run
+                                )
+                            }
                         }
                     }
+                    // The first error ends the session, and cleanup then ends the other modules,
+                    // which could otherwise wait for input that does not come.
+                    do {
+                        while try await group.next() != nil {}
+                    } catch {
+                        throw await self?.fail(error) ?? error
+                    }
                 }
-                try await group.waitForAll()
+            }
+            lastFinishWork = work
+            // A module can stay suspended after the session ends,
+            // so cleanup and the caller's cancellation end the wait.
+            let wait = CancellableWait()
+            finishWait = wait
+            // Cancelling the work ends its modules' cancellable waits.
+            // A module's cancellation handler can wait for the session's cleanup,
+            // so the work is cancelled in another task, after this wait has ended.
+            defer {
+                finishWait = nil
+                Task.detached { work.cancel() }
+            }
+            try await withTaskCancellationHandler {
+                try await wait.wait(for: work)
+            } onCancel: {
+                wait.cancel()
             }
             try checkUsable()
             input.withLock { $0 }?.cancel()
@@ -858,14 +901,25 @@ public final actor SpeechAnalyzer {
         // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
         let preparing = preparingEngines
         preparingEngines.removeAll()
+        // The results close with the session's error before a finish or a release of the analyzer
+        // can let a module end its results without it.
+        let discarded = DiscardedResults(bindings.map { $0.close(error, error == nil) })
+        finishWait?.cancel()
         let task = Task<Void, Never> {
             for slot in slots {
                 slot.input.branch.finish(throwing: error ?? CancellationError())
                 slot.input.terminate(error ?? CancellationError())
             }
-            for binding in bindings { binding.finish(error, error == nil) }
-            for engine in preparing { await engine.cancel(error: error) }
-            for slot in slots { await slot.engine.cancel(error: error) }
+            // Releasing a discarded result can run code in its attributes,
+            // which could wait for a module or for the analyzer,
+            // so the results are released outside the analyzer, without waiting for the modules.
+            Task.detached { discarded.release() }
+            // Engines cancel at the same time, so that one that is slow to cancel
+            // does not keep another's callers waiting.
+            await withTaskGroup(of: Void.self) { group in
+                for engine in preparing { group.addTask { await engine.cancel(error: error) } }
+                for slot in slots { group.addTask { await slot.engine.cancel(error: error) } }
+            }
             for slot in slots { await slot.run.value }
             _ = await active?.result
         }
@@ -1177,5 +1231,21 @@ struct FileSource: @unchecked Sendable {
         let rate = CMTimeScale(format.sampleRate)
         let origin = base ?? CMTime(value: start, timescale: rate)
         return (buffer, origin + CMTime(value: position - start, timescale: rate))
+    }
+}
+
+/// The results that cleanup discarded, which it releases outside the analyzer.
+private final class DiscardedResults: Sendable {
+    private let results: Mutex<[any Sendable]>
+
+    init(_ results: [any Sendable]) { self.results = Mutex(results) }
+
+    /// Releases the results outside the lock.
+    func release() {
+        let released = results.withLock { results in
+            defer { results = [] }
+            return results
+        }
+        _ = released
     }
 }

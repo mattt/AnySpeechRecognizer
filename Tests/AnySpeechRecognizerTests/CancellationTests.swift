@@ -195,3 +195,84 @@ func failureSignalWaitRacingCancellationDoesNotDeadlock(failedFirst: Bool) async
         _ = await waiting.result
     }
 }
+
+/// When the session is cancelled, a finish stops its work on a module
+/// whose finalization waits behind an earlier finalization that does not return.
+@Test func aCancelledSessionStopsTheWorkOfAFinish() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = Gate()
+    let executor = FakeExecutor(finalizeGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let time = try #require(try await analyzer.analyzeSequence(from: file))
+    let finalization = Task { try await analyzer.finalize(through: time) }
+    try await completing { await executor.finalizeEntered.wait() }
+    let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    await eventually { await analyzer.lastFinishWork != nil }
+    let work = try #require(await analyzer.lastFinishWork)
+    try await completing { await analyzer.cancelAndFinishNow() }
+    await #expect(throws: CancellationError.self) {
+        try await completing(within: .seconds(2)) { try await finish.value }
+    }
+    let ended = await finishing(within: .seconds(2)) {
+        _ = await work.result
+        return true
+    }
+    #expect(ended != nil)
+    await gate.open()
+    _ = await finishing(within: .seconds(2)) { try await finalization.value }
+}
+
+/// A weak reference to an analyzer, for tests of its lifetime.
+private final class WeakAnalyzer: @unchecked Sendable {
+    weak var value: SpeechAnalyzer?
+}
+
+/// A finish that the session's cleanup ends does not keep the analyzer alive
+/// while a module is still stopping.
+@Test func aFinishEndedByCleanupReleasesTheAnalyzer() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = Gate()
+    let executor = FakeExecutor(cancelGate: gate)
+    let reference = WeakAnalyzer()
+    do {
+        let analyzer = SpeechAnalyzer(
+            modules: [SpeechTranscriber(model: FakeModel(executor: executor))]
+        )
+        reference.value = analyzer
+        let time = try #require(try await analyzer.analyzeSequence(from: file))
+        let finish = Task { try await analyzer.finish(after: time) }
+        await eventually { await executor.cancelCount == 1 }
+        try await completing { await analyzer.cancelAndFinishNow() }
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(2)) { try await finish.value }
+        }
+    }
+    await eventually { reference.value == nil }
+    await gate.open()
+}
+
+/// Releasing an analyzer right after a finish fails does not hide the error
+/// from the module's results.
+@Test func releasingAnAnalyzerAfterAFailedFinishKeepsTheError() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    for _ in 0 ..< 50 {
+        let module = SpeechTranscriber(
+            model: FakeModel(executor: FakeExecutor(finalizationError: .backend))
+        )
+        let results = Task { try await collect(module) }
+        do {
+            let analyzer = SpeechAnalyzer(modules: [module])
+            file.framePosition = 0
+            _ = try await analyzer.analyzeSequence(from: file)
+            await #expect(throws: TestFailure.backend) {
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+        }
+        await #expect(throws: TestFailure.backend) {
+            try await completing { try await results.value }
+        }
+    }
+}
