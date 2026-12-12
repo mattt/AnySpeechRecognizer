@@ -34,7 +34,9 @@ public final class SpeakerDiarizer: SpeechModule, AnalyzerModule {
     let channel = ResultChannel<Result>()
 
     /// Creates a diarizer without loading or downloading assets.
-    /// Options the model does not support fail before the model prepares or analyzes audio.
+    /// When the analyzer prepares this module, it checks the options against
+    /// the model's capabilities before the executor's `prepare(_:)`,
+    /// and an option that the capabilities exclude fails there.
     /// - Parameters:
     ///   - model: The immutable model configuration.
     ///   - reportingOptions: Options that affect result delivery.

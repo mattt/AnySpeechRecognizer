@@ -833,9 +833,10 @@ in addition to the changes to the provider protocols in [Custom providers](#cust
   A `switch` over one of them needs an `@unknown default`.
 - The default `attributeOptions` of `SpeechRecognitionCapabilities.Transcription`
   and `SpeechRecognitionCapabilities.Dictation` is now `[]` instead of `[.audioTimeRange]`.
-  A provider that reports word times must state `attributeOptions: [.audioTimeRange]`;
-  otherwise, a request for `.audioTimeRange` fails with an error of the kind
-  `unsupportedConfiguration` before the provider prepares or analyzes audio.
+  A provider that reports word times must state `attributeOptions: [.audioTimeRange]`.
+  Otherwise, when the analyzer prepares the module,
+  it rejects a request for `.audioTimeRange` before the executor's `prepare(_:)`
+  with an error of the kind `unsupportedConfiguration`.
 
 ## Command-line tool
 
