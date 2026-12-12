@@ -391,7 +391,8 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 }
 
 /// The modules, options, and input modes a provider supports.
-/// When the analyzer prepares a module, it checks the request against these capabilities
+/// When the analyzer prepares a module whose model is not ``SystemSpeechModel``,
+/// it checks the request against these capabilities
 /// before the executor's `prepare(_:)`, and a request for anything else fails there.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer

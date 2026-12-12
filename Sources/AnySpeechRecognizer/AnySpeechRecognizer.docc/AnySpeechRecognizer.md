@@ -28,7 +28,7 @@ then finalize the analyzer to close result delivery.
 ``SpeakerDiarizer``, which is exclusive to AnySpeechRecognizer,
 identifies speakers on the same timeline as a transcriber.
 
-When the analyzer prepares a module,
+When the analyzer prepares a module whose model is not ``SystemSpeechModel``,
 it checks the request against the provider's declared capabilities
 before the executor's `prepare(_:)`.
 A request for an option that the capabilities exclude fails there
