@@ -34,7 +34,7 @@ actor Gate {
 struct FakeModel: SpeechRecognitionModel {
     let modelID = "test/fake"
     var capabilities = SpeechRecognitionCapabilities(
-        transcription: .init(reportingOptions: [.volatileResults]),
+        transcription: .init(reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange]),
         liveInput: true
     )
     let executor: FakeExecutor

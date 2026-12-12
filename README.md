@@ -657,7 +657,7 @@ import Foundation
 struct ExampleModel: SpeechRecognitionModel {
     let modelID = "example/placeholder"
     let capabilities = SpeechRecognitionCapabilities(
-        transcription: .init(reportingOptions: [.volatileResults], attributeOptions: []),
+        transcription: .init(reportingOptions: [.volatileResults]),
         liveInput: true
     )
     let weights = URL.applicationSupportDirectory.appending(path: "Example/weights.bin")
@@ -831,6 +831,11 @@ in addition to the changes for custom providers in [Custom providers](#custom-pr
   `SpeechRecognitionRequest`, and the `Assets` enums of `ParakeetSpeechModel`,
   `QwenSpeechModel`, `CohereSpeechModel`, and `SortformerDiarizationModel`.
   A `switch` over one of them needs an `@unknown default`.
+- The default `attributeOptions` of `SpeechRecognitionCapabilities.Transcription`
+  and `SpeechRecognitionCapabilities.Dictation` is now `[]` instead of `[.audioTimeRange]`.
+  A provider that reports word times must state `attributeOptions: [.audioTimeRange]`;
+  otherwise, a request for `.audioTimeRange` fails before audio is read
+  with an error of the kind `unsupportedConfiguration`.
 
 ## Command-line tool
 
