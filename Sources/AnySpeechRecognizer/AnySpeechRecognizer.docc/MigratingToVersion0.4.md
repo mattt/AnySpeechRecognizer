@@ -6,8 +6,8 @@ Update code that uses version 0.3 of AnySpeechRecognizer.
 
 Version 0.4 changes the error type, the order of asset states,
 the availability that a model reports, the preparation of custom executors,
-the type of compute units, the enums that can get more cases,
-the default capabilities, and the minimum Swift version.
+the end of a finish, the type of compute units, the enums that can get more cases,
+the default capabilities, the `hear` command-line tool, and the minimum Swift version.
 Code that uses only the API that Apple's Speech framework also has
 can need the changes to errors, asset states, and Swift.
 Code that uses API that is exclusive to AnySpeechRecognizer,
@@ -16,8 +16,9 @@ can need every change.
 
 Some changes do not cause a compiler error.
 Read <doc:#Errors-pass-through-unchanged>, <doc:#Asset-states-have-the-order-of-OS-27>,
-<doc:#A-model-reports-two-availability-cases>,
-and <doc:#Capabilities-exclude-word-times-by-default>
+<doc:#A-model-reports-two-availability-cases>, <doc:#A-finish-ends-with-its-session>,
+<doc:#Capabilities-exclude-word-times-by-default>,
+and <doc:#The-hear-tool-checks-more-and-reports-more>
 even if your code compiles.
 
 ### Errors are a structure
@@ -82,9 +83,11 @@ so read ``SpeechRecognitionError/kind`` instead of the code.
 Through version 0.3, the analyzer and ``AssetInstallationRequest-6zjus``
 wrapped each error that was not a ``SpeechRecognitionError`` or a `CancellationError`
 in an error of the kind ``SpeechRecognitionError/Kind/backendFailure``.
+The exception was a downloaded file that failed its digest check,
+which became an error of the kind ``SpeechRecognitionError/Kind/assetVerificationFailed``.
 In version 0.4, these errors arrive unchanged:
 
-- An error from Apple's Speech framework, such as `SFSpeechError`.
+- An error from Apple's Speech framework.
 - An error from the input sequence or the audio file that you analyze.
 - An error from a custom model or executor.
 - A network or file system error from an installation.
@@ -95,9 +98,12 @@ The built-in Core ML models throw an error of the kind
 ``SpeechRecognitionError/Kind/backendFailure`` when Core ML fails,
 and an error of the kind ``SpeechRecognitionError/Kind/assetVerificationFailed``
 when a downloaded file does not match its digest.
-This change does not cause a compiler error,
-so find each `catch` that reads ``SpeechRecognitionError/underlyingError``
-and catch the original error instead.
+This change does not cause a compiler error.
+Find each `catch` that reads ``SpeechRecognitionError/underlyingError``
+to find one of the errors in the list above, and catch that error instead.
+Keep a handler for the kind ``SpeechRecognitionError/Kind/backendFailure``
+if you use a built-in model:
+its ``SpeechRecognitionError/underlyingError`` still has the Core ML error.
 
 Before:
 
@@ -118,12 +124,49 @@ do {
     for try await result in transcriber.results { display(result) }
 } catch let error as MicrophoneError {
     print("The microphone stopped: \(error)")
+} catch let error as SpeechRecognitionError where error.kind == .backendFailure {
+    print("Core ML failed: \(error.underlyingError, default: "unknown")")
 }
 ```
 
 An Apple-backed module with a locale that Speech does not support
-now fails analysis with Apple's `SFSpeechError`,
+now fails analysis with the error that Speech throws, such as `SFSpeechError`,
 instead of an error of the kind ``SpeechRecognitionError/Kind/missingAssets``.
+
+The installation request of ``SystemSpeechModel`` also changed.
+Through version 0.3, the model checked its locale with a transcription module
+and threw an error of the kind ``SpeechRecognitionError/Kind/unsupportedLanguage``
+for a locale that Speech does not support.
+In version 0.4, ``SystemSpeechModel/assetInstallationRequest(supporting:)``
+asks Speech's asset inventory for a module of each request,
+and passes on the result or the error of Speech.
+It still throws an error of the kind ``SpeechRecognitionError/Kind/unavailableProvider``
+on a device that Speech does not support.
+``AssetInventory-enum/assetInstallationRequest(supporting:)`` does not change
+for Apple-backed modules, because it asks Speech for them directly in both versions.
+To keep the old check, ask the model's availability for the request first.
+
+Before:
+
+```swift
+do {
+    if let installation = try await model.assetInstallationRequest(supporting: [request]) {
+        try await installation.downloadAndInstall()
+    }
+} catch let error as SpeechRecognitionError where error.kind == .unsupportedLanguage {
+    print(error.message)
+}
+```
+
+After:
+
+```swift
+if case .unavailable(.unsupportedLanguage) = await model.availability(for: request) {
+    print("Apple Speech does not support \(model.locale.identifier).")
+} else if let installation = try await model.assetInstallationRequest(supporting: [request]) {
+    try await installation.downloadAndInstall()
+}
+```
 
 ### Asset states have the order of OS 27
 
@@ -135,11 +178,25 @@ Through version 0.3, ``AssetInventory-enum/Status/supported``
 came before ``AssetInventory-enum/Status/downloading``.
 In both orders, `status < .installed` is true for every state except
 ``AssetInventory-enum/Status/installed``.
-A comparison with another state, such as `status >= .downloading`,
-gives a different result for ``AssetInventory-enum/Status/supported``
-and ``AssetInventory-enum/Status/downloading``,
+A comparison with ``AssetInventory-enum/Status/downloading`` or
+``AssetInventory-enum/Status/supported`` can give a different result,
 and the compiler does not report it.
+For example, `status >= .downloading` was false for
+``AssetInventory-enum/Status/supported`` and is now true;
+for every other state, the result does not change.
 Compare a status to ``AssetInventory-enum/Status/installed``, or match its cases.
+
+Before:
+
+```swift
+let downloadingOrInstalled = status >= .downloading
+```
+
+After:
+
+```swift
+let downloadingOrInstalled = status == .downloading || status == .installed
+```
 
 The type no longer has a raw value,
 and more states can be added,
@@ -198,7 +255,8 @@ Replace each old case:
 | --- | --- |
 | `.ready` | `.available` |
 | `.missingAssets` | `.unavailable(.assetsNotInstalled)` |
-| `.preparing` | `.unavailable(.assetsInstalling)` |
+| `.preparing`, while required assets install | `.unavailable(.assetsInstalling)` |
+| `.preparing`, for a shared model load that preparation can wait for | `.available` |
 | `.unsupportedHardware` | `.unavailable(.unsupportedHardware)` |
 | `.unsupportedLanguage` | `.unavailable(.unsupportedLanguage)` |
 
@@ -241,6 +299,24 @@ and ``SpeechRecognitionModel/assetInstallationRequest(supporting:)``.
 Before:
 
 ```swift
+func availability() async -> SpeechRecognitionAvailability {
+    weightsInstalled ? .ready : .missingAssets
+}
+```
+
+After:
+
+```swift
+func availability(for request: SpeechRecognitionRequest) async
+    -> SpeechRecognitionAvailability
+{
+    weightsInstalled ? .available : .unavailable(.assetsNotInstalled)
+}
+```
+
+Before:
+
+```swift
 func assetInstallationRequest() async throws -> AssetInstallationRequest? {
     weightsInstalled ? nil : AssetInstallationRequest(progress: progress, downloadAndInstall: install)
 }
@@ -264,6 +340,8 @@ func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
 > A provider that implemented only `availability()`
 > compiles without a warning if its method does not return a removed case,
 > and analysis starts without its assets.
+> A method body that returns a removed case, such as `.ready`, does not compile:
+> remove the method, or move its work to the method that replaces it.
 
 ### Executors prepare from one value
 
@@ -296,9 +374,30 @@ func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
 }
 ```
 
+A diarization executor makes the same change
+with a ``SpeakerDiarizationPreparation``, which has no context.
+
+Before:
+
+```swift
+func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {
+    try request.validate(for: ExampleDiarizationModel().capabilities)
+    sampleRate = format.sampleRate
+}
+```
+
+After:
+
+```swift
+func prepare(_ preparation: SpeakerDiarizationPreparation) async throws {
+    try preparation.request.validate(for: ExampleDiarizationModel().capabilities)
+    sampleRate = preparation.audioFormat.sampleRate
+}
+```
+
 An executor that declares only the old method does not compile.
 An executor that declares both methods compiles,
-and the analyzer calls only ``SpeechRecognitionExecutor/prepare(_:)``.
+and the analyzer calls only the method `prepare(_:)`.
 
 An untyped reference to `executor.prepare` through `any SpeechRecognitionExecutor`
 now has the type `(SpeechRecognitionPreparation) async throws -> Void`,
@@ -320,6 +419,23 @@ After:
 let prepare = executor.prepare
 try await prepare(.init(request: request, audioFormat: format, context: context))
 ```
+
+### A finish ends with its session
+
+Through version 0.3, a pending ``SpeechAnalyzer-15uy6/finish(after:)``,
+``SpeechAnalyzer-15uy6/finalizeAndFinish(through:)``,
+or ``SpeechAnalyzer-15uy6/finalizeAndFinishThroughEndOfInput()``
+returned or threw only after the finish work of every module had ended.
+In version 0.4, a pending finish ends when the session is cancelled or fails,
+and throws `CancellationError` or the session's error,
+while a module can still be stopping.
+The compiler does not report this change.
+
+Code that releases a resource that a module uses, such as a model or an audio file,
+when a finish ends must not assume that every module has stopped.
+In a custom executor, release the executor's own resources
+in its ``SpeechRecognitionExecutor/cancel()`` method
+or at the end of its ``SpeechRecognitionExecutor/analyze(_:results:)`` method.
 
 ### Models take Core ML compute units
 
@@ -358,6 +474,25 @@ let model = ParakeetSpeechModel(computeUnits: computeUnits(named: stored) ?? .cp
 
 Core ML can add cases to `MLComputeUnits`,
 so a `switch` over compute units needs an `@unknown default` case.
+
+The four former types are now one type,
+so overloads that differ only in the compute-units type
+are an invalid redeclaration.
+Combine the overloads, or give them distinct argument labels.
+
+Before:
+
+```swift
+func label(_ units: ParakeetSpeechModel.ComputeUnits) -> String { "Parakeet: \(units)" }
+func label(_ units: SortformerDiarizationModel.ComputeUnits) -> String { "Sortformer: \(units)" }
+```
+
+After:
+
+```swift
+func label(parakeet units: MLComputeUnits) -> String { "Parakeet: \(units)" }
+func label(sortformer units: MLComputeUnits) -> String { "Sortformer: \(units)" }
+```
 
 ### Some enums can get more cases
 
@@ -446,20 +581,68 @@ let capabilities = SpeechRecognitionCapabilities(
 )
 ```
 
-### Swift 6.3 is the minimum version
+### The hear tool checks more and reports more
 
-Version 0.4 requires Swift 6.3 or later, with Xcode 26.4 or later,
-because its manifest declares the Swift tools version 6.3.
-Your own package can keep its tools version.
+The `hear` command-line tool changes in three ways that can break a script:
+
+- `hear status` prints whether analysis can start and how complete the assets are,
+  instead of the name of an availability case.
+- `hear status` checks the request that `hear transcribe` would analyze,
+  and fails for an option that the model does not support,
+  instead of reporting it as ready.
+- `--diarizer-compute-units` requires `--diarize`,
+  as the other diarizer options do, instead of being ignored without it.
 
 Before:
 
-```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.3.0")
+```console
+$ hear status --backend openai --model whisper-1
+ready
+$ hear status --backend openai --model whisper-1 --fast
+ready
+$ hear status --backend openai --model whisper-1 --diarizer-compute-units cpuAndGPU
+ready
 ```
 
 After:
 
-```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.4.0")
+```console
+$ hear status --backend openai --model whisper-1
+available; assets installed
+$ hear status --backend openai --model whisper-1 --fast
+error: The model does not support the reporting option fastResults.
+$ hear status --backend openai --model whisper-1 --diarizer-compute-units cpuAndGPU
+Error: --diarizer-model, --diarizer-version, --diarizer-compute-units, and --diarizer-post-processing require --diarize.
 ```
+
+Each new error exits with a nonzero status.
+
+An unavailable model prints the reason and the asset status,
+such as `unavailable (assetsNotInstalled); assets supported`.
+With `--diarize`, `hear status` prints a second line in the same form for the diarizer.
+
+### Swift 6.3 is the minimum version
+
+Version 0.4 requires Swift 6.3 or later, with Xcode 26.4 or later,
+because its manifest declares the Swift tools version 6.3.
+Version 0.3 builds with Swift 6.2, which Xcode 26.0 through 26.3 include.
+Select a newer Xcode where you build, such as on a continuous integration runner.
+
+Before:
+
+```console
+$ xcrun swift --version
+swift-driver version: ... Apple Swift version 6.2 (...)
+```
+
+After:
+
+```console
+$ xcrun swift --version
+swift-driver version: ... Apple Swift version 6.3 (...)
+```
+
+Your own package can keep its tools version.
+A dependency requirement of `from: "0.3.0"` already allows every version before 1.0.0,
+so it resolves to version 0.4 without a change.
+To require version 0.4, raise the lower bound to `"0.4.0"`.

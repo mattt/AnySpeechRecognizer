@@ -95,6 +95,8 @@ If input or result consumption stops early, call
 - ``SpeakerTimeline``
 - ``SpeakerTurn``
 - ``Foundation/AttributeScopes/AnySpeechRecognizerAttributes``
+- ``Foundation/AttributeScopes/anySpeechRecognizer``
+- ``Foundation/AttributeDynamicLookup/subscript(dynamicMember:)-ht92``
 - ``Foundation/AttributedString/speakerTurns``
 
 ### Preparation and diagnosis

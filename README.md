@@ -256,8 +256,10 @@ let confidence = run[AttributeScopes.SpeechAttributes.ConfidenceAttribute.self]
 ```
 
 `SpeechAnalyzer.state`, which reports the session's lifecycle, is exclusive to this package.
-The package does not provide custom language models
-or the OS 27 capture and asset input providers.
+The package's own models do not support custom language models,
+but an Apple-backed `DictationTranscriber` passes Apple's
+`.customizedLanguage(modelConfiguration:)` content hint to Speech.
+The package does not provide the OS 27 capture and asset input providers.
 
 ## Backends
 
@@ -752,16 +754,6 @@ has then handled all the audio to finalize.
 The analyzer calls `prepare(_:)` with the request, the audio format, the context,
 and the analyzer's options, such as the model retention that the caller asked for.
 
-Version 0.4.0 removes `prepare(request:format:context:)` from `SpeechRecognitionExecutor`
-and `prepare(request:format:)` from `SpeakerDiarizationExecutor`.
-An executor that implemented only the old method does not compile:
-implement `prepare(_:)` and read the request and the audio format from the preparation,
-and, for recognition, the context.
-Through `any SpeechRecognitionExecutor`, an untyped reference to `executor.prepare`
-now has the type `(SpeechRecognitionPreparation) async throws -> Void`;
-through `any SpeakerDiarizationExecutor`, it has the type
-`(SpeakerDiarizationPreparation) async throws -> Void`.
-
 `availability(for:)` tells the analyzer whether analysis of a request can start.
 It returns one of two cases:
 
@@ -794,21 +786,9 @@ for the missing assets of every module that uses the model,
 without downloading them;
 the request's `downloadAndInstall()` method does the work.
 
-Version 0.4.0 removes `availability()` and `assetInstallationRequest()`
-from `SpeechRecognitionModel`, and the cases `.ready`, `.missingAssets`, `.preparing`,
-`.unsupportedHardware`, and `.unsupportedLanguage`
-from `SpeechRecognitionAvailability`.
-A provider that still declares `availability()` or `assetInstallationRequest()`
-compiles, because the declarations no longer need to match a requirement,
-but nothing calls those methods.
-A method body that returns a removed case, such as `.ready`, does not compile:
-remove the method, or change the body to use `.available` or `.unavailable(_:)`.
-A provider that implemented only `assetInstallationRequest()`
-must implement `assetInstallationRequest(supporting:)`,
-or `AssetInventory` never installs its assets.
-A provider that implemented only `availability()`
-must implement `availability(for:)`,
-or analysis starts without its assets.
+For a provider written for version 0.3,
+[Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
+shows the changes to preparation, availability, and asset installation.
 
 ## Migrating to 0.4.0
 
@@ -821,18 +801,31 @@ shows the code before and after each change.
   so match `error.kind` instead of the enum's cases.
 - Errors from Speech, from your input sequence, and from custom models
   arrive unchanged instead of wrapped in a `backendFailure` error.
+  The built-in Core ML models still report a Core ML failure as `backendFailure`.
+- `SystemSpeechModel.assetInstallationRequest(supporting:)` passes on Speech's result
+  for an unsupported locale instead of throwing an `unsupportedLanguage` error.
 - `AssetInventory.Status` has the case order of OS 27, with `downloading` before `supported`,
-  and no raw value.
+  and no raw value, so `status >= .downloading` is now true for `.supported`.
 - `SpeechRecognitionAvailability` has the two cases `available` and `unavailable(reason)`,
   and `SpeechRecognitionModel` no longer has `availability()` or `assetInstallationRequest()`.
+- An `unavailable` result from `availability(for:)` now stops preparation
+  before the executor's `prepare(_:)`, so report `available`
+  for assets that only improve a request and for a model load that preparation can wait for.
 - Executors implement only `prepare(_:)`,
   without `prepare(request:format:context:)` or `prepare(request:format:)`.
-- The Core ML models take Core ML's `MLComputeUnits` instead of their own `ComputeUnits` enum.
-- A `switch` over `SpeechAnalyzer.State`, `SpeechRecognitionRequest`, the `Assets` enums,
-  and the other non-exhaustive enums needs an `@unknown default`,
+- A pending finish ends with `CancellationError` or the session's error
+  when the session is cancelled or fails, while a module can still be stopping.
+- The Core ML models take Core ML's `MLComputeUnits` instead of their own `ComputeUnits` enum,
+  so overloads that differ only in that type no longer compile.
+- A `switch` over `SpeechAnalyzer.State`, `SpeakerDiarizer.ReportingOption`,
+  `SpeechRecognitionRequest`, `SpeechRecognitionAvailability.UnavailableReason`,
+  `AssetInventory.Status`, or an `Assets` enum needs an `@unknown default`,
   and `QwenSpeechModel.Variant` is a struct.
 - `SpeechRecognitionCapabilities` excludes word times by default,
   so a provider that reports them must state `attributeOptions: [.audioTimeRange]`.
+- `hear status` prints a line such as `available; assets installed` instead of `ready`,
+  fails for an option that the model does not support,
+  and `--diarizer-compute-units` requires `--diarize`.
 - Swift 6.3 is the minimum Swift version.
 
 ## Command-line tool

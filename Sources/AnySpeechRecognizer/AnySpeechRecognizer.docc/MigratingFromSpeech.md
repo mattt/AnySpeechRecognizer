@@ -56,12 +56,14 @@ so the package's analyzer does not accept Apple's module instances,
 and Apple's analyzer does not accept the package's modules.
 Create the analyzer and its modules with the same framework.
 
-### Catch each error by its source
+### Expect errors from each source
 
-The analyzer does not wrap errors,
-so the type of an error tells you where it came from:
+The analyzer does not wrap errors.
+This table lists the errors that each source can deliver.
+Different sources can deliver an error of the same type:
+for example, an input sequence and a custom executor can both throw `URLError`.
 
-| Source | Error |
+| Source | Errors it can deliver |
 | --- | --- |
 | Apple's Speech framework, for an Apple-backed module, such as a transcriber that you create with a locale | Apple's error, such as `SFSpeechError` |
 | The input sequence or the audio file that you analyze | The error of the input |
@@ -74,7 +76,8 @@ so the type of an error tells you where it came from:
 
 An Apple-backed module passes on Apple's errors unchanged.
 For example, an Apple-backed module with a locale that Speech does not support
-fails analysis with `SFSpeechError`:
+fails analysis with the error that Speech throws, such as `SFSpeechError`.
+Speech can throw errors of other types, so handle them too:
 
 ```swift
 do {
@@ -83,6 +86,8 @@ do {
     print("Speech failed: \(error.code)")
 } catch let error as SpeechRecognitionError {
     print("Analysis failed: \(error.kind): \(error.message)")
+} catch {
+    print("Analysis failed: \(error)")
 }
 ```
 
@@ -92,9 +97,16 @@ do {
 on every OS version that the package supports:
 ``AssetInventory-enum/Status/unsupported``, ``AssetInventory-enum/Status/downloading``,
 ``AssetInventory-enum/Status/supported``, and ``AssetInventory-enum/Status/installed``.
-In OS 26, Speech's own type orders `supported` before `downloading`,
-so on OS 26 a comparison such as `status >= .downloading`
-gives a different result for those states with the package.
+In OS 26, Speech's own type orders `supported` before `downloading`.
+So on OS 26, `status >= .downloading` is true for
+``AssetInventory-enum/Status/supported`` with the package and false with Speech;
+for every other state, the result is the same.
+To test for a state that is downloading or installed in either order, match the cases:
+
+```swift
+let downloadingOrInstalled = status == .downloading || status == .installed
+```
+
 In both orders, `status < .installed` is true for every state except
 ``AssetInventory-enum/Status/installed``:
 
@@ -120,5 +132,8 @@ is exclusive to the package, as are ``SpeakerDiarizer``
 and the custom providers that ``SpeechRecognitionModel`` describes.
 Code that uses them no longer builds against Speech.
 
-The package does not provide custom language models
-or the OS 27 capture and asset input providers.
+The package's own models do not support custom language models.
+An Apple-backed ``DictationTranscriber-718h6`` passes Apple's content hints,
+including `.customizedLanguage(modelConfiguration:)`, to Speech,
+so it can use a custom language model that you prepare with Speech.
+The package does not provide the OS 27 capture and asset input providers.
