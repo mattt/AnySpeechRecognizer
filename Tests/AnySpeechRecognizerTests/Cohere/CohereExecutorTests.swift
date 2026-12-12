@@ -291,9 +291,7 @@ struct CohereExecutorTests {
     func rejectsUnsupportedRequests(request: SpeechRecognitionRequest) async {
         let error = await #expect(throws: SpeechRecognitionError.self) {
             try await CohereExecutor(model: Self.model).prepare(
-                request: request,
-                format: AudioFormats.monoFloat16k,
-                context: AnalysisContext()
+                .init(request: request, audioFormat: AudioFormats.monoFloat16k)
             )
         }
         // Not the missing models.
@@ -404,9 +402,7 @@ struct CohereSpeechModelTests {
         }
         await #expect(throws: SpeechRecognitionError.self) {
             try await CohereExecutor(model: model).prepare(
-                request: Self.request,
-                format: AudioFormats.monoFloat16k,
-                context: .init()
+                .init(request: Self.request, audioFormat: AudioFormats.monoFloat16k)
             )
         }
     }

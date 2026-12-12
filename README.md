@@ -694,14 +694,6 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
         try preparation.request.validate(for: ExampleModel().capabilities)
     }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
-        try await prepare(.init(request: request, audioFormat: format, context: context))
-    }
-
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
         self.results = results
         for try await buffer in input {
@@ -754,8 +746,15 @@ has then handled all the audio to finalize.
 
 The analyzer calls `prepare(_:)` with the request, the audio format, the context,
 and the analyzer's options, such as the model retention that the caller asked for.
-Version 0.4.0 removes `prepare(request:format:context:)` and `prepare(request:format:)`,
-so until then the example forwards the old method to the new one.
+
+Version 0.4.0 removes `prepare(request:format:context:)` from `SpeechRecognitionExecutor`
+and `prepare(request:format:)` from `SpeakerDiarizationExecutor`.
+An executor that implemented only the old method does not compile:
+implement `prepare(_:)` and read the request, the audio format, and the context
+from the preparation.
+An untyped reference to `executor.prepare` now has the type
+`(SpeechRecognitionPreparation) async throws -> Void`,
+or `(SpeakerDiarizationPreparation) async throws -> Void` for a diarization executor.
 
 `availability(for:)` tells the analyzer whether analysis of a request can start.
 It returns one of two cases:

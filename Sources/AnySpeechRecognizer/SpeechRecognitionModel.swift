@@ -133,33 +133,12 @@ public protocol SpeechRecognitionModel: Sendable {
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
 public protocol SpeechRecognitionExecutor: Sendable {
-    /// Validates the request and loads local resources without downloading.
-    ///
-    /// Version 0.4.0 removes this requirement in favor of ``prepare(_:)``.
-    /// The analyzer calls that method, whose default implementation calls this one.
-    /// Until then, every provider must implement this method,
-    /// which can call the provider's own ``prepare(_:)``.
-    /// - Parameters:
-    ///   - request: The module and options to serve.
-    ///   - format: The format of every buffer that ``analyze(_:results:)`` receives.
-    ///   - context: The initial analysis context.
-    /// - Throws: A configuration, availability, or preparation error.
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws
-
     /// Validates a request and loads local resources without downloading.
     ///
     /// The analyzer calls this method once, before ``analyze(_:results:)``.
-    /// The default implementation calls ``prepare(request:format:context:)``.
-    /// Version 0.4.0 removes that method and this method's `@_disfavoredOverload` attribute,
-    /// so a provider should implement this method.
     /// - Parameter preparation: The request, audio format, context,
     ///   and analyzer options to prepare for.
     /// - Throws: A configuration, availability, or preparation error.
-    @_disfavoredOverload
     func prepare(_ preparation: SpeechRecognitionPreparation) async throws
 
     /// Pulls input until the sequence ends, publishing results as they become available.
@@ -208,14 +187,6 @@ public protocol SpeechRecognitionExecutor: Sendable {
 }
 
 extension SpeechRecognitionExecutor {
-    @_disfavoredOverload
-    public func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
-        try await prepare(
-            request: preparation.request,
-            format: preparation.audioFormat,
-            context: preparation.context
-        )
-    }
     public func cancelAnalysis(before time: CMTime) async {}
     public func setContext(_ context: AnalysisContext) async throws {}
 }

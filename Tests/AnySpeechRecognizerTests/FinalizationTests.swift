@@ -47,12 +47,8 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
         self.finalizationError = finalizationError
     }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {}
-    func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {}
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {}
+    func prepare(_ preparation: SpeakerDiarizationPreparation) async throws {}
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
         try await read(input)
@@ -559,11 +555,7 @@ private actor ForwardingExecutor: SpeechRecognitionExecutor {
     let release = Gate()
     private(set) var finalizeCount = 0
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {}
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {}
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
         let (stream, continuation) = AsyncStream<TimedAudioBuffer>.makeStream()

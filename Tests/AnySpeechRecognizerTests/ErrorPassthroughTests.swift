@@ -218,7 +218,7 @@ private struct InputFailure: Error, Equatable { let id: Int }
         let samples = toneSamples(duration: 20, low: [(1, 6)], high: [(6.5, 11)])
         func executor() async throws -> SortformerExecutor {
             let executor = SortformerExecutor(model: try toneModel())
-            try await executor.prepare(request: .init(), format: AudioFormats.monoFloat16k)
+            try await executor.prepare(.init(request: .init(), audioFormat: AudioFormats.monoFloat16k))
             return executor
         }
         let (failing, _) = try analysisInput(samples, throwing: InputFailure(id: 1))

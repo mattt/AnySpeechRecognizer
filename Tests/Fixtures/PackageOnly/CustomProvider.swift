@@ -49,14 +49,6 @@ actor ExampleExecutor: SpeechRecognitionExecutor {
         try preparation.request.validate(for: ExampleModel().capabilities)
     }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
-        try await prepare(.init(request: request, audioFormat: format, context: context))
-    }
-
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
         self.results = results
         for try await buffer in input {

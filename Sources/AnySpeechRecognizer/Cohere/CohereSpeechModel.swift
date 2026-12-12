@@ -336,11 +336,9 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     /// The end of the latest appended buffer, for tests.
     var inputEnd: CMTime? { audio.inputEnd }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        let request = preparation.request
+        let format = preparation.audioFormat
         guard case .transcription(let options) = request else {
             throw SpeechRecognitionError.unsupportedConfiguration(
                 "Cohere Transcribe does not support DictationTranscriber."

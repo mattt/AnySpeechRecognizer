@@ -25,8 +25,7 @@ struct SortformerExecutorTests {
         let executor = SortformerExecutor(model: try toneModel())
         let format = AudioFormats.monoFloat16k
         try await executor.prepare(
-            request: .init(reportingOptions: [.volatileResults]),
-            format: format
+            .init(request: .init(reportingOptions: [.volatileResults]), audioFormat: format)
         )
         let received = Received()
         let firstEmitted = Gate()

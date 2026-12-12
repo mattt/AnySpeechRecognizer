@@ -399,7 +399,9 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
 
     init(model: SortformerDiarizationModel) { self.model = model }
 
-    func prepare(request: SpeakerDiarizationRequest, format: AVAudioFormat) async throws {
+    func prepare(_ preparation: SpeakerDiarizationPreparation) async throws {
+        let request = preparation.request
+        let format = preparation.audioFormat
         try request.validate(for: model.capabilities)
         guard format.sampleRate == 16_000, format.channelCount == 1,
             format.commonFormat == .pcmFormatFloat32, !format.isInterleaved

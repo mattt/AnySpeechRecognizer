@@ -302,11 +302,9 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     /// The samples that no result covers yet, for tests.
     var bufferedCount: Int { buffered.count }
 
-    func prepare(
-        request: SpeechRecognitionRequest,
-        format: AVAudioFormat,
-        context: AnalysisContext
-    ) async throws {
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
+        let request = preparation.request
+        let format = preparation.audioFormat
         guard case .transcription = request else {
             throw SpeechRecognitionError.unsupportedConfiguration(
                 "Qwen3-ASR does not support DictationTranscriber."
