@@ -53,8 +53,9 @@ jobs:
       - name: Build
         run: swift build --build-tests
 
+      # Parallel tests can exceed their time limits on a busy runner.
       - name: Test
-        run: swift test --skip-build
+        run: swift test --skip-build --no-parallel
 
       # Builds each fixture with `import Speech` and with `import AnySpeechRecognizer`.
       - name: Check compatibility with the Speech framework
