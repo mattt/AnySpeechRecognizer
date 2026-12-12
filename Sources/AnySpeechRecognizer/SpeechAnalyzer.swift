@@ -903,13 +903,17 @@ public final actor SpeechAnalyzer {
         preparingEngines.removeAll()
         // The results close with the session's error before a finish or a release of the analyzer
         // can let a module end its results without it.
-        let discarded = bindings.map { $0.close(error, error == nil) }
+        let discarded = DiscardedResults(bindings.map { $0.close(error, error == nil) })
         finishWait?.cancel()
         let task = Task<Void, Never> {
             for slot in slots {
                 slot.input.branch.finish(throwing: error ?? CancellationError())
                 slot.input.terminate(error ?? CancellationError())
             }
+            // Releasing a discarded result can run code in its attributes,
+            // which could wait for a module or for the analyzer,
+            // so the results are released outside the analyzer, without waiting for the modules.
+            Task.detached { discarded.release() }
             // Engines cancel at the same time, so that one that is slow to cancel
             // does not keep another's callers waiting.
             await withTaskGroup(of: Void.self) { group in
@@ -918,13 +922,6 @@ public final actor SpeechAnalyzer {
             }
             for slot in slots { await slot.run.value }
             _ = await active?.result
-        }
-        // Releasing a discarded result can run code in its attributes,
-        // which could wait for analysis to stop,
-        // so the results are released after cleanup, outside the analyzer.
-        Task.detached {
-            await task.value
-            withExtendedLifetime(discarded) {}
         }
         cleanup = task
         return task
@@ -1234,5 +1231,21 @@ struct FileSource: @unchecked Sendable {
         let rate = CMTimeScale(format.sampleRate)
         let origin = base ?? CMTime(value: start, timescale: rate)
         return (buffer, origin + CMTime(value: position - start, timescale: rate))
+    }
+}
+
+/// The results that cleanup discarded, which it releases outside the analyzer.
+private final class DiscardedResults: Sendable {
+    private let results: Mutex<[any Sendable]>
+
+    init(_ results: [any Sendable]) { self.results = Mutex(results) }
+
+    /// Releases the results outside the lock.
+    func release() {
+        let released = results.withLock { results in
+            defer { results = [] }
+            return results
+        }
+        _ = released
     }
 }

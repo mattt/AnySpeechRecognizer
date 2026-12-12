@@ -59,6 +59,10 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
 
     func publish(_ result: Element) throws {
         let bytes = result.textByteCount
+        // Releasing a result can run code in its attributes,
+        // so superseded results are released after the lock.
+        var superseded: [Element] = []
+        defer { _ = superseded }
         let waiter: CheckedContinuation<Element?, any Error>? = try state.withLock { state in
             if let error = state.error { throw error }
             guard !state.finished else { throw CancellationError() }
@@ -72,6 +76,7 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
             state.queue.removeAll { queued in
                 guard !queued.isFinal, Self.supersedes(result, queued) else { return false }
                 state.textBytes -= queued.textByteCount
+                superseded.append(queued)
                 return true
             }
             guard state.queue.count < Self.maximumResults,
