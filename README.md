@@ -750,11 +750,12 @@ and the analyzer's options, such as the model retention that the caller asked fo
 Version 0.4.0 removes `prepare(request:format:context:)` from `SpeechRecognitionExecutor`
 and `prepare(request:format:)` from `SpeakerDiarizationExecutor`.
 An executor that implemented only the old method does not compile:
-implement `prepare(_:)` and read the request, the audio format, and the context
-from the preparation.
-An untyped reference to `executor.prepare` now has the type
-`(SpeechRecognitionPreparation) async throws -> Void`,
-or `(SpeakerDiarizationPreparation) async throws -> Void` for a diarization executor.
+implement `prepare(_:)` and read the request and the audio format from the preparation,
+and, for recognition, the context.
+Through `any SpeechRecognitionExecutor`, an untyped reference to `executor.prepare`
+now has the type `(SpeechRecognitionPreparation) async throws -> Void`;
+through `any SpeakerDiarizationExecutor`, it has the type
+`(SpeakerDiarizationPreparation) async throws -> Void`.
 
 `availability(for:)` tells the analyzer whether analysis of a request can start.
 It returns one of two cases:
