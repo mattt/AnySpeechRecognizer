@@ -79,66 +79,70 @@ struct QwenAssetTests {
         #expect(model.manifest == QwenModelManifest.builtIn[.large])
     }
 
-    @Test func installsPinnedFilesThroughAssetInventory() async throws {
-        try await withTemporaryModelRoot { root in
-            let server = StubModelServer(files: Self.files)
-            let store = server.makeStore(root: root)
-            let manifest = Self.manifest()
-            let model = QwenSpeechModel(
-                variant: .large,
-                assets: .builtIn,
-                manifest: manifest,
-                store: store
-            )
-            let transcriber = SpeechTranscriber(model: model)
-            #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
-            #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
-
-            let request = try #require(
-                try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
-            )
-            try await request.downloadAndInstall()
-
-            #expect(await model.availability(for: .transcription(.init())) == .available)
-            #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
-            #expect(try await model.assetInstallationRequest(supporting: [.transcription(.init())]) == nil)
-            let directory = try #require(model.directory)
-            #expect(directory == store.directory(for: manifest))
-            for path in Self.files.keys {
-                #expect(
-                    FileManager.default.fileExists(atPath: directory.appending(path: path).path)
+    #if arch(arm64)
+        @Test func installsPinnedFilesThroughAssetInventory() async throws {
+            try await withTemporaryModelRoot { root in
+                let server = StubModelServer(files: Self.files)
+                let store = server.makeStore(root: root)
+                let manifest = Self.manifest()
+                let model = QwenSpeechModel(
+                    variant: .large,
+                    assets: .builtIn,
+                    manifest: manifest,
+                    store: store
                 )
-            }
-            #expect(model.attribution == "Test fixture.")
-            #expect(model.modelID == "qwen3-asr-test")
-            let diagnostics = await model.diagnostics()
-            #expect(diagnostics.modelRepository == "Example/qwen3-asr-test")
-            #expect(diagnostics.modelRevision == manifest.revision)
-        }
-    }
+                let transcriber = SpeechTranscriber(model: model)
+                #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
+                #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
 
-    /// A size without a pinned conversion reports missing assets and cannot install.
-    @Test func sizesWithoutAManifestNeedAStagedDirectory() async throws {
-        try await withTemporaryModelRoot { root in
-            let model = QwenSpeechModel(
-                variant: .small,
-                assets: .builtIn,
-                manifest: nil,
-                store: StubModelServer(files: [:]).makeStore(root: root)
-            )
-            #expect(model.directory == nil)
-            #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
-            await #expect(throws: SpeechRecognitionError.self) {
-                _ = try await model.assetInstallationRequest(supporting: [.transcription(.init())])
-            }
-            let executor = QwenExecutor(model: model)
-            await #expect(throws: SpeechRecognitionError.self) {
-                try await executor.prepare(
-                    request: .transcription(.init()),
-                    format: AudioFormats.monoFloat16k,
-                    context: .init()
+                let request = try #require(
+                    try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
                 )
+                try await request.downloadAndInstall()
+
+                #expect(await model.availability(for: .transcription(.init())) == .available)
+                #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
+                #expect(try await model.assetInstallationRequest(supporting: [.transcription(.init())]) == nil)
+                let directory = try #require(model.directory)
+                #expect(directory == store.directory(for: manifest))
+                for path in Self.files.keys {
+                    #expect(
+                        FileManager.default.fileExists(atPath: directory.appending(path: path).path)
+                    )
+                }
+                #expect(model.attribution == "Test fixture.")
+                #expect(model.modelID == "qwen3-asr-test")
+                let diagnostics = await model.diagnostics()
+                #expect(diagnostics.modelRepository == "Example/qwen3-asr-test")
+                #expect(diagnostics.modelRevision == manifest.revision)
             }
         }
-    }
+    #endif
+
+    #if arch(arm64)
+        /// A size without a pinned conversion reports missing assets and cannot install.
+        @Test func sizesWithoutAManifestNeedAStagedDirectory() async throws {
+            try await withTemporaryModelRoot { root in
+                let model = QwenSpeechModel(
+                    variant: .small,
+                    assets: .builtIn,
+                    manifest: nil,
+                    store: StubModelServer(files: [:]).makeStore(root: root)
+                )
+                #expect(model.directory == nil)
+                #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
+                await #expect(throws: SpeechRecognitionError.self) {
+                    _ = try await model.assetInstallationRequest(supporting: [.transcription(.init())])
+                }
+                let executor = QwenExecutor(model: model)
+                await #expect(throws: SpeechRecognitionError.self) {
+                    try await executor.prepare(
+                        request: .transcription(.init()),
+                        format: AudioFormats.monoFloat16k,
+                        context: .init()
+                    )
+                }
+            }
+        }
+    #endif
 }

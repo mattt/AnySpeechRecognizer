@@ -125,9 +125,17 @@ import Testing
                 let installation = try #require(
                     try await model.assetInstallationRequest(supporting: [Self.file])
                 )
-                let installing = Task { try await installation.downloadAndInstall() }
+                let installing = Task {
+                    // Wakes the waiter below if the installation ends without a held request.
+                    defer { server.wakeHoldWaiters() }
+                    try await installation.downloadAndInstall()
+                }
                 await server.waitForHeldRequest()
-                #expect(store.isInstalling(model.manifest))
+                guard store.isInstalling(model.manifest) else {
+                    try await installing.value
+                    Issue.record("The installation ended before the server held a request.")
+                    return
+                }
 
                 #expect(await model.availability(for: Self.file) == .unavailable(.assetsInstalling))
                 #expect(await model.assetStatus(for: Self.file) == .downloading)
@@ -170,9 +178,17 @@ import Testing
 
                 // Installing only the live encoder does not make the model unavailable.
                 server.hold()
-                let installing = Task { try await store.install(model.manifest, parts: [.liveEncoder]) }
+                let installing = Task {
+                    // Wakes the waiter below if the installation ends without a held request.
+                    defer { server.wakeHoldWaiters() }
+                    try await store.install(model.manifest, parts: [.liveEncoder])
+                }
                 await server.waitForHeldRequest()
-                #expect(store.isInstalling(model.manifest, part: .liveEncoder))
+                guard store.isInstalling(model.manifest, part: .liveEncoder) else {
+                    _ = try await installing.value
+                    Issue.record("The installation ended before the server held a request.")
+                    return
+                }
                 #expect(await model.availability(for: Self.live) == .available)
                 #expect(await model.availability(for: Self.file) == .available)
                 #expect(await model.assetStatus(for: Self.live) == .downloading)

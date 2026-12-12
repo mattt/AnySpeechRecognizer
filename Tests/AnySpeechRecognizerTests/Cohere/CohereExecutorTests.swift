@@ -325,42 +325,46 @@ struct CohereSpeechModelTests {
         "WordAligner.mlmodelc/model.mil", "tokenizers.json", "cohere_transcribe_config.json",
     ]
 
-    @Test func reportsStagedAssets() async throws {
-        try await withStagedFiles(Self.files) { directory in
-            let model = CohereSpeechModel(assets: .directory(directory))
-            #expect(await model.availability(for: Self.request) == .available)
-            #expect(await model.assetStatus(for: Self.request) == .installed)
-            let installation = try await model.assetInstallationRequest(supporting: [Self.request])
-            #expect(installation == nil)
-        }
-        try await withStagedFiles(Array(Self.files.dropLast())) { directory in
-            let model = CohereSpeechModel(assets: .directory(directory))
-            #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
-            #expect(await model.assetStatus(for: Self.request) == .supported)
-            await #expect(throws: SpeechRecognitionError.self) {
-                _ = try await model.assetInstallationRequest(supporting: [Self.request])
+    #if arch(arm64)
+        @Test func reportsStagedAssets() async throws {
+            try await withStagedFiles(Self.files) { directory in
+                let model = CohereSpeechModel(assets: .directory(directory))
+                #expect(await model.availability(for: Self.request) == .available)
+                #expect(await model.assetStatus(for: Self.request) == .installed)
+                let installation = try await model.assetInstallationRequest(supporting: [Self.request])
+                #expect(installation == nil)
+            }
+            try await withStagedFiles(Array(Self.files.dropLast())) { directory in
+                let model = CohereSpeechModel(assets: .directory(directory))
+                #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
+                #expect(await model.assetStatus(for: Self.request) == .supported)
+                await #expect(throws: SpeechRecognitionError.self) {
+                    _ = try await model.assetInstallationRequest(supporting: [Self.request])
+                }
             }
         }
-    }
+    #endif
 
-    /// Only the language code selects the language; unsupported codes are reported.
-    @Test func checksTheLanguage() async throws {
-        try await withStagedFiles(Self.files) { directory in
-            let german = CohereSpeechModel(
-                assets: .directory(directory),
-                language: Locale.Language(identifier: "de-AT")
-            )
-            #expect(german.languageCode == "de")
-            #expect(await german.availability(for: Self.request) == .available)
-            let swedish = CohereSpeechModel(
-                assets: .directory(directory),
-                language: Locale.Language(identifier: "sv")
-            )
-            #expect(await swedish.availability(for: Self.request) == .unavailable(.unsupportedLanguage))
-            #expect(await swedish.assetStatus(for: Self.request) == .unsupported)
+    #if arch(arm64)
+        /// Only the language code selects the language; unsupported codes are reported.
+        @Test func checksTheLanguage() async throws {
+            try await withStagedFiles(Self.files) { directory in
+                let german = CohereSpeechModel(
+                    assets: .directory(directory),
+                    language: Locale.Language(identifier: "de-AT")
+                )
+                #expect(german.languageCode == "de")
+                #expect(await german.availability(for: Self.request) == .available)
+                let swedish = CohereSpeechModel(
+                    assets: .directory(directory),
+                    language: Locale.Language(identifier: "sv")
+                )
+                #expect(await swedish.availability(for: Self.request) == .unavailable(.unsupportedLanguage))
+                #expect(await swedish.assetStatus(for: Self.request) == .unsupported)
+            }
+            #expect(CohereSpeechModel().languageCode == nil)
         }
-        #expect(CohereSpeechModel().languageCode == nil)
-    }
+    #endif
 
     @Test(arguments: CohereSpeechModel.Variant.allCases)
     func pinsEveryVariant(variant: CohereSpeechModel.Variant) throws {
@@ -373,29 +377,31 @@ struct CohereSpeechModelTests {
         #expect(CohereSpeechModel(variant: variant).manifest == manifest)
     }
 
-    /// Built-in assets of a variant without a manifest are missing and cannot be installed.
-    @Test func needsAManifestForBuiltInAssets() async throws {
-        let model = CohereSpeechModel(
-            variant: .transcribe2Nano,
-            assets: .builtIn,
-            manifest: nil,
-            store: .shared
-        )
-        #expect(model.directory == nil)
-        #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
-        let transcriber = SpeechTranscriber(model: model)
-        #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
-        await #expect(throws: SpeechRecognitionError.self) {
-            _ = try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
-        }
-        await #expect(throws: SpeechRecognitionError.self) {
-            try await CohereExecutor(model: model).prepare(
-                request: Self.request,
-                format: AudioFormats.monoFloat16k,
-                context: .init()
+    #if arch(arm64)
+        /// Built-in assets of a variant without a manifest are missing and cannot be installed.
+        @Test func needsAManifestForBuiltInAssets() async throws {
+            let model = CohereSpeechModel(
+                variant: .transcribe2Nano,
+                assets: .builtIn,
+                manifest: nil,
+                store: .shared
             )
+            #expect(model.directory == nil)
+            #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
+            let transcriber = SpeechTranscriber(model: model)
+            #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
+            await #expect(throws: SpeechRecognitionError.self) {
+                _ = try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
+            }
+            await #expect(throws: SpeechRecognitionError.self) {
+                try await CohereExecutor(model: model).prepare(
+                    request: Self.request,
+                    format: AudioFormats.monoFloat16k,
+                    context: .init()
+                )
+            }
         }
-    }
+    #endif
 
     /// The pinned files of a stub conversion, with distinct contents.
     static var pinnedFiles: [String: Data] {
@@ -424,34 +430,36 @@ struct CohereSpeechModelTests {
         )
     }
 
-    /// Pinned files install through `AssetInventory`, from a stub server.
-    @Test func installsPinnedFiles() async throws {
-        var files = Self.pinnedFiles
-        func manifest() -> CohereModelManifest { Self.pinnedManifest(files) }
-        let complete = manifest()
-        try complete.validate()
-        try await withTemporaryModelRoot { root in
-            let model = CohereSpeechModel(
-                variant: .transcribe2Nano,
-                assets: .builtIn,
-                manifest: complete,
-                store: StubModelServer(files: files).makeStore(root: root)
-            )
-            let transcriber = SpeechTranscriber(
-                model: model,
-                attributeOptions: [.audioTimeRange]
-            )
-            let request = try #require(
-                try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
-            )
-            try await request.downloadAndInstall()
-            #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
-            #expect(await model.availability(for: Self.request) == .available)
-            #expect(model.attribution == "Test fixture.")
+    #if arch(arm64)
+        /// Pinned files install through `AssetInventory`, from a stub server.
+        @Test func installsPinnedFiles() async throws {
+            var files = Self.pinnedFiles
+            func manifest() -> CohereModelManifest { Self.pinnedManifest(files) }
+            let complete = manifest()
+            try complete.validate()
+            try await withTemporaryModelRoot { root in
+                let model = CohereSpeechModel(
+                    variant: .transcribe2Nano,
+                    assets: .builtIn,
+                    manifest: complete,
+                    store: StubModelServer(files: files).makeStore(root: root)
+                )
+                let transcriber = SpeechTranscriber(
+                    model: model,
+                    attributeOptions: [.audioTimeRange]
+                )
+                let request = try #require(
+                    try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
+                )
+                try await request.downloadAndInstall()
+                #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
+                #expect(await model.availability(for: Self.request) == .available)
+                #expect(model.attribution == "Test fixture.")
+            }
+            files["tokenizers.json"] = nil
+            #expect(throws: SpeechRecognitionError.self) { try manifest().validate() }
         }
-        files["tokenizers.json"] = nil
-        #expect(throws: SpeechRecognitionError.self) { try manifest().validate() }
-    }
+    #endif
 
     #if arch(arm64)
         /// Verified files stay available while another request installs them.

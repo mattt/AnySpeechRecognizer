@@ -292,13 +292,11 @@ func whileInstallingVerifiedPart(
     let server = StubModelServer(files: files)
     server.hold()
     let store = server.makeStore(root: root)
-    let installing = Task { try await store.install(manifest, parts: [part]) }
-    // Wakes the waiter below if the installation ends without a held request.
-    let watcher = Task {
-        _ = await installing.result
-        server.wakeHoldWaiters()
+    let installing = Task {
+        // Wakes the waiter below if the installation ends without a held request.
+        defer { server.wakeHoldWaiters() }
+        return try await store.install(manifest, parts: [part])
     }
-    defer { watcher.cancel() }
     await server.waitForHeldRequest()
     guard store.isInstalling(manifest, part: part) else {
         Issue.record("The installation ended before the server held a request.")
@@ -306,12 +304,14 @@ func whileInstallingVerifiedPart(
         return
     }
 
-    try await StubModelServer(files: files).makeStore(root: root).install(manifest, parts: [part])
-    #expect(store.status(of: manifest, part: part) == .installed)
-    #expect(store.isInstalling(manifest, part: part))
     do {
+        try await StubModelServer(files: files).makeStore(root: root)
+            .install(manifest, parts: [part])
+        #expect(store.status(of: manifest, part: part) == .installed)
+        #expect(store.isInstalling(manifest, part: part))
         try await body(store)
     } catch {
+        // Lets the held installation end before the error leaves the helper.
         server.release()
         _ = await installing.result
         throw error
