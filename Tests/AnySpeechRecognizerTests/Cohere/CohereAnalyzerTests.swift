@@ -30,7 +30,7 @@ struct CohereAnalyzer {
     }
 
     @Test func timesTheWordsOfAFile() async throws {
-        #expect(await model.availability() == .ready)
+        #expect(await model.availability(for: .transcription(.init())) == .available)
         let transcriber = SpeechTranscriber(model: model, attributeOptions: [.audioTimeRange])
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         async let results = collect(transcriber)

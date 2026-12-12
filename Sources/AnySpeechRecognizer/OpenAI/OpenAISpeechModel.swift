@@ -258,7 +258,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     public func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        .ready
+        .available
     }
 
     /// Reports ``AssetInventory/Status/installed`` for a request that the model supports,

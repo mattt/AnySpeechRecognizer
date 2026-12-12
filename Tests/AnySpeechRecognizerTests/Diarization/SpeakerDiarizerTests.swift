@@ -97,7 +97,7 @@ private let tones = toneSamples(duration: 12, low: [(0.5, 4), (8, 11)], high: [(
     noVolatile.capabilities.reportingOptions = []
     models.append((noVolatile, [.volatileResults]))
     var missing = FakeDiarizationModel(executor: FakeDiarizationExecutor())
-    missing.availability = .missingAssets
+    missing.availability = .unavailable(.assetsNotInstalled)
     models.append((missing, []))
     for (model, options) in models {
         let diarizer = SpeakerDiarizer(model: model, reportingOptions: options)
@@ -112,7 +112,7 @@ private let tones = toneSamples(duration: 12, low: [(0.5, 4), (8, 11)], high: [(
 
 @Test func assetInventoryCoversDiarizers() async throws {
     var missing = FakeDiarizationModel(executor: FakeDiarizationExecutor())
-    missing.availability = .missingAssets
+    missing.availability = .unavailable(.assetsNotInstalled)
     let progress = Progress(totalUnitCount: 1)
     missing.installation = AssetInstallationRequest(progress: progress) {
         progress.completedUnitCount = 1

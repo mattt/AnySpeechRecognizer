@@ -145,10 +145,10 @@ extension AssetInventory.Status {
 
     init(_ availability: SpeechRecognitionAvailability) {
         switch availability {
-        case .ready: self = .installed
-        case .missingAssets: self = .supported
-        case .preparing: self = .downloading
-        case .unsupportedHardware, .unsupportedLanguage: self = .unsupported
+        case .available: self = .installed
+        case .unavailable(.assetsNotInstalled): self = .supported
+        case .unavailable(.assetsInstalling): self = .downloading
+        case .unavailable: self = .unsupported
         }
     }
 }

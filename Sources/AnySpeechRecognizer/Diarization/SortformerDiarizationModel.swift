@@ -316,17 +316,22 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
 
     private var availability: SpeechRecognitionAvailability {
         #if !arch(arm64)
-            return .unsupportedHardware
+            return .unavailable(.unsupportedHardware)
         #else
             switch assets {
             case .builtIn:
-                if store.isInstalling(manifest) { return .preparing }
-                return store.status(of: manifest) == .installed ? .ready : .missingAssets
+                // Read whether the files are installing before the marker, so that an
+                // installation that finishes between the reads reports verified files.
+                // Verified files are installed even while another request installs them again.
+                let installing = store.isInstalling(manifest)
+                if store.status(of: manifest) == .installed { return .available }
+                return installing
+                    ? .unavailable(.assetsInstalling) : .unavailable(.assetsNotInstalled)
             case .compiledModel(let url):
                 return FileManager.default.fileExists(
                     atPath: url.appending(path: "coremldata.bin").path
                 )
-                    ? .ready : .missingAssets
+                    ? .available : .unavailable(.assetsNotInstalled)
             }
         #endif
     }
@@ -336,8 +341,8 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
         async throws -> AssetInstallationRequest?
     {
         switch availability {
-        case .ready: return nil
-        case .unsupportedHardware:
+        case .available: return nil
+        case .unavailable(.unsupportedHardware):
             throw SpeechRecognitionError.unavailableProvider(
                 "The Sortformer runtime requires Apple silicon."
             )

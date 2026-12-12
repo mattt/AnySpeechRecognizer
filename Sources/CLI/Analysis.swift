@@ -40,11 +40,7 @@ struct Analysis {
             frames: file.length,
             durationSeconds: Double(file.length) / file.processingFormat.sampleRate
         )
-        let transcriber = SpeechTranscriber(
-            model: model,
-            reportingOptions: options.reportingOptions(results),
-            attributeOptions: options.attributeOptions(for: model)
-        )
+        let transcriber = options.transcriber(for: model, results: results)
         let modules: [any SpeechModule] = [transcriber] + (diarizer.map { [$0] } ?? [])
         let analyzer = SpeechAnalyzer(modules: modules)
         let started = ContinuousClock.now

@@ -16,7 +16,7 @@ struct FakeDiarizationModel: SpeakerDiarizationModel {
         reportingOptions: [.volatileResults]
     )
     let executor: FakeDiarizationExecutor
-    var availability = SpeechRecognitionAvailability.ready
+    var availability = SpeechRecognitionAvailability.available
     var installation: AssetInstallationRequest?
 
     func makeExecutor() -> any SpeakerDiarizationExecutor { executor }

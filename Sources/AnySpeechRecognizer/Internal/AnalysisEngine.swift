@@ -132,26 +132,8 @@ actor ExecutorEngine: AnalysisEngine {
 
     func prepare(format: AVAudioFormat, context: AnalysisContext) async throws {
         try request.validate(for: model.capabilities)
-        var availability = await model.availability(for: request)
-        // Assets that only improve a request, such as Parakeet's live encoder, do not block
-        // analysis: the request proceeds when the assets that every request needs are ready.
-        if availability == .missingAssets, await model.availability() == .ready {
-            availability = .ready
-        }
-        switch availability {
-        case .ready, .preparing: break
-        case .missingAssets:
-            throw SpeechRecognitionError.missingAssets(
-                "Install assets for \(model.modelID) with AssetInventory before analysis."
-            )
-        case .unsupportedHardware:
-            throw SpeechRecognitionError.unavailableProvider(
-                "The device does not support \(model.modelID)."
-            )
-        case .unsupportedLanguage:
-            throw SpeechRecognitionError.unsupportedLanguage(
-                "The language configuration is unsupported by \(model.modelID)."
-            )
+        if case .unavailable(let reason) = await model.availability(for: request) {
+            throw SpeechRecognitionError.unavailable(reason, modelID: model.modelID)
         }
         try Task.checkCancellation()
         try await executor.prepare(
@@ -650,4 +632,31 @@ private final class EndFlag: Sendable {
 /// The end time of the last buffer a native segment delivered.
 private final class LastEnd: Sendable {
     let value = Mutex<CMTime?>(nil)
+}
+
+extension SpeechRecognitionError {
+    /// The error that the analyzer throws, before preparation,
+    /// for a model that reports a request as unavailable.
+    static func unavailable(
+        _ reason: SpeechRecognitionAvailability.UnavailableReason,
+        modelID: String
+    ) -> SpeechRecognitionError {
+        switch reason {
+        case .assetsNotInstalled:
+            .missingAssets(
+                "Install assets for \(modelID) with AssetInventory before analysis."
+            )
+        case .assetsInstalling:
+            .missingAssets(
+                "Assets for \(modelID) are installing. "
+                    + "Await the installation request's downloadAndInstall() before analysis."
+            )
+        case .unsupportedHardware:
+            .unavailableProvider("The device does not support \(modelID).")
+        case .unsupportedLanguage:
+            .unsupportedLanguage(
+                "The language configuration is unsupported by \(modelID)."
+            )
+        }
+    }
 }

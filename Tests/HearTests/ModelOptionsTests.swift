@@ -56,6 +56,19 @@ struct ModelOptionsTests {
         _ = try Transcribe.parse(["recording.wav", "--backend", "cohere", "--diarize"])
     }
 
+    /// `status` checks the request that `transcribe` analyzes,
+    /// so it rejects an option that the model does not support instead of reporting it ready.
+    @Test func statusRejectsAnUnsupportedRequest() async throws {
+        let status = try Status.parse(["--backend", "openai", "--model", "whisper-1", "--fast"])
+        let error = await #expect(throws: SpeechRecognitionError.self) {
+            try await status.report()
+        }
+        #expect(error?.kind == .unsupportedConfiguration)
+
+        let supported = try Status.parse(["--backend", "openai", "--model", "whisper-1"])
+        #expect(try await supported.report() == ["available; assets installed"])
+    }
+
     /// A base URL needs an http or https scheme, in any case, and a host.
     @Test func checksTheBaseURL() {
         func parse(_ url: String) throws -> ModelOptions {

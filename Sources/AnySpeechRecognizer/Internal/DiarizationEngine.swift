@@ -48,20 +48,8 @@ actor DiarizationEngine: AnalysisEngine {
     func prepare(format: AVAudioFormat, context: AnalysisContext) async throws {
         let model = member.model
         try member.request.validate(for: model.capabilities)
-        switch await model.availability(for: member.request) {
-        case .ready, .preparing: break
-        case .missingAssets:
-            throw SpeechRecognitionError.missingAssets(
-                "Install assets for \(model.modelID) with AssetInventory before analysis."
-            )
-        case .unsupportedHardware:
-            throw SpeechRecognitionError.unavailableProvider(
-                "The device does not support \(model.modelID)."
-            )
-        case .unsupportedLanguage:
-            throw SpeechRecognitionError.unsupportedLanguage(
-                "The language configuration is unsupported by \(model.modelID)."
-            )
+        if case .unavailable(let reason) = await model.availability(for: member.request) {
+            throw SpeechRecognitionError.unavailable(reason, modelID: model.modelID)
         }
         try Task.checkCancellation()
         try await executor.prepare(

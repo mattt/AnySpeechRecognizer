@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import HuggingFace
 import Synchronization
+import Testing
 
 @testable import AnySpeechRecognizer
 
@@ -25,6 +26,10 @@ final class StubModelServer: Sendable {
         /// Holds responses until `release()`.
         var holding = false
         var held: [@Sendable () -> Void] = []
+        /// Callers waiting for the server to hold a request.
+        var holdWaiters: [CheckedContinuation<Void, Never>] = []
+        /// Whether waiting callers were woken without a held request.
+        var wokeHoldWaiters = false
         var requests: [Request] = []
     }
 
@@ -63,6 +68,30 @@ final class StubModelServer: Sendable {
     func setStall(_ path: String, after bytes: Int?) { state.withLock { $0.stalls[path] = bytes } }
     func hold() { state.withLock { $0.holding = true } }
 
+    /// Returns once the server holds a request, after ``hold()``,
+    /// or once ``wakeHoldWaiters()`` is called.
+    func waitForHeldRequest() async {
+        await withCheckedContinuation { continuation in
+            let ready = state.withLock { state in
+                let ready = !state.held.isEmpty || state.wokeHoldWaiters
+                if !ready { state.holdWaiters.append(continuation) }
+                return ready
+            }
+            if ready { continuation.resume() }
+        }
+    }
+
+    /// Returns from every current and later ``waitForHeldRequest()`` call,
+    /// such as when the work that would make a request has ended.
+    func wakeHoldWaiters() {
+        let waiters = state.withLock { state in
+            state.wokeHoldWaiters = true
+            defer { state.holdWaiters.removeAll() }
+            return state.holdWaiters
+        }
+        for waiter in waiters { waiter.resume() }
+    }
+
     func release() {
         let held = state.withLock { state in
             state.holding = false
@@ -88,11 +117,15 @@ final class StubModelServer: Sendable {
         let response: @Sendable () -> Void = { [self] in
             respond(method: method, path: path, revision: revision, range: range, stub)
         }
-        let deferred = state.withLock { state in
+        let (deferred, waiters) = state.withLock {
+            state -> (Bool, [CheckedContinuation<Void, Never>]) in
             state.requests.append(Request(method: method, path: path, range: range))
-            if state.holding { state.held.append(response) }
-            return state.holding
+            guard state.holding else { return (false, []) }
+            state.held.append(response)
+            defer { state.holdWaiters.removeAll() }
+            return (true, state.holdWaiters)
         }
+        for waiter in waiters { waiter.resume() }
         if !deferred { response() }
     }
 
@@ -234,6 +267,57 @@ func withTemporaryModelRoot<T>(_ body: (URL) async throws -> T) async throws -> 
     )
     defer { try? FileManager.default.removeItem(at: url) }
     return try await body(url)
+}
+
+/// Runs a test body with a store whose part is verified while the store installs it.
+///
+/// The stub server holds the store's first request, so the installation suspends
+/// with ``ModelAssetStore/isInstalling(_:part:)`` true.
+/// Another store on the same cache, with a server that does not hold requests,
+/// then installs and verifies the part.
+/// After the body, the held installation continues.
+/// - Parameters:
+///   - manifest: The manifest whose part to install.
+///   - part: The part to install.
+///   - files: The files that the stub servers serve.
+///   - root: The model root that both stores use.
+///   - body: The checks to run with the installing store.
+func whileInstallingVerifiedPart(
+    _ manifest: some PinnedModelManifest,
+    part: ParakeetModelManifest.Part = .base,
+    files: [String: Data],
+    root: URL,
+    _ body: (ModelAssetStore) async throws -> Void
+) async throws {
+    let server = StubModelServer(files: files)
+    server.hold()
+    let store = server.makeStore(root: root)
+    let installing = Task {
+        // Wakes the waiter below if the installation ends without a held request.
+        defer { server.wakeHoldWaiters() }
+        return try await store.install(manifest, parts: [part])
+    }
+    await server.waitForHeldRequest()
+    guard store.isInstalling(manifest, part: part) else {
+        Issue.record("The installation ended before the server held a request.")
+        _ = try await installing.value
+        return
+    }
+
+    do {
+        try await StubModelServer(files: files).makeStore(root: root)
+            .install(manifest, parts: [part])
+        #expect(store.status(of: manifest, part: part) == .installed)
+        #expect(store.isInstalling(manifest, part: part))
+        try await body(store)
+    } catch {
+        // Lets the held installation end before the error leaves the helper.
+        server.release()
+        _ = await installing.result
+        throw error
+    }
+    server.release()
+    _ = try await installing.value
 }
 
 enum ModelFixture {

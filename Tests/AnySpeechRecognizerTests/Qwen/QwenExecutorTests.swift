@@ -304,16 +304,23 @@ struct QwenSpeechModelTests {
             try? FileManager.default.removeItem(at: complete)
             try? FileManager.default.removeItem(at: incomplete)
         }
-        #expect(await QwenSpeechModel(assets: .directory(complete)).availability() == .ready)
         #expect(
-            try await QwenSpeechModel(assets: .directory(complete)).assetInstallationRequest()
+            await QwenSpeechModel(assets: .directory(complete)).availability(for: .transcription(.init())) == .available
+        )
+        #expect(
+            try await QwenSpeechModel(assets: .directory(complete)).assetInstallationRequest(supporting: [
+                .transcription(.init())
+            ])
                 == nil
         )
         #expect(
-            await QwenSpeechModel(assets: .directory(incomplete)).availability() == .missingAssets
+            await QwenSpeechModel(assets: .directory(incomplete)).availability(for: .transcription(.init()))
+                == .unavailable(.assetsNotInstalled)
         )
         await #expect(throws: SpeechRecognitionError.self) {
-            _ = try await QwenSpeechModel(assets: .directory(incomplete)).assetInstallationRequest()
+            _ = try await QwenSpeechModel(assets: .directory(incomplete)).assetInstallationRequest(supporting: [
+                .transcription(.init())
+            ])
         }
     }
 
@@ -326,12 +333,12 @@ struct QwenSpeechModelTests {
             language: Locale.Language(identifier: "yue-Hant-HK")
         )
         #expect(cantonese.languageCode == "yue")
-        #expect(await cantonese.availability() == .ready)
+        #expect(await cantonese.availability(for: .transcription(.init())) == .available)
         let klingon = QwenSpeechModel(
             assets: .directory(directory),
             language: Locale.Language(identifier: "tlh")
         )
-        #expect(await klingon.availability() == .unsupportedLanguage)
+        #expect(await klingon.availability(for: .transcription(.init())) == .unavailable(.unsupportedLanguage))
         #expect(QwenSpeechModel(assets: .directory(directory)).languageCode == nil)
     }
 

@@ -185,38 +185,52 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
     public func makeExecutor() -> any SpeechRecognitionExecutor { QwenExecutor(model: self) }
 
     /// Reports the forced language, and the installed or staged files without reading
-    /// their contents.
-    public func availability() async -> SpeechRecognitionAvailability {
+    /// their contents. Every request needs the same files.
+    public func availability(for request: SpeechRecognitionRequest) async
+        -> SpeechRecognitionAvailability
+    {
+        fileAvailability()
+    }
+
+    private func fileAvailability() -> SpeechRecognitionAvailability {
         #if !arch(arm64)
-            return .unsupportedHardware
+            return .unavailable(.unsupportedHardware)
         #else
             if let languageCode, !Self.supportedLanguageCodes.contains(languageCode) {
-                return .unsupportedLanguage
+                return .unavailable(.unsupportedLanguage)
             }
             switch assets {
             case .builtIn:
-                guard let manifest else { return .missingAssets }
-                if store.isInstalling(manifest) { return .preparing }
-                return store.status(of: manifest) == .installed ? .ready : .missingAssets
+                guard let manifest else { return .unavailable(.assetsNotInstalled) }
+                // Read whether the files are installing before the marker, so that an
+                // installation that finishes between the reads reports verified files.
+                // Verified files are installed even while another request installs them again.
+                let installing = store.isInstalling(manifest)
+                if store.status(of: manifest) == .installed { return .available }
+                return installing
+                    ? .unavailable(.assetsInstalling) : .unavailable(.assetsNotInstalled)
             case .directory(let url):
                 return QwenModelManifest.components.allSatisfy {
                     FileManager.default.fileExists(atPath: url.appending(path: $0).path)
-                } ? .ready : .missingAssets
+                } ? .available : .unavailable(.assetsNotInstalled)
             }
         #endif
     }
 
-    /// Creates a request that installs the pinned files, or returns `nil` when they are
-    /// installed or staged. Throws for a staged directory without the files, and for built-in
-    /// assets of a size that the package does not pin.
-    public func assetInstallationRequest() async throws -> AssetInstallationRequest? {
-        switch await availability() {
-        case .ready: return nil
-        case .unsupportedHardware:
+    /// Creates a request that installs the pinned files, which every request uses,
+    /// or returns `nil` when they are installed or staged.
+    /// Throws for a staged directory without the files, and for built-in assets of a size
+    /// that the package does not pin.
+    public func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
+        async throws -> AssetInstallationRequest?
+    {
+        switch fileAvailability() {
+        case .available: return nil
+        case .unavailable(.unsupportedHardware):
             throw SpeechRecognitionError.unavailableProvider(
                 "The Qwen3-ASR runtime requires Apple silicon."
             )
-        case .unsupportedLanguage:
+        case .unavailable(.unsupportedLanguage):
             throw SpeechRecognitionError.unsupportedLanguage(
                 "Qwen3-ASR does not support the language \(languageCode ?? "")."
             )

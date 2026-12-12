@@ -401,7 +401,7 @@ private struct InputFailure: Error, Equatable { let id: Int }
             try await Speech.AssetInventory.assetInstallationRequest(supporting: [native])
         }
         let model = await #expect(throws: (any Error).self) {
-            try await SystemSpeechModel(locale: locale).assetInstallationRequest()
+            try await SystemSpeechModel(locale: locale).assetInstallationRequest(supporting: [.transcription(.init())])
         }
         let inventory = await #expect(throws: (any Error).self) {
             try await AssetInventory.assetInstallationRequest(supporting: [transcriber])

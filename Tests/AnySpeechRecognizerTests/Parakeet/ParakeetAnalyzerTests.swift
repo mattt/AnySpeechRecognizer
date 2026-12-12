@@ -39,7 +39,7 @@ struct ParakeetAnalyzer {
     }
 
     @Test func fileTextMatchesTheRecognizer() async throws {
-        #expect(await model.availability() == .ready)
+        #expect(await model.availability(for: .transcription(.init())) == .available)
         let transcriber = SpeechTranscriber(
             model: model,
             attributeOptions: [.audioTimeRange, .transcriptionConfidence]

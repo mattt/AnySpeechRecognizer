@@ -661,18 +661,10 @@ struct ExampleModel: SpeechRecognitionModel {
 
     var weightsInstalled: Bool { FileManager.default.fileExists(atPath: weights.path) }
 
-    func availability() async -> SpeechRecognitionAvailability {
-        weightsInstalled ? .ready : .missingAssets
-    }
-
     func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        weightsInstalled ? .ready : .missingAssets
-    }
-
-    func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
-        weightsInstalled ? .installed : .supported
+        weightsInstalled ? .available : .unavailable(.assetsNotInstalled)
     }
 
     func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
@@ -765,27 +757,53 @@ and the analyzer's options, such as the model retention that the caller asked fo
 Version 0.4.0 removes `prepare(request:format:context:)` and `prepare(request:format:)`,
 so until then the example forwards the old method to the new one.
 
-`availability(for:)` tells the analyzer whether it can start a request,
-and `assetStatus(for:)` tells `AssetInventory` how complete the request's assets are.
-`assetInstallationRequest(supporting:)` returns a request for the missing assets
+`availability(for:)` tells the analyzer whether analysis of a request can start.
+It returns one of two cases:
+
+- `.available` means that analysis can start.
+  It does not mean that every asset is installed,
+  because a request can run without assets that only improve it.
+- `.unavailable(reason)` means that analysis cannot start.
+  The reason is `.assetsNotInstalled`, `.assetsInstalling`,
+  `.unsupportedHardware`, or `.unsupportedLanguage`.
+
+Before the analyzer prepares an executor,
+it checks the request against the model's capabilities
+and calls `availability(for:)`.
+For `.unavailable`, it throws a `SpeechRecognitionError`
+and does not call the executor's `prepare(_:)`.
+The error's kind is `.missingAssets` for `.assetsNotInstalled` and `.assetsInstalling`,
+`.unavailableProvider` for `.unsupportedHardware`,
+and `.unsupportedLanguage` for `.unsupportedLanguage`.
+While assets install,
+await the installation request's `downloadAndInstall()` before analysis.
+
+`assetStatus(for:)` tells `AssetInventory` how complete the request's assets are,
+including assets that only improve the request.
+By default, it maps the availability:
+`.available` to `.installed`, `.assetsNotInstalled` to `.supported`,
+`.assetsInstalling` to `.downloading`, and any other reason to `.unsupported`.
+The example uses this default.
+`assetInstallationRequest(supporting:)` returns one request
+for the missing assets of every module that uses the model,
 without downloading them;
 the request's `downloadAndInstall()` method does the work.
 
-Until version 0.4.0, the analyzer also calls `availability()`.
-When `availability(for:)` reports `.missingAssets`
-and `availability()` reports `.ready`,
-analysis starts without the missing assets,
-because they might only improve the request.
-`availability()` returns `.ready` by default,
-so a provider that cannot run without an asset
-reports it as missing from both methods, as this example does.
-
-Version 0.4.0 removes `availability()` and `assetInstallationRequest()`,
-and `availability(for:)` alone decides whether analysis starts.
-It reports `.missingAssets` only for assets that the request cannot run without.
-A provider that implements only the removed methods will still compile,
-but nothing will call them, so its assets will never install.
-Until then, a provider can keep its old methods and call them from the new ones.
+Version 0.4.0 removes `availability()` and `assetInstallationRequest()`
+from `SpeechRecognitionModel`, and the cases `.ready`, `.missingAssets`, `.preparing`,
+`.unsupportedHardware`, and `.unsupportedLanguage`
+from `SpeechRecognitionAvailability`.
+A provider that still declares `availability()` or `assetInstallationRequest()`
+compiles, because the declarations no longer need to match a requirement,
+but nothing calls those methods.
+A method body that returns a removed case, such as `.ready`, does not compile:
+remove the method, or change the body to use `.available` or `.unavailable(_:)`.
+A provider that implemented only `assetInstallationRequest()`
+must implement `assetInstallationRequest(supporting:)`,
+or `AssetInventory` never installs its assets.
+A provider that implemented only `availability()`
+must implement `availability(for:)`,
+or analysis starts without its assets.
 
 ## Command-line tool
 

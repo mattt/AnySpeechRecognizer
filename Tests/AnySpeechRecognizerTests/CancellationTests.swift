@@ -276,3 +276,44 @@ private final class WeakAnalyzer: @unchecked Sendable {
         }
     }
 }
+
+/// A model whose availability check waits for a gate.
+private struct GatedAvailabilityModel: SpeechRecognitionModel {
+    let modelID = "test/gated-availability"
+    let capabilities = SpeechRecognitionCapabilities(
+        transcription: .init(reportingOptions: [.volatileResults]),
+        liveInput: true
+    )
+    let executor: FakeExecutor
+    let entered = Gate()
+    let gate = Gate()
+
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+    func availability(for request: SpeechRecognitionRequest) async
+        -> SpeechRecognitionAvailability
+    {
+        await entered.open()
+        await gate.wait()
+        return .available
+    }
+}
+
+@Test func cancellationDuringTheAvailabilityCheckSkipsPreparation() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let executor = FakeExecutor()
+    let model = GatedAvailabilityModel(executor: executor)
+    let transcriber = SpeechTranscriber(model: model)
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    let input = Task { try await analyzer.analyzeSequence(from: file) }
+    await model.entered.wait()
+    input.cancel()
+    // The input's cancellation cleans up the session in another task.
+    // That cleanup cancels the preparation before it cancels the executor,
+    // so the check stays waiting until the preparation is cancelled.
+    await executor.cancelEntered.wait()
+    await model.gate.open()
+    await #expect(throws: CancellationError.self) { try await input.value }
+    #expect(await executor.prepareCount == 0)
+    #expect(await analyzer.state == .cancelled)
+}

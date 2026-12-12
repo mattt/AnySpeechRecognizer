@@ -164,16 +164,16 @@ private let kindDescriptions: [(SpeechRecognitionError.Kind, String)] = [
 
 private let availabilityCases:
     [(SpeechRecognitionAvailability, SpeechRecognitionAvailability.UnavailableReason?, AssetInventory.Status)] = [
-        (.ready, nil, .installed),
-        (.missingAssets, .assetsNotInstalled, .supported),
-        (.preparing, .assetsInstalling, .downloading),
-        (.unsupportedHardware, .unsupportedHardware, .unsupported),
-        (.unsupportedLanguage, .unsupportedLanguage, .unsupported),
+        (.available, nil, .installed),
+        (.unavailable(.assetsNotInstalled), .assetsNotInstalled, .supported),
+        (.unavailable(.assetsInstalling), .assetsInstalling, .downloading),
+        (.unavailable(.unsupportedHardware), .unsupportedHardware, .unsupported),
+        (.unavailable(.unsupportedLanguage), .unsupportedLanguage, .unsupported),
     ]
 
 @Test func availabilityAccessorsDescribeEveryCase() {
     for (availability, reason, _) in availabilityCases {
-        #expect(availability.isAvailable == (availability == .ready))
+        #expect(availability.isAvailable == (availability == .available))
         #expect(availability.unavailableReason == reason)
     }
 }
@@ -217,17 +217,19 @@ private struct IdleDiarizationExecutor: SpeakerDiarizationExecutor {
     func cancel() async {}
 }
 
-/// A provider written for version 0.1, with only the asset methods without arguments.
+/// A provider written for version 0.1, with only the asset methods without arguments,
+/// which version 0.4 removes from the protocol.
 private struct Version01Model: SpeechRecognitionModel {
     let modelID = "test/version-0.1"
     let capabilities = SpeechRecognitionCapabilities()
     let calls: ProviderCalls
+    var executor: any SpeechRecognitionExecutor = IdleExecutor()
 
-    func makeExecutor() -> any SpeechRecognitionExecutor { IdleExecutor() }
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
 
     func availability() async -> SpeechRecognitionAvailability {
         calls.record("availability()")
-        return .missingAssets
+        return .unavailable(.assetsNotInstalled)
     }
 
     func assetInstallationRequest() async throws -> AssetInstallationRequest? {
@@ -239,7 +241,7 @@ private struct Version01Model: SpeechRecognitionModel {
     }
 }
 
-/// A provider that implements the asset methods that version 0.4.0 keeps.
+/// A provider that implements the asset methods of version 0.4.
 /// Its live requests use assets that only improve them.
 private struct MigratedModel: SpeechRecognitionModel {
     let modelID = "test/migrated"
@@ -255,7 +257,7 @@ private struct MigratedModel: SpeechRecognitionModel {
         -> SpeechRecognitionAvailability
     {
         calls.record("availability(for:)")
-        return .ready
+        return .available
     }
 
     func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
@@ -274,27 +276,28 @@ private struct MigratedModel: SpeechRecognitionModel {
     }
 }
 
-@Test func version01ProvidersStillReportAndInstallAssets() async throws {
+@Test func version01ProviderMethodsDoNotRun() async throws {
     let calls = ProviderCalls()
     let model: any SpeechRecognitionModel = Version01Model(calls: calls)
     let request = SpeechRecognitionRequest.transcription(.init())
 
-    #expect(await model.availability(for: request) == .missingAssets)
-    #expect(await model.assetStatus(for: request) == .supported)
-    #expect(try await model.assetInstallationRequest(supporting: [request]) != nil)
-    #expect(
-        calls.recorded == ["availability()", "availability()", "assetInstallationRequest()"]
-    )
+    // The defaults apply: analysis can start, and there is nothing to install.
+    #expect(await model.availability(for: request) == .available)
+    #expect(await model.assetStatus(for: request) == .installed)
+    #expect(try await model.assetInstallationRequest(supporting: [request]) == nil)
 
     let transcriber = SpeechTranscriber(model: Version01Model(calls: calls))
-    #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
-    let installation = try #require(
-        try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
-    )
-    try await installation.downloadAndInstall()
-    #expect(
-        calls.recorded.suffix(3) == ["availability()", "assetInstallationRequest()", "install"]
-    )
+    #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
+    #expect(try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) == nil)
+
+    let executor = FakeExecutor()
+    let analyzer = SpeechAnalyzer(modules: [
+        SpeechTranscriber(model: Version01Model(calls: calls, executor: executor))
+    ])
+    try await analyzer.prepareToAnalyze(in: nil)
+    #expect(await executor.prepareCount == 1)
+    await analyzer.cancelAndFinishNow()
+    #expect(calls.recorded.isEmpty)
 }
 
 @Test func migratedProvidersReceiveTheNewAssetMethods() async throws {
@@ -303,7 +306,7 @@ private struct MigratedModel: SpeechRecognitionModel {
     let file = SpeechRecognitionRequest.transcription(.init())
     let live = SpeechRecognitionRequest.transcription(.init(reportingOptions: [.volatileResults]))
 
-    #expect(await model.availability(for: live) == .ready)
+    #expect(await model.availability(for: live) == .available)
     #expect(await model.assetStatus(for: live) == .supported)
     #expect(await model.assetStatus(for: file) == .installed)
     #expect(try await model.assetInstallationRequest(supporting: [file, live]) != nil)
@@ -370,7 +373,7 @@ private struct AssetStatusDiarizationModel: SpeakerDiarizationModel {
     func availability(for request: SpeakerDiarizationRequest) async
         -> SpeechRecognitionAvailability
     {
-        .ready
+        .available
     }
     func assetStatus(for request: SpeakerDiarizationRequest) async -> AssetInventory.Status {
         .supported
@@ -396,11 +399,13 @@ private struct AssetStatusDiarizationModel: SpeakerDiarizationModel {
             }
         )
     }
-    #expect(await status(.preparing, .missingAssets) == .downloading)
-    #expect(await status(.missingAssets, .preparing) == .downloading)
-    #expect(await status(.ready, .preparing) == .downloading)
-    #expect(await status(.ready, .missingAssets) == .supported)
-    #expect(await status(.preparing, .unsupportedLanguage) == .unsupported)
+    let installing = SpeechRecognitionAvailability.unavailable(.assetsInstalling)
+    let missing = SpeechRecognitionAvailability.unavailable(.assetsNotInstalled)
+    #expect(await status(installing, missing) == .downloading)
+    #expect(await status(missing, installing) == .downloading)
+    #expect(await status(.available, installing) == .downloading)
+    #expect(await status(.available, missing) == .supported)
+    #expect(await status(installing, .unavailable(.unsupportedLanguage)) == .unsupported)
 }
 
 @Test func defaultAssetStatusMapsAvailability() async {

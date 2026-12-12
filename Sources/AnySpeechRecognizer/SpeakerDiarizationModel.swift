@@ -18,23 +18,25 @@ public protocol SpeakerDiarizationModel: Sendable {
     /// The audio formats the executor accepts for a request, in order of preference.
     /// The analyzer converts input to the first format unless the source already matches one.
     func compatibleAudioFormats(for request: SpeakerDiarizationRequest) async -> [AVAudioFormat]
-    /// Checks hardware and the local assets that a request uses, without downloading.
+    /// Reports whether diarization of one request can start now, without downloading.
     ///
-    /// Analyzer preparation calls this method.
-    /// In version 0.4.0, this method reports whether diarization of the request can start now.
-    /// The default implementation returns ``SpeechRecognitionAvailability/ready``.
+    /// Before it prepares the executor, the analyzer validates the request
+    /// against ``capabilities`` and calls this method.
+    /// When this method reports ``SpeechRecognitionAvailability/unavailable(_:)``,
+    /// the analyzer throws a ``SpeechRecognitionError`` and does not prepare the executor.
+    /// The default implementation returns ``SpeechRecognitionAvailability/available``.
     /// - Parameter request: A diarizer's request.
     func availability(for request: SpeakerDiarizationRequest) async -> SpeechRecognitionAvailability
     /// Reports how complete the asset installation for one request is, without downloading.
     ///
     /// ``AssetInventory/status(forModules:)`` calls this method.
-    /// In version 0.4.0, this method is the only source of asset status,
-    /// and ``availability(for:)`` reports only whether diarization can start.
     /// The default implementation maps ``availability(for:)``:
-    /// ``SpeechRecognitionAvailability/ready`` to ``AssetInventory/Status/installed``,
-    /// ``SpeechRecognitionAvailability/missingAssets`` to ``AssetInventory/Status/supported``,
-    /// ``SpeechRecognitionAvailability/preparing`` to ``AssetInventory/Status/downloading``,
-    /// and the unsupported cases to ``AssetInventory/Status/unsupported``.
+    /// ``SpeechRecognitionAvailability/available`` to ``AssetInventory/Status/installed``,
+    /// ``SpeechRecognitionAvailability/UnavailableReason/assetsNotInstalled``
+    /// to ``AssetInventory/Status/supported``,
+    /// ``SpeechRecognitionAvailability/UnavailableReason/assetsInstalling``
+    /// to ``AssetInventory/Status/downloading``,
+    /// and any other reason to ``AssetInventory/Status/unsupported``.
     /// - Parameter request: A diarizer's request.
     func assetStatus(for request: SpeakerDiarizationRequest) async -> AssetInventory.Status
     /// Creates one explicit installation request for the assets that a set of requests use,
@@ -168,7 +170,7 @@ extension SpeakerDiarizationModel {
     public func availability(for request: SpeakerDiarizationRequest) async
         -> SpeechRecognitionAvailability
     {
-        .ready
+        .available
     }
     public func assetStatus(for request: SpeakerDiarizationRequest) async
         -> AssetInventory.Status
