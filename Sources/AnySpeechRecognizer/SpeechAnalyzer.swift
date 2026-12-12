@@ -903,7 +903,7 @@ public final actor SpeechAnalyzer {
         preparingEngines.removeAll()
         // The results close with the session's error before a finish or a release of the analyzer
         // can let a module end its results without it.
-        for binding in bindings { binding.finish(error, error == nil) }
+        let discarded = bindings.map { $0.close(error, error == nil) }
         finishWait?.cancel()
         let task = Task<Void, Never> {
             for slot in slots {
@@ -918,6 +918,13 @@ public final actor SpeechAnalyzer {
             }
             for slot in slots { await slot.run.value }
             _ = await active?.result
+        }
+        // Releasing a discarded result can run code in its attributes,
+        // which could wait for analysis to stop,
+        // so the results are released after cleanup, outside the analyzer.
+        Task.detached {
+            await task.value
+            withExtendedLifetime(discarded) {}
         }
         cleanup = task
         return task

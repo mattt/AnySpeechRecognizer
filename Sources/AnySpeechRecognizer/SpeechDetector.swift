@@ -62,7 +62,7 @@ public final class SpeechDetector: SpeechModule, AnalyzerModule {
                     "A speech detector does not accept executor results."
                 )
             },
-            finish: { channel.finish(throwing: $0, discardBuffered: $1) }
+            close: { channel.finish(throwing: $0, discardBuffered: $1) }
         )
     }
 

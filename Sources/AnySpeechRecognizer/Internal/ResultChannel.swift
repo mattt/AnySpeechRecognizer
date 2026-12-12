@@ -94,24 +94,30 @@ final class ResultChannel<Element: ChannelResult>: Sendable {
         return newer.range.start <= older.range.start && newer.range.end >= older.range.end
     }
 
-    func finish(throwing error: (any Error)? = nil, discardBuffered: Bool = false) {
+    /// Closes the channel.
+    /// - Returns: The results that the channel discarded. The caller chooses where to release them,
+    ///   because releasing a result can run code that its attributes hold.
+    @discardableResult
+    func finish(throwing error: (any Error)? = nil, discardBuffered: Bool = false) -> [Element] {
+        var discarded: [Element] = []
         let waiter: CheckedContinuation<Element?, any Error>? = state.withLock { state in
             guard !state.finished else { return nil }
             state.finished = true
             state.error = error
             if discardBuffered || error is CancellationError {
-                state.queue.removeAll()
+                swap(&discarded, &state.queue)
                 state.textBytes = 0
             }
             defer { state.waiter = nil }
             return state.waiter?.1
         }
-        guard let waiter else { return }
+        guard let waiter else { return discarded }
         if let error {
             waiter.resume(throwing: error)
         } else {
             waiter.resume(returning: nil)
         }
+        return discarded
     }
 
     func next() async throws -> Element? {

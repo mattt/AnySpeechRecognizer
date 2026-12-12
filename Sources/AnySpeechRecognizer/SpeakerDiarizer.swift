@@ -78,7 +78,7 @@ public final class SpeakerDiarizer: SpeechModule, AnalyzerModule {
                     "A speaker diarizer does not accept transcription results."
                 )
             },
-            finish: { channel.finish(throwing: $0, discardBuffered: $1) }
+            close: { channel.finish(throwing: $0, discardBuffered: $1) }
         )
     }
 

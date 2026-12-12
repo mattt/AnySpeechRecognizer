@@ -363,6 +363,7 @@ struct AppleIntegration {
             try await completing(within: .seconds(2)) { try await finish.value }
         }
         #expect(await analyzer.state == .cancelled)
+        try await finishWorkEnds(analyzer)
         await release.open()
         try await speechCallReturns(analyzer)
         #expect(await analyzer.state == .cancelled)
@@ -417,6 +418,7 @@ struct AppleIntegration {
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(2)) { try await finish.value }
         }
+        try await finishWorkEnds(analyzer)
         await release.open()
         try await speechCallReturns(analyzer)
         #expect(await analyzer.state == .cancelled)
@@ -451,6 +453,16 @@ struct AppleIntegration {
         await #expect(throws: TestFailure.backend) {
             try await completing { try await collect(apple) }
         }
+    }
+
+    /// Expects the last finish's work on its modules to end, although Speech's call is held.
+    private func finishWorkEnds(_ analyzer: SpeechAnalyzer) async throws {
+        let work = try #require(await analyzer.lastFinishWork)
+        let ended = await finishing(within: .seconds(2)) {
+            _ = await work.result
+            return true
+        }
+        #expect(ended != nil)
     }
 
     /// Waits until the last call to Speech's analyzer has returned and reported its result.
