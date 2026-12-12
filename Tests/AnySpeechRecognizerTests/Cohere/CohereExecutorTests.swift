@@ -345,26 +345,31 @@ struct CohereSpeechModelTests {
         }
     #endif
 
-    #if arch(arm64)
-        /// Only the language code selects the language; unsupported codes are reported.
-        @Test func checksTheLanguage() async throws {
-            try await withStagedFiles(Self.files) { directory in
-                let german = CohereSpeechModel(
-                    assets: .directory(directory),
-                    language: Locale.Language(identifier: "de-AT")
-                )
-                #expect(german.languageCode == "de")
+    /// Only the language code selects the language; unsupported codes are reported.
+    @Test func checksTheLanguage() async throws {
+        try await withStagedFiles(Self.files) { directory in
+            let german = CohereSpeechModel(
+                assets: .directory(directory),
+                language: Locale.Language(identifier: "de-AT")
+            )
+            #expect(german.languageCode == "de")
+            let swedish = CohereSpeechModel(
+                assets: .directory(directory),
+                language: Locale.Language(identifier: "sv")
+            )
+            #expect(swedish.languageCode == "sv")
+            // Without Apple silicon, the model reports unsupported hardware first.
+            #if arch(arm64)
                 #expect(await german.availability(for: Self.request) == .available)
-                let swedish = CohereSpeechModel(
-                    assets: .directory(directory),
-                    language: Locale.Language(identifier: "sv")
+                #expect(
+                    await swedish.availability(for: Self.request)
+                        == .unavailable(.unsupportedLanguage)
                 )
-                #expect(await swedish.availability(for: Self.request) == .unavailable(.unsupportedLanguage))
                 #expect(await swedish.assetStatus(for: Self.request) == .unsupported)
-            }
-            #expect(CohereSpeechModel().languageCode == nil)
+            #endif
         }
-    #endif
+        #expect(CohereSpeechModel().languageCode == nil)
+    }
 
     @Test(arguments: CohereSpeechModel.Variant.allCases)
     func pinsEveryVariant(variant: CohereSpeechModel.Variant) throws {
@@ -377,31 +382,34 @@ struct CohereSpeechModelTests {
         #expect(CohereSpeechModel(variant: variant).manifest == manifest)
     }
 
-    #if arch(arm64)
-        /// Built-in assets of a variant without a manifest are missing and cannot be installed.
-        @Test func needsAManifestForBuiltInAssets() async throws {
-            let model = CohereSpeechModel(
-                variant: .transcribe2Nano,
-                assets: .builtIn,
-                manifest: nil,
-                store: .shared
+    /// Built-in assets of a variant without a manifest are missing and cannot be installed.
+    @Test func needsAManifestForBuiltInAssets() async throws {
+        let model = CohereSpeechModel(
+            variant: .transcribe2Nano,
+            assets: .builtIn,
+            manifest: nil,
+            store: .shared
+        )
+        #expect(model.directory == nil)
+        let transcriber = SpeechTranscriber(model: model)
+        // Without Apple silicon, the model reports unsupported hardware first.
+        #if arch(arm64)
+            #expect(
+                await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled)
             )
-            #expect(model.directory == nil)
-            #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
-            let transcriber = SpeechTranscriber(model: model)
             #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
-            await #expect(throws: SpeechRecognitionError.self) {
-                _ = try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
-            }
-            await #expect(throws: SpeechRecognitionError.self) {
-                try await CohereExecutor(model: model).prepare(
-                    request: Self.request,
-                    format: AudioFormats.monoFloat16k,
-                    context: .init()
-                )
-            }
+        #endif
+        await #expect(throws: SpeechRecognitionError.self) {
+            _ = try await AssetInventory.assetInstallationRequest(supporting: [transcriber])
         }
-    #endif
+        await #expect(throws: SpeechRecognitionError.self) {
+            try await CohereExecutor(model: model).prepare(
+                request: Self.request,
+                format: AudioFormats.monoFloat16k,
+                context: .init()
+            )
+        }
+    }
 
     /// The pinned files of a stub conversion, with distinct contents.
     static var pinnedFiles: [String: Data] {

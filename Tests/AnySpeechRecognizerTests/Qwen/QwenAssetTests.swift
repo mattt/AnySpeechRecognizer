@@ -119,30 +119,34 @@ struct QwenAssetTests {
         }
     #endif
 
-    #if arch(arm64)
-        /// A size without a pinned conversion reports missing assets and cannot install.
-        @Test func sizesWithoutAManifestNeedAStagedDirectory() async throws {
-            try await withTemporaryModelRoot { root in
-                let model = QwenSpeechModel(
-                    variant: .small,
-                    assets: .builtIn,
-                    manifest: nil,
-                    store: StubModelServer(files: [:]).makeStore(root: root)
+    /// A size without a pinned conversion reports missing assets and cannot install.
+    @Test func sizesWithoutAManifestNeedAStagedDirectory() async throws {
+        try await withTemporaryModelRoot { root in
+            let model = QwenSpeechModel(
+                variant: .small,
+                assets: .builtIn,
+                manifest: nil,
+                store: StubModelServer(files: [:]).makeStore(root: root)
+            )
+            #expect(model.directory == nil)
+            // Without Apple silicon, the model reports unsupported hardware first.
+            #if arch(arm64)
+                #expect(
+                    await model.availability(for: .transcription(.init()))
+                        == .unavailable(.assetsNotInstalled)
                 )
-                #expect(model.directory == nil)
-                #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
-                await #expect(throws: SpeechRecognitionError.self) {
-                    _ = try await model.assetInstallationRequest(supporting: [.transcription(.init())])
-                }
-                let executor = QwenExecutor(model: model)
-                await #expect(throws: SpeechRecognitionError.self) {
-                    try await executor.prepare(
-                        request: .transcription(.init()),
-                        format: AudioFormats.monoFloat16k,
-                        context: .init()
-                    )
-                }
+            #endif
+            await #expect(throws: SpeechRecognitionError.self) {
+                _ = try await model.assetInstallationRequest(supporting: [.transcription(.init())])
+            }
+            let executor = QwenExecutor(model: model)
+            await #expect(throws: SpeechRecognitionError.self) {
+                try await executor.prepare(
+                    request: .transcription(.init()),
+                    format: AudioFormats.monoFloat16k,
+                    context: .init()
+                )
             }
         }
-    #endif
+    }
 }
