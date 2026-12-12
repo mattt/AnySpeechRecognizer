@@ -825,6 +825,7 @@ shows the code before and after each change.
   without `prepare(request:format:context:)` or `prepare(request:format:)`.
 - A pending finish stops waiting for the modules' finish work
   when the session is cancelled or fails, while a module can still be stopping.
+  Cancelling the task that awaits a finish during module finish work now cancels the session.
 - The Core ML models take Core ML's `MLComputeUnits` instead of their own `ComputeUnits` enum,
   so overloads that differ only in that type no longer compile.
 - A `switch` over `SpeechAnalyzer.State`, `SpeakerDiarizer.ReportingOption`,

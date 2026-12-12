@@ -559,7 +559,7 @@ try await prepare(.init(request: request, audioFormat: format, context: context)
 Through version 0.3, a pending ``SpeechAnalyzer-15uy6/finish(after:)``,
 ``SpeechAnalyzer-15uy6/finalizeAndFinish(through:)``,
 or ``SpeechAnalyzer-15uy6/finalizeAndFinishThroughEndOfInput()``
-returned or threw only after the finish work of every module had ended.
+returned or threw only after the module finish work that was in progress had ended.
 In version 0.4, the finish stops waiting for that work
 when the session is cancelled or fails, or when the task that awaits the finish is cancelled.
 It then throws `CancellationError` or the session's error,
@@ -590,6 +590,7 @@ do {
     throw error  // The analyzer rejected this call.
 } catch {
     // The session was cancelled or failed.
+    await analyzer.cancelAndFinishNow()
 }
 await sharedModel.unload()
 ```
