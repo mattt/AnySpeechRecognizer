@@ -98,7 +98,7 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     }
 
     /// The former compute units type, which is now Core ML's `MLComputeUnits`.
-    @available(*, deprecated, renamed: "MLComputeUnits")
+    @available(*, deprecated, message: "Replace the qualified name with MLComputeUnits.")
     public typealias ComputeUnits = MLComputeUnits
 
     /// The codes of the languages that the model recognizes.

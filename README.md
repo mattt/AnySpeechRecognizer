@@ -821,6 +821,8 @@ in addition to the changes for custom providers in [Custom providers](#custom-pr
   The old name remains as a deprecated type alias.
   `MLComputeUnits` has an `Int` raw value and does not conform to `Codable`,
   so code that stored the old string raw values must map them to the cases itself.
+  Core ML can add cases to `MLComputeUnits`,
+  so a `switch` over compute units needs an `@unknown default`.
 - `QwenSpeechModel.Variant` is a struct with the static values `.small` and `.large`,
   as the variants of Parakeet and Cohere Transcribe are.
   Its raw values and its coded form, a single string such as `"1.7b"`, do not change.

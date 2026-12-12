@@ -81,7 +81,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
     }
 
     /// The former compute units type, which is now Core ML's `MLComputeUnits`.
-    @available(*, deprecated, renamed: "MLComputeUnits")
+    @available(*, deprecated, message: "Replace the qualified name with MLComputeUnits.")
     public typealias ComputeUnits = MLComputeUnits
 
     /// Thresholds and durations that turn frame probabilities into speaker segments,

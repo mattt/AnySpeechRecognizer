@@ -76,6 +76,14 @@ struct ModelOptionsTests {
         }
     }
 
+    /// `--diarizer-compute-units` without `--diarize` fails, as the other diarizer options do,
+    /// instead of being ignored.
+    @Test func rejectsDiarizerComputeUnitsWithoutDiarization() {
+        #expect(throws: (any Error).self) {
+            try DiarizerOptions.parse(["--diarizer-compute-units", "cpuAndGPU"])
+        }
+    }
+
     /// `status` checks the request that `transcribe` analyzes,
     /// so it rejects an option that the model does not support instead of reporting it ready.
     @Test func statusRejectsAnUnsupportedRequest() async throws {
