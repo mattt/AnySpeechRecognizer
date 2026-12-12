@@ -657,7 +657,7 @@ import Foundation
 struct ExampleModel: SpeechRecognitionModel {
     let modelID = "example/placeholder"
     let capabilities = SpeechRecognitionCapabilities(
-        transcription: .init(reportingOptions: [.volatileResults], attributeOptions: []),
+        transcription: .init(reportingOptions: [.volatileResults]),
         liveInput: true
     )
     let weights = URL.applicationSupportDirectory.appending(path: "Example/weights.bin")
@@ -812,8 +812,8 @@ or analysis starts without its assets.
 
 ## Migrating to 0.4.0
 
-Version 0.4.0 makes these changes to the models and enums,
-in addition to the changes for custom providers in [Custom providers](#custom-providers):
+Version 0.4.0 makes these changes to the models, the enums, and the capability defaults,
+in addition to the changes to the provider protocols in [Custom providers](#custom-providers):
 
 - The `ComputeUnits` type of `ParakeetSpeechModel`, `QwenSpeechModel`,
   `CohereSpeechModel`, and `SortformerDiarizationModel` is now Core ML's `MLComputeUnits`,
@@ -831,6 +831,12 @@ in addition to the changes for custom providers in [Custom providers](#custom-pr
   `SpeechRecognitionRequest`, and the `Assets` enums of `ParakeetSpeechModel`,
   `QwenSpeechModel`, `CohereSpeechModel`, and `SortformerDiarizationModel`.
   A `switch` over one of them needs an `@unknown default`.
+- The default `attributeOptions` of `SpeechRecognitionCapabilities.Transcription`
+  and `SpeechRecognitionCapabilities.Dictation` is now `[]` instead of `[.audioTimeRange]`.
+  A provider that reports word times must state `attributeOptions: [.audioTimeRange]`.
+  Otherwise, when the analyzer prepares the module,
+  it rejects a request for `.audioTimeRange` before the executor's `prepare(_:)`
+  with an error of the kind `unsupportedConfiguration`.
 
 ## Command-line tool
 

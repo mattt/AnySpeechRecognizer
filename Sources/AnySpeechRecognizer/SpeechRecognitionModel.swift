@@ -391,7 +391,9 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 }
 
 /// The modules, options, and input modes a provider supports.
-/// Requests for anything else fail before audio is consumed.
+/// When the analyzer prepares a module whose model is not ``SystemSpeechModel``,
+/// it checks the request against these capabilities
+/// before the executor's `prepare(_:)`, and a request for anything else fails there.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -408,8 +410,8 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 
         /// Creates a transcription capability description.
         ///
-        /// Version 0.4.0 changes the default `attributeOptions` to an empty set,
-        /// so a provider that reports word times should pass `[.audioTimeRange]`.
+        /// By default, the description supports no result attributes,
+        /// so a provider that reports word times must pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - transcriptionOptions: Supported text options.
         ///   - reportingOptions: Supported result delivery options.
@@ -417,7 +419,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         public init(
             transcriptionOptions: Set<SpeechTranscriber.TranscriptionOption> = [],
             reportingOptions: Set<SpeechTranscriber.ReportingOption> = [],
-            attributeOptions: Set<SpeechTranscriber.ResultAttributeOption> = [.audioTimeRange]
+            attributeOptions: Set<SpeechTranscriber.ResultAttributeOption> = []
         ) {
             self.transcriptionOptions = transcriptionOptions
             self.reportingOptions = reportingOptions
@@ -447,8 +449,8 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 
         /// Creates a dictation capability description.
         ///
-        /// Version 0.4.0 changes the default `attributeOptions` to an empty set,
-        /// so a provider that reports word times should pass `[.audioTimeRange]`.
+        /// By default, the description supports no result attributes,
+        /// so a provider that reports word times must pass `[.audioTimeRange]`.
         /// - Parameters:
         ///   - contentHints: Whether content hints are supported.
         ///   - transcriptionOptions: Supported text options.
@@ -458,7 +460,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
             contentHints: Bool = false,
             transcriptionOptions: Set<DictationTranscriber.TranscriptionOption> = [],
             reportingOptions: Set<DictationTranscriber.ReportingOption> = [],
-            attributeOptions: Set<DictationTranscriber.ResultAttributeOption> = [.audioTimeRange]
+            attributeOptions: Set<DictationTranscriber.ResultAttributeOption> = []
         ) {
             self.contentHints = contentHints
             self.transcriptionOptions = transcriptionOptions
@@ -489,8 +491,8 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
 
     /// Creates a provider capability description.
     ///
-    /// Version 0.4.0 removes word times from the default `transcription`,
-    /// so a provider that reports them should pass `.init(attributeOptions: [.audioTimeRange])`.
+    /// The default `transcription` supports no options or result attributes,
+    /// so a provider that reports word times must pass `.init(attributeOptions: [.audioTimeRange])`.
     /// - Parameters:
     ///   - transcription: ``SpeechTranscriber`` support, or `nil`.
     ///   - dictation: ``DictationTranscriber`` support, or `nil`.

@@ -7,7 +7,7 @@ import Synchronization
 struct ExampleModel: SpeechRecognitionModel {
     let modelID = "example/placeholder"
     let capabilities = SpeechRecognitionCapabilities(
-        transcription: .init(reportingOptions: [.volatileResults], attributeOptions: []),
+        transcription: .init(reportingOptions: [.volatileResults]),
         liveInput: true
     )
     let weights = URL.applicationSupportDirectory.appending(path: "Example/weights.bin")
