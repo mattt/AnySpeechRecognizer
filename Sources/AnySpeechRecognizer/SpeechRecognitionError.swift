@@ -51,7 +51,7 @@ import Foundation
 ///   Through version 0.3, the analyzer and ``AssetInstallationRequest-6zjus`` wrap them,
 ///   except `CancellationError`, in an error of the kind ``Kind/backendFailure``.
 /// - An Apple-backed module with a locale that Speech does not support
-///   fails analysis with Apple's `SFSpeechError`,
+///   fails analysis with the error that Speech throws, such as `SFSpeechError`,
 ///   instead of an error of the kind ``Kind/missingAssets``.
 /// - An error prints as its ``message``, without the name of the case.
 /// - An `NSError` made from an error has the same code for every kind.

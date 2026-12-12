@@ -802,10 +802,19 @@ shows the code before and after each change.
 - Errors from Speech, from your input sequence, and from custom models
   arrive unchanged instead of wrapped in a `backendFailure` error.
   The built-in Core ML models still report a Core ML failure as `backendFailure`.
+- A built-in executor that you call directly throws a Core ML failure as `backendFailure`
+  instead of Core ML's own error.
+- An audio converter error is `invalidAudio` instead of `backendFailure`.
+- A cancelled installation whose download stops with `URLError(.cancelled)`
+  throws `CancellationError` instead of `backendFailure`.
 - `SystemSpeechModel.assetInstallationRequest(supporting:)` passes on Speech's result
   for an unsupported locale instead of throwing an `unsupportedLanguage` error.
 - `AssetInventory.Status` has the case order of OS 27, with `downloading` before `supported`,
   and no raw value, so `status >= .downloading` is now true for `.supported`.
+- `AssetInventory.status(forModules:)` returns `.downloading` instead of `.supported`
+  for a mix of supported and downloading modules.
+- `setModules(_:)` throws `missingAssets` when it adds an Apple-backed module without assets
+  to an analyzer that has prepared its Apple-backed modules.
 - `SpeechRecognitionAvailability` has the two cases `available` and `unavailable(reason)`,
   and `SpeechRecognitionModel` no longer has `availability()` or `assetInstallationRequest()`.
 - An `unavailable` result from `availability(for:)` now stops preparation
@@ -813,7 +822,7 @@ shows the code before and after each change.
   for assets that only improve a request and for a model load that preparation can wait for.
 - Executors implement only `prepare(_:)`,
   without `prepare(request:format:context:)` or `prepare(request:format:)`.
-- A pending finish ends with `CancellationError` or the session's error
+- A pending finish stops waiting for the modules' finish work
   when the session is cancelled or fails, while a module can still be stopping.
 - The Core ML models take Core ML's `MLComputeUnits` instead of their own `ComputeUnits` enum,
   so overloads that differ only in that type no longer compile.

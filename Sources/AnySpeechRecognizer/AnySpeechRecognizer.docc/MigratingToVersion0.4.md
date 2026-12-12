@@ -83,21 +83,25 @@ so read ``SpeechRecognitionError/kind`` instead of the code.
 Through version 0.3, the analyzer and ``AssetInstallationRequest-6zjus``
 wrapped each error that was not a ``SpeechRecognitionError`` or a `CancellationError`
 in an error of the kind ``SpeechRecognitionError/Kind/backendFailure``.
-The exception was a downloaded file that failed its digest check,
+The exception was a model file that failed asset verification,
+because its size or digest did not match or the cache did not have it,
 which became an error of the kind ``SpeechRecognitionError/Kind/assetVerificationFailed``.
 In version 0.4, these errors arrive unchanged:
 
 - An error from Apple's Speech framework.
 - An error from the input sequence or the audio file that you analyze.
 - An error from a custom model or executor.
-- A network or file system error from an installation.
+- A network or file system error from an installation,
+  such as a `POSIXError` for a cached file that cannot be read, such as `EACCES`.
+  Through version 0.3, a failed lookup of a cached file could be
+  ``SpeechRecognitionError/Kind/assetVerificationFailed`` instead.
 - `URLError` and ``OpenAISpeechModelError`` from ``OpenAISpeechModel``.
 
 The package's own checks still throw ``SpeechRecognitionError``.
 The built-in Core ML models throw an error of the kind
 ``SpeechRecognitionError/Kind/backendFailure`` when Core ML fails,
 and an error of the kind ``SpeechRecognitionError/Kind/assetVerificationFailed``
-when a downloaded file does not match its digest.
+when a model file fails verification.
 This change does not cause a compiler error.
 Find each `catch` that reads ``SpeechRecognitionError/underlyingError``
 to find one of the errors in the list above, and catch that error instead.
@@ -126,6 +130,84 @@ do {
     print("The microphone stopped: \(error)")
 } catch let error as SpeechRecognitionError where error.kind == .backendFailure {
     print("Core ML failed: \(error.underlyingError, default: "unknown")")
+}
+```
+
+A built-in executor that you call directly, outside an analyzer,
+now throws a Core ML failure as an error of the kind
+``SpeechRecognitionError/Kind/backendFailure``, instead of Core ML's own error.
+A Sortformer model directory that does not exist now throws an error of the kind
+``SpeechRecognitionError/Kind/missingAssets``.
+
+Before:
+
+```swift
+do {
+    try await executor.prepare(request: request, format: format)
+} catch let error as MLModelError {
+    print("Core ML failed: \(error)")
+}
+```
+
+After:
+
+```swift
+do {
+    try await executor.prepare(.init(request: request, audioFormat: format))
+} catch let error as SpeechRecognitionError where error.kind == .backendFailure {
+    print("Core ML failed: \(error.underlyingError, default: "unknown")")
+}
+```
+
+An error of the audio converter, which was of the kind
+``SpeechRecognitionError/Kind/backendFailure``, is now of the kind
+``SpeechRecognitionError/Kind/invalidAudio``, with the converter's error in
+``SpeechRecognitionError/underlyingError``.
+
+Before:
+
+```swift
+do {
+    for try await result in transcriber.results { display(result) }
+} catch let error as SpeechRecognitionError where error.kind == .backendFailure {
+    print("The audio could not be converted: \(error.message)")
+}
+```
+
+After:
+
+```swift
+do {
+    for try await result in transcriber.results { display(result) }
+} catch let error as SpeechRecognitionError where error.kind == .invalidAudio {
+    print("The audio could not be converted: \(error.message)")
+}
+```
+
+An installation that you cancel throws `CancellationError`
+when its download stops with `URLError(.cancelled)`;
+through version 0.3, it threw an error of the kind
+``SpeechRecognitionError/Kind/backendFailure`` with that `URLError`.
+
+Before:
+
+```swift
+do {
+    try await installation.downloadAndInstall()
+} catch let error as SpeechRecognitionError where error.underlyingError is URLError {
+    print("The installation stopped: \(error.message)")
+}
+```
+
+After:
+
+```swift
+do {
+    try await installation.downloadAndInstall()
+} catch is CancellationError {
+    print("The installation was cancelled.")
+} catch let error as URLError {
+    print("The installation stopped: \(error)")
 }
 ```
 
@@ -168,6 +250,29 @@ if case .unavailable(.unsupportedLanguage) = await model.availability(for: reque
 }
 ```
 
+When you add an Apple-backed module to an analyzer that has prepared its Apple-backed modules,
+``SpeechAnalyzer-15uy6/setModules(_:)`` now checks the new module's assets
+before Speech receives it, because Speech could otherwise start a download.
+For a module without installed assets, it throws an error of the kind
+``SpeechRecognitionError/Kind/missingAssets``.
+Through version 0.3, the analyzer passed the modules to Speech directly.
+Install the module's assets before you add it.
+
+Before:
+
+```swift
+try await analyzer.setModules([transcriber, added])
+```
+
+After:
+
+```swift
+if let installation = try await AssetInventory.assetInstallationRequest(supporting: [added]) {
+    try await installation.downloadAndInstall()
+}
+try await analyzer.setModules([transcriber, added])
+```
+
 ### Asset states have the order of OS 27
 
 ``AssetInventory-enum/Status`` now declares its cases in the order of Speech in OS 27,
@@ -196,6 +301,33 @@ After:
 
 ```swift
 let downloadingOrInstalled = status == .downloading || status == .installed
+```
+
+``AssetInventory-enum/status(forModules:)`` returns the lowest state of its modules,
+so it can return a different combined state.
+For modules that are ``AssetInventory-enum/Status/supported``
+and ``AssetInventory-enum/Status/downloading``,
+it returned ``AssetInventory-enum/Status/supported`` and now returns
+``AssetInventory-enum/Status/downloading``.
+Code that offers an installation only for ``AssetInventory-enum/Status/supported``
+must also offer it for ``AssetInventory-enum/Status/downloading``,
+because another module can still need its assets.
+
+Before:
+
+```swift
+if await AssetInventory.status(forModules: modules) == .supported {
+    showInstallButton()
+}
+```
+
+After:
+
+```swift
+let combined = await AssetInventory.status(forModules: modules)
+if combined == .supported || combined == .downloading {
+    showInstallButton()
+}
 ```
 
 The type no longer has a raw value,
@@ -254,8 +386,10 @@ Replace each old case:
 | Version 0.3 | Version 0.4 |
 | --- | --- |
 | `.ready` | `.available` |
-| `.missingAssets` | `.unavailable(.assetsNotInstalled)` |
-| `.preparing`, while required assets install | `.unavailable(.assetsInstalling)` |
+| `.missingAssets`, for assets that the request needs | `.unavailable(.assetsNotInstalled)` |
+| `.missingAssets`, for assets that only improve the request | `.available` |
+| `.preparing`, while assets that the request needs install | `.unavailable(.assetsInstalling)` |
+| `.preparing`, while assets that only improve the request install | `.available` |
 | `.preparing`, for a shared model load that preparation can wait for | `.available` |
 | `.unsupportedHardware` | `.unavailable(.unsupportedHardware)` |
 | `.unsupportedLanguage` | `.unavailable(.unsupportedLanguage)` |
@@ -426,16 +560,41 @@ Through version 0.3, a pending ``SpeechAnalyzer-15uy6/finish(after:)``,
 ``SpeechAnalyzer-15uy6/finalizeAndFinish(through:)``,
 or ``SpeechAnalyzer-15uy6/finalizeAndFinishThroughEndOfInput()``
 returned or threw only after the finish work of every module had ended.
-In version 0.4, a pending finish ends when the session is cancelled or fails,
-and throws `CancellationError` or the session's error,
+In version 0.4, the finish stops waiting for that work
+when the session is cancelled or fails, or when the task that awaits the finish is cancelled.
+It then throws `CancellationError` or the session's error,
 while a module can still be stopping.
+A finish that finalizes first waits for the active input operation, as in version 0.3,
+and that wait ends only when the input sequence returns from `next()`.
+A finish that returns without an error still returns
+after the finish work of every module has ended.
 The compiler does not report this change.
 
-Code that releases a resource that a module uses, such as a model or an audio file,
-when a finish ends must not assume that every module has stopped.
-In a custom executor, release the executor's own resources
-in its ``SpeechRecognitionExecutor/cancel()`` method
-or at the end of its ``SpeechRecognitionExecutor/analyze(_:results:)`` method.
+So release a resource that a module uses only after a finish that succeeds.
+When a finish throws, leave the release to the executor that uses the resource:
+the analyzer calls its ``SpeechRecognitionExecutor/cancel()`` method
+when the session is cancelled or fails.
+Do not release the resource at the end of
+``SpeechRecognitionExecutor/analyze(_:results:)``,
+because the analyzer can call ``SpeechRecognitionExecutor/finalize(through:)`` after it.
+
+Before:
+
+```swift
+_ = try? await analyzer.finalizeAndFinishThroughEndOfInput()
+await sharedModel.unload()  // Every module had stopped.
+```
+
+After:
+
+```swift
+do {
+    try await analyzer.finalizeAndFinishThroughEndOfInput()
+    await sharedModel.unload()  // Every module has stopped.
+} catch {
+    // A module can still be stopping, and its executor's cancel() unloads the model.
+}
+```
 
 ### Models take Core ML compute units
 
@@ -625,7 +784,7 @@ With `--diarize`, `hear status` prints a second line in the same form for the di
 
 Version 0.4 requires Swift 6.3 or later, with Xcode 26.4 or later,
 because its manifest declares the Swift tools version 6.3.
-Version 0.3 builds with Swift 6.2, which Xcode 26.0 through 26.3 include.
+Version 0.3 builds with Swift 6.2 and Xcode 26.1 through 26.3.
 Select a newer Xcode where you build, such as on a continuous integration runner.
 
 Before:
@@ -643,6 +802,7 @@ swift-driver version: ... Apple Swift version 6.3 (...)
 ```
 
 Your own package can keep its tools version.
-A dependency requirement of `from: "0.3.0"` already allows every version before 1.0.0,
-so it resolves to version 0.4 without a change.
-To require version 0.4, raise the lower bound to `"0.4.0"`.
+A dependency requirement of `from: "0.3.0"` allows the range `0.3.0..<1.0.0`,
+which includes version 0.4.
+Another requirement or an existing `Package.resolved` file can keep 0.3 selected,
+so run `swift package update`, or raise the lower bound to `"0.4.0"` to require version 0.4.

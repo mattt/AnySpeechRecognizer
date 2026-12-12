@@ -68,7 +68,7 @@ for example, an input sequence and a custom executor can both throw `URLError`.
 | Apple's Speech framework, for an Apple-backed module, such as a transcriber that you create with a locale | Apple's error, such as `SFSpeechError` |
 | The input sequence or the audio file that you analyze | The error of the input |
 | A custom model or executor | The error that the model or executor threw |
-| A network or file system failure during an installation | That error |
+| A network or file system failure during an installation | That error, or `CancellationError` for a download that stops with `URLError(.cancelled)` because you cancelled the installation |
 | ``OpenAISpeechModel`` | `URLError` or ``OpenAISpeechModelError`` |
 | A built-in Core ML model | ``SpeechRecognitionError``, of the kind ``SpeechRecognitionError/Kind/backendFailure`` when Core ML fails |
 | The package's own checks of configuration, audio, and session state | ``SpeechRecognitionError`` |
