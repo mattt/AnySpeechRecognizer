@@ -40,6 +40,11 @@ If input or result consumption stops early, call
 
 ## Topics
 
+### Essentials
+
+- <doc:MigratingFromSpeech>
+- <doc:MigratingToVersion0.4>
+
 ### Analysis
 
 - ``SpeechAnalyzer-15uy6``
@@ -89,6 +94,10 @@ If input or result consumption stops early, call
 - ``SpeakerDiarizationResultSink``
 - ``SpeakerTimeline``
 - ``SpeakerTurn``
+- ``Foundation/AttributeScopes/AnySpeechRecognizerAttributes``
+- ``Foundation/AttributeScopes/anySpeechRecognizer``
+- ``Foundation/AttributeDynamicLookup/subscript(dynamicMember:)-ht92``
+- ``Foundation/AttributedString/speakerTurns``
 
 ### Preparation and diagnosis
 

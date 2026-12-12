@@ -142,7 +142,8 @@ public final class DictationTranscriber: LocaleDependentSpeechModule, AnalyzerMo
         }
     }
 
-    /// Results in source order, with the same buffering rules as ``SpeechTranscriber/results``.
+    /// Results in source order,
+    /// with the same buffering rules as ``SpeechTranscriber-4hzdf/results``.
     public var results: Results { Results(channel: channel) }
 
     var binding: ModuleBinding {

@@ -256,8 +256,10 @@ let confidence = run[AttributeScopes.SpeechAttributes.ConfidenceAttribute.self]
 ```
 
 `SpeechAnalyzer.state`, which reports the session's lifecycle, is exclusive to this package.
-The package does not provide custom language models
-or the OS 27 capture and asset input providers.
+The package's own models do not support custom language models,
+but an Apple-backed `DictationTranscriber` passes Apple's
+`.customizedLanguage(modelConfiguration:)` content hint to Speech.
+The package does not provide the OS 27 capture and asset input providers.
 
 ## Backends
 
@@ -752,16 +754,6 @@ has then handled all the audio to finalize.
 The analyzer calls `prepare(_:)` with the request, the audio format, the context,
 and the analyzer's options, such as the model retention that the caller asked for.
 
-Version 0.4.0 removes `prepare(request:format:context:)` from `SpeechRecognitionExecutor`
-and `prepare(request:format:)` from `SpeakerDiarizationExecutor`.
-An executor that implemented only the old method does not compile:
-implement `prepare(_:)` and read the request and the audio format from the preparation,
-and, for recognition, the context.
-Through `any SpeechRecognitionExecutor`, an untyped reference to `executor.prepare`
-now has the type `(SpeechRecognitionPreparation) async throws -> Void`;
-through `any SpeakerDiarizationExecutor`, it has the type
-`(SpeakerDiarizationPreparation) async throws -> Void`.
-
 `availability(for:)` tells the analyzer whether analysis of a request can start.
 It returns one of two cases:
 
@@ -794,49 +786,58 @@ for the missing assets of every module that uses the model,
 without downloading them;
 the request's `downloadAndInstall()` method does the work.
 
-Version 0.4.0 removes `availability()` and `assetInstallationRequest()`
-from `SpeechRecognitionModel`, and the cases `.ready`, `.missingAssets`, `.preparing`,
-`.unsupportedHardware`, and `.unsupportedLanguage`
-from `SpeechRecognitionAvailability`.
-A provider that still declares `availability()` or `assetInstallationRequest()`
-compiles, because the declarations no longer need to match a requirement,
-but nothing calls those methods.
-A method body that returns a removed case, such as `.ready`, does not compile:
-remove the method, or change the body to use `.available` or `.unavailable(_:)`.
-A provider that implemented only `assetInstallationRequest()`
-must implement `assetInstallationRequest(supporting:)`,
-or `AssetInventory` never installs its assets.
-A provider that implemented only `availability()`
-must implement `availability(for:)`,
-or analysis starts without its assets.
+For a provider written for version 0.3,
+[Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
+shows the changes to preparation, availability, and asset installation.
 
 ## Migrating to 0.4.0
 
-Version 0.4.0 makes these changes to the models, the enums, and the capability defaults,
-in addition to the changes to the provider protocols in [Custom providers](#custom-providers):
+Version 0.4.0 has these breaking changes.
+The DocC article
+[Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
+shows the code before and after each change.
 
-- The `ComputeUnits` type of `ParakeetSpeechModel`, `QwenSpeechModel`,
-  `CohereSpeechModel`, and `SortformerDiarizationModel` is now Core ML's `MLComputeUnits`,
-  with the same case names and defaults.
-  The old name remains as a deprecated type alias.
-  `MLComputeUnits` has an `Int` raw value and does not conform to `Codable`,
-  so code that stored the old string raw values must map them to the cases itself.
-  Core ML can add cases to `MLComputeUnits`,
-  so a `switch` over compute units needs an `@unknown default`.
-- `QwenSpeechModel.Variant` is a struct with the static values `.small` and `.large`,
-  as the variants of Parakeet and Cohere Transcribe are.
-  Its raw values and its coded form, a single string such as `"1.7b"`, do not change.
-  A `switch` over it needs a `default`, or compare the values instead.
-- More cases can be added to `SpeechAnalyzer.State`, `SpeakerDiarizer.ReportingOption`,
-  `SpeechRecognitionRequest`, and the `Assets` enums of `ParakeetSpeechModel`,
-  `QwenSpeechModel`, `CohereSpeechModel`, and `SortformerDiarizationModel`.
-  A `switch` over one of them needs an `@unknown default`.
-- The default `attributeOptions` of `SpeechRecognitionCapabilities.Transcription`
-  and `SpeechRecognitionCapabilities.Dictation` is now `[]` instead of `[.audioTimeRange]`.
-  A provider that reports word times must state `attributeOptions: [.audioTimeRange]`.
-  Otherwise, when the analyzer prepares the module,
-  it rejects a request for `.audioTimeRange` before the executor's `prepare(_:)`
-  with an error of the kind `unsupportedConfiguration`.
+- `SpeechRecognitionError` is a struct with `kind`, `message`, and `underlyingError`,
+  so match `error.kind` instead of the enum's cases.
+- Errors from Speech, from your input sequence, and from custom models
+  arrive unchanged instead of wrapped in a `backendFailure` error.
+  The built-in Core ML models still report a Core ML failure as `backendFailure`.
+- A built-in executor that you call directly throws a Core ML failure as `backendFailure`
+  instead of Core ML's own error.
+- An audio converter error is `invalidAudio` instead of `backendFailure`.
+- A cancelled installation whose download stops with `URLError(.cancelled)`
+  throws `CancellationError` instead of `backendFailure`.
+- `SystemSpeechModel.assetInstallationRequest(supporting:)` passes on Speech's result
+  for an unsupported locale instead of throwing an `unsupportedLanguage` error.
+- `AssetInventory.Status` has the case order of OS 27, with `downloading` before `supported`,
+  and no raw value, so `status >= .downloading` is now true for `.supported`.
+- `AssetInventory.status(forModules:)` returns `.downloading` instead of `.supported`
+  for a mix of supported and downloading modules,
+  except that Speech still combines the states of Apple-backed modules.
+- `setModules(_:)` throws `missingAssets` when it adds an Apple-backed module without assets
+  to an analyzer that has prepared its Apple-backed modules.
+- `SpeechRecognitionAvailability` has the two cases `available` and `unavailable(reason)`,
+  and `SpeechRecognitionModel` no longer has `availability()` or `assetInstallationRequest()`.
+- An `unavailable` result from `availability(for:)` now stops preparation
+  before the executor's `prepare(_:)`, so report `available`
+  for assets that only improve a request and for a model load that preparation can wait for.
+- Executors implement only `prepare(_:)`,
+  without `prepare(request:format:context:)` or `prepare(request:format:)`.
+- A pending finish stops waiting for the modules' finish work
+  when the session is cancelled or fails, while a module can still be stopping.
+  Cancelling the task that awaits a finish during module finish work now cancels the session.
+- The Core ML models take Core ML's `MLComputeUnits` instead of their own `ComputeUnits` enum,
+  so overloads that differ only in that type no longer compile.
+- A `switch` over `SpeechAnalyzer.State`, `SpeakerDiarizer.ReportingOption`,
+  `SpeechRecognitionRequest`, `SpeechRecognitionAvailability.UnavailableReason`,
+  `AssetInventory.Status`, or an `Assets` enum needs an `@unknown default`,
+  and `QwenSpeechModel.Variant` is a struct.
+- `SpeechRecognitionCapabilities` excludes word times by default,
+  so a provider that reports them must state `attributeOptions: [.audioTimeRange]`.
+- `hear status` prints a line such as `available; assets installed` instead of `ready`,
+  fails for an option that the model does not support,
+  and `--diarizer-compute-units` requires `--diarize`.
+- Swift 6.3 is the minimum Swift version.
 
 ## Command-line tool
 

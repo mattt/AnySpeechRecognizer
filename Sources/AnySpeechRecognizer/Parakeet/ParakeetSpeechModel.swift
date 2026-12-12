@@ -15,7 +15,7 @@ import Speech
 /// Built-in assets install on demand.
 /// Every request needs the 15-second encoder, decoder, joint, and vocabulary.
 /// Requests for volatile or fast results also use a shorter-window live encoder,
-/// which ``AssetInventory`` installs for modules with those options.
+/// which ``AssetInventory-enum`` installs for modules with those options.
 /// Until the live encoder is installed and verified, those requests run with the
 /// 15-second encoder instead.
 ///
@@ -75,7 +75,7 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
     /// More sources can be added, so a `switch` over them needs an `@unknown default`.
     @nonexhaustive
     public enum Assets: Sendable, Hashable {
-        /// The variant's pinned files, installed with ``AssetInventory``
+        /// The variant's pinned files, installed with ``AssetInventory-enum``
         /// into the Hugging Face cache and loaded from there.
         /// The live encoder installs only for modules that request volatile or fast results.
         case builtIn

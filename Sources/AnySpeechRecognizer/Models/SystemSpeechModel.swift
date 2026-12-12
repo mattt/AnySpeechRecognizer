@@ -6,7 +6,7 @@ import Speech
 /// Immutable configuration for Apple's OS-managed speech models.
 ///
 /// Modules with this model run on Apple's native analyzer.
-/// All Apple-backed modules in one ``SpeechAnalyzer`` share one native analyzer,
+/// All Apple-backed modules in one ``SpeechAnalyzer-15uy6`` share one native analyzer,
 /// so native behavior across modules is preserved.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
