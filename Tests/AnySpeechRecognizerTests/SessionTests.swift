@@ -53,7 +53,7 @@ import Testing
     #expect(await analyzer.state == .finished)
 }
 
-@Test func unsupportedOptionsFailBeforeReading() async throws {
+@Test func unsupportedOptionsFailBeforePreparation() async throws {
     let (url, file) = try audioFile()
     defer { try? FileManager.default.removeItem(at: url) }
     let configurations =

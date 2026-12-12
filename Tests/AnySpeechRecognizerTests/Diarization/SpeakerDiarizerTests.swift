@@ -89,7 +89,7 @@ private let tones = toneSamples(duration: 12, low: [(0.5, 4), (8, 11)], high: [(
     }
 }
 
-@Test func unsupportedOptionsAndMissingAssetsFailBeforeReading() async throws {
+@Test func unsupportedOptionsAndMissingAssetsFailBeforePreparation() async throws {
     let (url, file) = try audioFile()
     defer { try? FileManager.default.removeItem(at: url) }
     var models: [(FakeDiarizationModel, Set<SpeakerDiarizer.ReportingOption>)] = []

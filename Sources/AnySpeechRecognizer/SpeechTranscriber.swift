@@ -69,7 +69,7 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
 
     /// Creates a transcriber with an explicit recognition provider.
     /// Construction does not load or download assets.
-    /// Options the provider does not support fail before audio is consumed.
+    /// Options the provider does not support fail before the provider prepares or analyzes audio.
     ///
     /// - Note: This API is exclusive to AnySpeechRecognizer
     ///   and using it means your code is no longer drop-in compatible

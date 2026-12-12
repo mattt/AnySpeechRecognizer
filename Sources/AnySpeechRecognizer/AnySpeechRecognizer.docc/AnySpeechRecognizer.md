@@ -28,7 +28,7 @@ then finalize the analyzer to close result delivery.
 ``SpeakerDiarizer``, which is exclusive to AnySpeechRecognizer,
 identifies speakers on the same timeline as a transcriber.
 
-Unsupported configuration fails before input is consumed.
+Unsupported configuration fails before the provider prepares or analyzes audio.
 If input or result consumption stops early, call
 ``SpeechAnalyzer-15uy6/cancelAndFinishNow()`` and wait for cleanup.
 

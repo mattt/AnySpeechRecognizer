@@ -27,7 +27,7 @@ private func wordTimeModules(
     ]
 }
 
-@Test func defaultCapabilitiesRejectWordTimesBeforeReading() async throws {
+@Test func defaultCapabilitiesRejectWordTimesBeforePreparation() async throws {
     let capabilities = SpeechRecognitionCapabilities(transcription: .init(), dictation: .init())
     for (executor, module) in wordTimeModules(capabilities) {
         let (url, file) = try audioFile()

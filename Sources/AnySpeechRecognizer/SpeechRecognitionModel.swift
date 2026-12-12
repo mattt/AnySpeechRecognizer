@@ -391,7 +391,7 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 }
 
 /// The modules, options, and input modes a provider supports.
-/// Requests for anything else fail before audio is consumed.
+/// Requests for anything else fail before the provider prepares or analyzes audio.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
