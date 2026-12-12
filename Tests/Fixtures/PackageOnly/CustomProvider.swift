@@ -16,18 +16,10 @@ struct ExampleModel: SpeechRecognitionModel {
 
     var weightsInstalled: Bool { FileManager.default.fileExists(atPath: weights.path) }
 
-    func availability() async -> SpeechRecognitionAvailability {
-        weightsInstalled ? .ready : .missingAssets
-    }
-
     func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        weightsInstalled ? .ready : .missingAssets
-    }
-
-    func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
-        weightsInstalled ? .installed : .supported
+        weightsInstalled ? .available : .unavailable(.assetsNotInstalled)
     }
 
     func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])

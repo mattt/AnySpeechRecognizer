@@ -70,7 +70,7 @@ struct QwenAssetTests {
                 store: store
             )
             let transcriber = SpeechTranscriber(model: model)
-            #expect(await model.availability() == .missingAssets)
+            #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
             #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
 
             let request = try #require(
@@ -78,9 +78,9 @@ struct QwenAssetTests {
             )
             try await request.downloadAndInstall()
 
-            #expect(await model.availability() == .ready)
+            #expect(await model.availability(for: .transcription(.init())) == .available)
             #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
-            #expect(try await model.assetInstallationRequest() == nil)
+            #expect(try await model.assetInstallationRequest(supporting: [.transcription(.init())]) == nil)
             let directory = try #require(model.directory)
             #expect(directory == store.directory(for: manifest))
             for path in Self.files.keys {
@@ -106,9 +106,9 @@ struct QwenAssetTests {
                 store: StubModelServer(files: [:]).makeStore(root: root)
             )
             #expect(model.directory == nil)
-            #expect(await model.availability() == .missingAssets)
+            #expect(await model.availability(for: .transcription(.init())) == .unavailable(.assetsNotInstalled))
             await #expect(throws: SpeechRecognitionError.self) {
-                _ = try await model.assetInstallationRequest()
+                _ = try await model.assetInstallationRequest(supporting: [.transcription(.init())])
             }
             let executor = QwenExecutor(model: model)
             await #expect(throws: SpeechRecognitionError.self) {

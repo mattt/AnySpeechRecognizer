@@ -702,8 +702,8 @@ struct OpenAISpeechModelTests {
         let server = OpenAIStubServer()
         let model = model(server)
         let transcription = SpeechRecognitionRequest.transcription(.init(attributeOptions: [.audioTimeRange]))
-        #expect(await model.availability(for: transcription) == .ready)
-        #expect(await model.availability() == .ready)
+        #expect(await model.availability(for: transcription) == .available)
+        #expect(await model.availability(for: .transcription(.init())) == .available)
         #expect(await model.assetStatus(for: transcription) == .installed)
         #expect(
             await model.assetStatus(for: .transcription(.init(reportingOptions: [.volatileResults]))) == .unsupported

@@ -6,6 +6,47 @@ import Speech
 /// Immutable recognition configuration that creates an executor for each module in a session.
 /// Construction and status queries must not load models or start downloads.
 ///
+/// ## Availability
+///
+/// Before the analyzer prepares an executor,
+/// it validates the module's request against ``capabilities``
+/// and calls ``availability(for:)``.
+/// When the model reports ``SpeechRecognitionAvailability/unavailable(_:)``,
+/// the analyzer throws a ``SpeechRecognitionError`` and does not prepare the executor:
+///
+/// - ``SpeechRecognitionAvailability/UnavailableReason/assetsNotInstalled``
+///   and ``SpeechRecognitionAvailability/UnavailableReason/assetsInstalling``
+///   give the kind ``SpeechRecognitionError/Kind/missingAssets``.
+///   While assets install, await the installation request's
+///   ``AssetInstallationRequest/downloadAndInstall()`` before analysis.
+/// - ``SpeechRecognitionAvailability/UnavailableReason/unsupportedHardware``
+///   gives the kind ``SpeechRecognitionError/Kind/unavailableProvider``.
+/// - ``SpeechRecognitionAvailability/UnavailableReason/unsupportedLanguage``
+///   gives the kind ``SpeechRecognitionError/Kind/unsupportedLanguage``.
+///
+/// ``assetStatus(for:)`` reports how complete the asset installation is,
+/// and ``assetInstallationRequest(supporting:)`` creates the request that installs assets.
+///
+/// ## Migration from version 0.3
+///
+/// Version 0.4 removes the requirements `availability()` and `assetInstallationRequest()`.
+/// A provider that still implements them compiles, but nothing calls them:
+///
+/// - A provider that implemented only `assetInstallationRequest()`
+///   must implement ``assetInstallationRequest(supporting:)``,
+///   or ``AssetInventory`` never installs its assets.
+/// - A provider that implemented only `availability()`
+///   must implement ``availability(for:)``,
+///   or analysis starts without its assets.
+///
+/// ``SpeechRecognitionAvailability`` now has the cases
+/// ``SpeechRecognitionAvailability/available``
+/// and ``SpeechRecognitionAvailability/unavailable(_:)``.
+/// Replace `.ready` with `.available`, `.missingAssets` with `.unavailable(.assetsNotInstalled)`,
+/// `.preparing` with `.unavailable(.assetsInstalling)`,
+/// and `.unsupportedHardware` and `.unsupportedLanguage`
+/// with `.unavailable` and the reason of the same name.
+///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
@@ -19,52 +60,33 @@ public protocol SpeechRecognitionModel: Sendable {
     /// The audio formats the executor accepts for a request, in order of preference.
     /// The analyzer converts input to the first format unless the source already matches one.
     func compatibleAudioFormats(for request: SpeechRecognitionRequest) async -> [AVAudioFormat]
-    /// Checks hardware, language, and the local assets that every request needs,
-    /// without downloading.
+    /// Reports whether analysis of one request can start now, without downloading.
     ///
-    /// Version 0.4.0 removes this requirement,
-    /// and nothing calls an implementation that remains.
-    /// A provider should implement ``availability(for:)``, ``assetStatus(for:)``,
-    /// and ``assetInstallationRequest(supporting:)``.
-    /// Until then, it should also report missing assets that every request needs from this method,
-    /// because analysis can start without them when this method reports
-    /// ``SpeechRecognitionAvailability/ready``, as it does by default.
-    func availability() async -> SpeechRecognitionAvailability
-    /// Checks hardware, language, and the local assets that one request uses,
-    /// without downloading.
-    ///
-    /// Analyzer preparation calls this method.
-    /// A model can report ``SpeechRecognitionAvailability/missingAssets`` for assets that
-    /// only improve a request; analysis still proceeds when ``availability()``
-    /// reports ``SpeechRecognitionAvailability/ready``, and the executor runs without them.
-    /// In version 0.4.0, this method reports whether analysis of the request can start now,
-    /// and assets that only improve the request do not affect it.
-    /// The default implementation returns ``availability()``.
+    /// Before it prepares the executor, the analyzer validates the request
+    /// against ``capabilities`` and calls this method.
+    /// When this method reports ``SpeechRecognitionAvailability/unavailable(_:)``,
+    /// the analyzer throws a ``SpeechRecognitionError`` and does not prepare the executor.
+    /// Report ``SpeechRecognitionAvailability/available`` when the assets that the request needs
+    /// are installed, even if assets that only improve the request are not;
+    /// ``assetStatus(for:)`` reports those.
+    /// The default implementation returns ``SpeechRecognitionAvailability/available``.
     /// - Parameter request: A module's request.
     func availability(for request: SpeechRecognitionRequest) async -> SpeechRecognitionAvailability
     /// Reports how complete the asset installation for one request is, without downloading.
     ///
     /// ``AssetInventory/status(forModules:)`` calls this method.
     /// The status includes assets that only improve the request,
-    /// so it can be ``AssetInventory/Status/supported`` while analysis can start.
-    /// In version 0.4.0, this method is the only source of asset status,
-    /// and ``availability(for:)`` reports only whether analysis can start.
+    /// so it can be ``AssetInventory/Status/supported``
+    /// while ``availability(for:)`` reports ``SpeechRecognitionAvailability/available``.
     /// The default implementation maps ``availability(for:)``:
-    /// ``SpeechRecognitionAvailability/ready`` to ``AssetInventory/Status/installed``,
-    /// ``SpeechRecognitionAvailability/missingAssets`` to ``AssetInventory/Status/supported``,
-    /// ``SpeechRecognitionAvailability/preparing`` to ``AssetInventory/Status/downloading``,
-    /// and the unsupported cases to ``AssetInventory/Status/unsupported``.
+    /// ``SpeechRecognitionAvailability/available`` to ``AssetInventory/Status/installed``,
+    /// ``SpeechRecognitionAvailability/UnavailableReason/assetsNotInstalled``
+    /// to ``AssetInventory/Status/supported``,
+    /// ``SpeechRecognitionAvailability/UnavailableReason/assetsInstalling``
+    /// to ``AssetInventory/Status/downloading``,
+    /// and any other reason to ``AssetInventory/Status/unsupported``.
     /// - Parameter request: A module's request.
     func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status
-    /// Creates an explicit installation request for the assets that every request needs,
-    /// or returns `nil` when they exist.
-    /// The returned request performs network work only when its download method is called.
-    ///
-    /// Version 0.4.0 removes this requirement,
-    /// and nothing calls an implementation that remains.
-    /// A provider should implement ``availability(for:)``, ``assetStatus(for:)``,
-    /// and ``assetInstallationRequest(supporting:)`` instead.
-    func assetInstallationRequest() async throws -> AssetInstallationRequest?
     /// Creates one explicit installation request for the assets that a set of requests use,
     /// or returns `nil` when they exist.
     ///
@@ -72,7 +94,7 @@ public protocol SpeechRecognitionModel: Sendable {
     /// for each model, with the requests of every module that uses the model,
     /// so that assets the requests share install once.
     /// The returned request performs network work only when its download method is called.
-    /// The default implementation returns ``assetInstallationRequest()``.
+    /// The default implementation returns `nil`.
     /// - Parameter requests: The requests of the modules that use this model.
     func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest]) async throws
         -> AssetInstallationRequest?
@@ -325,24 +347,24 @@ public enum SpeechRecognitionRequest: Sendable, Hashable {
     }
 }
 
-/// The hardware, language, and local asset state of a model.
+/// Whether a model can start analysis of a request now.
+///
+/// The cases have the same names as AnyLanguageModel's `Availability`.
+/// ``available`` means that analysis of the request can start.
+/// It does not mean that every asset is installed:
+/// a model can start without assets that only improve a request.
+/// ``SpeechRecognitionModel/assetStatus(for:)`` reports how complete the installation is.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
 public enum SpeechRecognitionAvailability: Sendable, Hashable {
-    /// The model can prepare local resources.
-    case ready
-    /// Assets must be installed explicitly.
-    case missingAssets
-    /// An installation or shared model load is in progress.
-    case preparing
-    /// The device cannot run this provider.
-    case unsupportedHardware
-    /// The selected locale is unsupported.
-    case unsupportedLanguage
+    /// Analysis of the request can start.
+    case available
+    /// Analysis of the request cannot start.
+    case unavailable(UnavailableReason)
 
-    /// Why a model is not ready. More reasons can be added,
+    /// Why analysis of a request cannot start. More reasons can be added,
     /// so a `switch` over them needs an `@unknown default`.
     #if hasAttribute(nonexhaustive)
         @nonexhaustive
@@ -350,7 +372,7 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
     public enum UnavailableReason: Sendable, Hashable {
         /// Assets must be installed explicitly.
         case assetsNotInstalled
-        /// An installation or shared model load is in progress.
+        /// An installation of the assets is in progress.
         case assetsInstalling
         /// The device cannot run this provider.
         case unsupportedHardware
@@ -358,17 +380,14 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
         case unsupportedLanguage
     }
 
-    /// A Boolean value that indicates whether the model is ready.
-    public var isAvailable: Bool { self == .ready }
+    /// A Boolean value that indicates whether analysis of the request can start.
+    public var isAvailable: Bool { self == .available }
 
-    /// Why the model is not ready, or `nil` when it is ready.
+    /// Why analysis of the request cannot start, or `nil` when it can.
     public var unavailableReason: UnavailableReason? {
         switch self {
-        case .ready: nil
-        case .missingAssets: .assetsNotInstalled
-        case .preparing: .assetsInstalling
-        case .unsupportedHardware: .unsupportedHardware
-        case .unsupportedLanguage: .unsupportedLanguage
+        case .available: nil
+        case .unavailable(let reason): reason
         }
     }
 }
@@ -850,22 +869,20 @@ extension SpeechRecognitionModel {
     {
         [AudioFormats.monoFloat16k]
     }
-    public func availability() async -> SpeechRecognitionAvailability { .ready }
     public func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        await availability()
+        .available
     }
     public func assetStatus(for request: SpeechRecognitionRequest) async
         -> AssetInventory.Status
     {
         AssetInventory.Status(await availability(for: request))
     }
-    public func assetInstallationRequest() async throws -> AssetInstallationRequest? { nil }
     public func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
         async throws -> AssetInstallationRequest?
     {
-        try await assetInstallationRequest()
+        nil
     }
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
         .init(

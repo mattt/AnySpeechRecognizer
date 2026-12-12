@@ -198,30 +198,34 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
         return manifest.parts.filter { $0 == .base || live }
     }
 
-    /// Reports the base assets, which every request needs.
-    public func availability() async -> SpeechRecognitionAvailability {
+    /// Reports whether the verified base assets, which every request needs, are installed.
+    ///
+    /// A request for volatile or fast results is available without the live encoder,
+    /// because the executor then uses the 15-second encoder.
+    /// An installation of only the live encoder does not make the model unavailable.
+    public func availability(for request: SpeechRecognitionRequest) async
+        -> SpeechRecognitionAvailability
+    {
         availability(of: [.base])
     }
 
     /// Reports the base assets, and for volatile or fast results also the live encoder.
     /// A staged directory reports only the base, because its live encoder is optional.
-    public func availability(for request: SpeechRecognitionRequest) async
-        -> SpeechRecognitionAvailability
-    {
-        availability(of: parts(for: [request]))
+    public func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
+        AssetInventory.Status(availability(of: parts(for: [request])))
     }
 
     private func availability(of parts: [Part]) -> SpeechRecognitionAvailability {
         #if !arch(arm64)
-            return .unsupportedHardware
+            return .unavailable(.unsupportedHardware)
         #else
             switch assets {
             case .builtIn:
                 if parts.contains(where: { store.isInstalling(manifest, part: $0) }) {
-                    return .preparing
+                    return .unavailable(.assetsInstalling)
                 }
                 return parts.allSatisfy { store.status(of: manifest, part: $0) == .installed }
-                    ? .ready : .missingAssets
+                    ? .available : .unavailable(.assetsNotInstalled)
             case .directory(let url):
                 let components = manifest.components
                 let required = [components.decoder, components.joint, components.vocabulary]
@@ -230,14 +234,9 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
                     FileManager.default.fileExists(atPath: url.appending(path: name).path)
                 }
                 return required.allSatisfy(exists) && encoders.contains(where: exists)
-                    ? .ready : .missingAssets
+                    ? .available : .unavailable(.assetsNotInstalled)
             }
         #endif
-    }
-
-    /// Creates a request that installs the base assets.
-    public func assetInstallationRequest() async throws -> AssetInstallationRequest? {
-        try installationRequest(for: [.base])
     }
 
     /// Creates one request that installs the base assets, and the live encoder when any
@@ -251,8 +250,8 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
 
     private func installationRequest(for parts: [Part]) throws -> AssetInstallationRequest? {
         switch availability(of: parts) {
-        case .ready: return nil
-        case .unsupportedHardware:
+        case .available: return nil
+        case .unavailable(.unsupportedHardware):
             throw SpeechRecognitionError.unavailableProvider(
                 "The Parakeet runtime requires Apple silicon."
             )

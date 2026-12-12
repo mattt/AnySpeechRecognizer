@@ -328,16 +328,14 @@ struct CohereSpeechModelTests {
     @Test func reportsStagedAssets() async throws {
         try await withStagedFiles(Self.files) { directory in
             let model = CohereSpeechModel(assets: .directory(directory))
-            #expect(await model.availability() == .ready)
-            #expect(await model.availability(for: Self.request) == .ready)
+            #expect(await model.availability(for: Self.request) == .available)
             #expect(await model.assetStatus(for: Self.request) == .installed)
             let installation = try await model.assetInstallationRequest(supporting: [Self.request])
             #expect(installation == nil)
         }
         try await withStagedFiles(Array(Self.files.dropLast())) { directory in
             let model = CohereSpeechModel(assets: .directory(directory))
-            #expect(await model.availability() == .missingAssets)
-            #expect(await model.availability(for: Self.request) == .missingAssets)
+            #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
             #expect(await model.assetStatus(for: Self.request) == .supported)
             await #expect(throws: SpeechRecognitionError.self) {
                 _ = try await model.assetInstallationRequest(supporting: [Self.request])
@@ -353,12 +351,12 @@ struct CohereSpeechModelTests {
                 language: Locale.Language(identifier: "de-AT")
             )
             #expect(german.languageCode == "de")
-            #expect(await german.availability() == .ready)
+            #expect(await german.availability(for: Self.request) == .available)
             let swedish = CohereSpeechModel(
                 assets: .directory(directory),
                 language: Locale.Language(identifier: "sv")
             )
-            #expect(await swedish.availability(for: Self.request) == .unsupportedLanguage)
+            #expect(await swedish.availability(for: Self.request) == .unavailable(.unsupportedLanguage))
             #expect(await swedish.assetStatus(for: Self.request) == .unsupported)
         }
         #expect(CohereSpeechModel().languageCode == nil)
@@ -384,7 +382,7 @@ struct CohereSpeechModelTests {
             store: .shared
         )
         #expect(model.directory == nil)
-        #expect(await model.availability(for: Self.request) == .missingAssets)
+        #expect(await model.availability(for: Self.request) == .unavailable(.assetsNotInstalled))
         let transcriber = SpeechTranscriber(model: model)
         #expect(await AssetInventory.status(forModules: [transcriber]) == .supported)
         await #expect(throws: SpeechRecognitionError.self) {
@@ -441,7 +439,7 @@ struct CohereSpeechModelTests {
             )
             try await request.downloadAndInstall()
             #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
-            #expect(await model.availability(for: Self.request) == .ready)
+            #expect(await model.availability(for: Self.request) == .available)
             #expect(model.attribution == "Test fixture.")
         }
         files["tokenizers.json"] = nil

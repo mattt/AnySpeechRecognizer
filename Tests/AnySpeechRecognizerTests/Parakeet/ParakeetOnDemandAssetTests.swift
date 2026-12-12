@@ -157,16 +157,16 @@ struct ParakeetOnDemandAssetTests {
                 )
                 #expect(await model.assetStatus(for: request) == .supported)
             }
-            #expect(await model.availability() == .ready)
-            #expect(await model.availability(for: .transcription(.init())) == .ready)
-            #expect(
-                await model.availability(
-                    for: .transcription(.init(reportingOptions: [.fastResults]))
+            // Analysis of every request can start without the live encoder.
+            #expect(await model.availability(for: .transcription(.init())) == .available)
+            for option in [SpeechTranscriber.ReportingOption.volatileResults, .fastResults] {
+                let request = SpeechRecognitionRequest.transcription(
+                    .init(reportingOptions: [option])
                 )
-                    == .missingAssets
-            )
+                #expect(await model.availability(for: request) == .available)
+            }
             #expect(try await AssetInventory.assetInstallationRequest(supporting: [file]) == nil)
-            #expect(try await model.assetInstallationRequest() == nil)
+            #expect(try await model.assetInstallationRequest(supporting: [.transcription(.init())]) == nil)
             // Status checks make no requests.
             #expect(server.requests.count == requests)
 
@@ -222,7 +222,7 @@ struct ParakeetOnDemandAssetTests {
             let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
             let model = makeModel(server.makeStore(root: root))
             let live = transcriber(model, [.volatileResults])
-            let first = try #require(try await model.assetInstallationRequest())
+            let first = try #require(try await model.assetInstallationRequest(supporting: [.transcription(.init())]))
             let second = try #require(
                 try await model.assetInstallationRequest(supporting: [.transcription(.init())])
             )

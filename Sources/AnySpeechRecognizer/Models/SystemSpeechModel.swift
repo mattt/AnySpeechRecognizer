@@ -57,38 +57,44 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
         await nativeModule(for: request).availableCompatibleAudioFormats
     }
 
-    public func availability() async -> SpeechRecognitionAvailability {
-        guard Speech.SpeechTranscriber.isAvailable else { return .unsupportedHardware }
+    public func availability(for request: SpeechRecognitionRequest) async
+        -> SpeechRecognitionAvailability
+    {
+        guard Speech.SpeechTranscriber.isAvailable else { return .unavailable(.unsupportedHardware) }
         guard await Speech.SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil else {
-            return .unsupportedLanguage
+            return .unavailable(.unsupportedLanguage)
         }
-        let module = Speech.SpeechTranscriber(locale: locale, preset: .transcription)
-        return Self.availability(await Speech.AssetInventory.status(forModules: [module]))
+        return Self.availability(
+            await Speech.AssetInventory.status(forModules: [nativeModule(for: request)])
+        )
     }
 
     static func availability(_ status: Speech.AssetInventory.Status)
         -> SpeechRecognitionAvailability
     {
         switch status {
-        case .installed: .ready
-        case .downloading: .preparing
-        case .supported: .missingAssets
-        case .unsupported: .unsupportedLanguage
-        @unknown default: .unsupportedHardware
+        case .installed: .available
+        case .downloading: .unavailable(.assetsInstalling)
+        case .supported: .unavailable(.assetsNotInstalled)
+        case .unsupported: .unavailable(.unsupportedLanguage)
+        @unknown default: .unavailable(.unsupportedHardware)
         }
     }
 
-    public func assetInstallationRequest() async throws -> AssetInstallationRequest? {
+    public func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
+        async throws -> AssetInstallationRequest?
+    {
         guard Speech.SpeechTranscriber.isAvailable else {
             throw SpeechRecognitionError.unavailableProvider(
                 "Apple Speech is unavailable on this device."
             )
         }
-        let module = Speech.SpeechTranscriber(locale: locale, preset: .transcription)
+        let modules = requests.map(nativeModule(for:))
         guard
-            let request = try await Speech.AssetInventory.assetInstallationRequest(supporting: [
-                module
-            ])
+            !modules.isEmpty,
+            let request = try await Speech.AssetInventory.assetInstallationRequest(
+                supporting: modules
+            )
         else { return nil }
         return AssetInstallationRequest(native: request)
     }

@@ -12,6 +12,11 @@ or with a ``SpeechRecognitionModel`` such as ``ParakeetSpeechModel``.
 ``OpenAISpeechModel`` sends audio to a server with OpenAI's transcription API.
 Use ``AssetInventory-enum`` to install assets explicitly;
 analysis never downloads.
+A model's ``SpeechRecognitionModel/availability(for:)`` reports whether analysis of a request
+can start: ``SpeechRecognitionAvailability/available``,
+or ``SpeechRecognitionAvailability/unavailable(_:)`` with a reason.
+For an unavailable request, preparation throws a ``SpeechRecognitionError``
+before the model loads anything.
 Consume each module's results while ``SpeechAnalyzer-15uy6`` reads a file or live input,
 then finalize the analyzer to close result delivery.
 

@@ -44,7 +44,7 @@ struct QwenAnalyzer {
     }
 
     @Test func fileTextMatchesTheRecognizer() async throws {
-        #expect(await model.availability() == .ready)
+        #expect(await model.availability(for: .transcription(.init())) == .available)
         let transcriber = SpeechTranscriber(model: model)
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         async let results = collect(transcriber)

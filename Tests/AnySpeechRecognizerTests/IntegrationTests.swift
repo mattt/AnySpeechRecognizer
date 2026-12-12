@@ -16,7 +16,9 @@ struct AppleIntegration {
 
     init() async throws {
         if ProcessInfo.processInfo.environment["ANYSPEECH_INSTALL_ASSETS"] == "1",
-            let request = try await SystemSpeechModel(locale: locale).assetInstallationRequest()
+            let request = try await SystemSpeechModel(locale: locale).assetInstallationRequest(supporting: [
+                .transcription(.init())
+            ])
         {
             try await request.downloadAndInstall()
         }

@@ -227,38 +227,28 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     public func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        await availability()
+        fileAvailability()
     }
 
-    /// Reports the language, and the installed or staged files without reading their contents.
-    public func availability() async -> SpeechRecognitionAvailability {
+    private func fileAvailability() -> SpeechRecognitionAvailability {
         #if !arch(arm64)
-            return .unsupportedHardware
+            return .unavailable(.unsupportedHardware)
         #else
             if let languageCode, !Self.supportedLanguageCodes.contains(languageCode) {
-                return .unsupportedLanguage
+                return .unavailable(.unsupportedLanguage)
             }
             switch assets {
             case .builtIn:
-                guard let manifest else { return .missingAssets }
-                if store.isInstalling(manifest) { return .preparing }
-                return store.status(of: manifest) == .installed ? .ready : .missingAssets
+                guard let manifest else { return .unavailable(.assetsNotInstalled) }
+                if store.isInstalling(manifest) { return .unavailable(.assetsInstalling) }
+                return store.status(of: manifest) == .installed
+                    ? .available : .unavailable(.assetsNotInstalled)
             case .directory(let url):
                 return CohereModelManifest.components.allSatisfy {
                     FileManager.default.fileExists(atPath: url.appending(path: $0).path)
-                } ? .ready : .missingAssets
+                } ? .available : .unavailable(.assetsNotInstalled)
             }
         #endif
-    }
-
-    /// Reports how complete the installation of the variant's files is.
-    public func assetStatus(for request: SpeechRecognitionRequest) async -> AssetInventory.Status {
-        switch await availability(for: request) {
-        case .ready: .installed
-        case .preparing: .downloading
-        case .missingAssets: .supported
-        case .unsupportedHardware, .unsupportedLanguage: .unsupported
-        }
     }
 
     /// Creates a request that installs the pinned files, which every request uses,
@@ -268,21 +258,13 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
     public func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
         async throws -> AssetInstallationRequest?
     {
-        try await assetInstallationRequest()
-    }
-
-    /// Creates a request that installs the pinned files, or returns `nil` when they are
-    /// installed or staged.
-    /// Throws for a staged directory without the files, and for built-in assets of a variant
-    /// that the package does not pin.
-    public func assetInstallationRequest() async throws -> AssetInstallationRequest? {
-        switch await availability() {
-        case .ready: return nil
-        case .unsupportedHardware:
+        switch fileAvailability() {
+        case .available: return nil
+        case .unavailable(.unsupportedHardware):
             throw SpeechRecognitionError.unavailableProvider(
                 "The Cohere Transcribe runtime requires Apple silicon."
             )
-        case .unsupportedLanguage:
+        case .unavailable(.unsupportedLanguage):
             throw SpeechRecognitionError.unsupportedLanguage(
                 "Cohere Transcribe does not support the language \(languageCode ?? "")."
             )
