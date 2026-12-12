@@ -44,6 +44,8 @@ struct FakeModel: SpeechRecognitionModel {
 /// Emits scripted results once it has pulled audio through each result's end.
 actor FakeExecutor: SpeechRecognitionExecutor {
     let prepareEntered = Gate()
+    /// Opens when the analyzer first cancels the executor.
+    let cancelEntered = Gate()
     let analyzeEntered = Gate()
     let finalizeEntered = Gate()
     let prepareGate: Gate?
@@ -143,6 +145,7 @@ actor FakeExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelCount += 1
+        await cancelEntered.open()
         if cancelCount == 1 { await cancelGate?.wait() }
         await prepareGate?.open()
         await analyzeGate?.open()

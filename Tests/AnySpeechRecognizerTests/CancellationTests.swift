@@ -308,6 +308,10 @@ private struct GatedAvailabilityModel: SpeechRecognitionModel {
     let input = Task { try await analyzer.analyzeSequence(from: file) }
     await model.entered.wait()
     input.cancel()
+    // The input's cancellation cleans up the session in another task.
+    // That cleanup cancels the preparation before it cancels the executor,
+    // so the check stays waiting until the preparation is cancelled.
+    await executor.cancelEntered.wait()
     await model.gate.open()
     await #expect(throws: CancellationError.self) { try await input.value }
     #expect(await executor.prepareCount == 0)
