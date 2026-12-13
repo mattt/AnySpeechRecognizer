@@ -48,7 +48,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.3.0")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.4.0")
 ```
 
 The package uses
