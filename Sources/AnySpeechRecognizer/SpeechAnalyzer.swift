@@ -135,7 +135,7 @@ public final actor SpeechAnalyzer {
     /// and the module's results end with a ``SpeechRecognitionError``
     /// of the kind ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
     /// If binding the modules fails first, for example because a module appears twice,
-    /// the results end with the binding error instead.
+    /// the results of the modules that this analyzer attached end with the binding error instead.
     /// - Parameters:
     ///   - inputSequence: Audio with optional explicit start times.
     ///   - modules: Package modules.
