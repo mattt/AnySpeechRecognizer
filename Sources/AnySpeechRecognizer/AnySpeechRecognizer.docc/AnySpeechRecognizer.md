@@ -36,10 +36,12 @@ If the module is not prepared when an input operation starts
 and it requests an option that the capabilities exclude,
 the operation fails before it reads input, also when the input is empty.
 Preparation checks the request again before the executor's `prepare(_:)`.
-An unavailable model, missing assets, and other configuration that a provider rejects
+An unavailable model, missing required assets, and other configuration that a provider rejects
 in its own preparation, such as an out-of-range value, fail when the analyzer prepares the module.
 If you do not call ``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)``,
 the session's first preparation happens at its first buffer.
+Callers who need these errors before any input can call
+``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)`` first.
 After that, ``SpeechAnalyzer-15uy6/setModules(_:)`` prepares an added module
 during the change.
 If input or result consumption stops early, call

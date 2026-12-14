@@ -520,7 +520,7 @@ public final actor SpeechAnalyzer {
     ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
     ///   that its model's declared capabilities exclude.
     ///   An option that only the model's executor rejects fails later,
-    ///   when the analyzer prepares the module, after this method has returned.
+    ///   if the analyzer prepares the module, after this method has returned.
     public func start<InputSequence: AsyncSequence & Sendable>(inputSequence: InputSequence)
         async throws where InputSequence.Element == AnalyzerInput
     {
@@ -537,7 +537,7 @@ public final actor SpeechAnalyzer {
     ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
     ///   that its model's declared capabilities exclude.
     ///   An option that only the model's executor rejects fails later,
-    ///   when the analyzer prepares the module, after this method has returned.
+    ///   if the analyzer prepares the module, after this method has returned.
     public func start(inputAudioFile audioFile: AVAudioFile, finishAfterFile: Bool = false)
         async throws
     {

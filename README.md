@@ -780,9 +780,10 @@ For `.unavailable`, it throws a `SpeechRecognitionError`
 and does not call the executor's `prepare(_:)`.
 Without a call to `prepareToAnalyze(in:)`,
 the session's first preparation happens at its first buffer,
-so for the modules that it prepares, an unavailable model, missing assets,
+so for the modules that it prepares, an unavailable model, missing required assets,
 and a configuration that only the executor's `prepare(_:)` rejects
 fail after the analyzer has read that buffer.
+Callers who need these errors before any input can call `prepareToAnalyze(in:)` first.
 After that, `setModules(_:)` prepares an added module during the change.
 The error's kind is `.missingAssets` for `.assetsNotInstalled` and `.assetsInstalling`,
 `.unavailableProvider` for `.unsupportedHardware`,
