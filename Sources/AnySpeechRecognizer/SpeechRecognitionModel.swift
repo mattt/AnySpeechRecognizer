@@ -75,8 +75,9 @@ public protocol SpeechRecognitionModel: Sendable {
     /// The modules, options, and input modes the model supports.
     ///
     /// When an input operation starts, the analyzer reads this property
-    /// for each module that uses the model and has no prepared engine,
-    /// and it reads the property again when it prepares the module,
+    /// for each module that has no prepared engine and runs the model's executor.
+    /// Modules on ``SystemSpeechModel`` use Apple's analyzer and skip this read.
+    /// The analyzer reads the property again when it prepares a module that runs the executor,
     /// so the getter must return quickly
     /// and must not load models or start downloads.
     var capabilities: SpeechRecognitionCapabilities { get }

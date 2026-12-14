@@ -783,8 +783,7 @@ the session's first preparation happens at its first buffer,
 so for the modules that it prepares, an unavailable model, missing assets,
 and a configuration that only the executor's `prepare(_:)` rejects
 fail after the analyzer has read that buffer.
-After that, `setModules(_:)` prepares an added module during the change,
-without waiting for another buffer.
+After that, `setModules(_:)` prepares an added module during the change.
 The error's kind is `.missingAssets` for `.assetsNotInstalled` and `.assetsInstalling`,
 `.unavailableProvider` for `.unsupportedHardware`,
 and `.unsupportedLanguage` for `.unsupportedLanguage`.

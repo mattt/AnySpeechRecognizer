@@ -87,6 +87,10 @@ public final actor SpeechAnalyzer {
     private var controls: Task<Void, Never>?
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
+    /// Whether an input operation holds the input slot, for tests.
+    var isInputReserved: Bool { inputActive }
+    /// Whether the analyzer holds an input task, for tests.
+    var hasInputTask: Bool { input.withLock { $0 != nil } }
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
     /// The last module change, which the next one waits for.
     private var moduleChange: Task<Void, any Error>?
@@ -165,7 +169,6 @@ public final actor SpeechAnalyzer {
                 failure = error
                 state = .failed
                 for binding in bindings { binding.finish(error, false) }
-                cleanup = Task {}
                 return
             }
         }
@@ -329,9 +332,9 @@ public final actor SpeechAnalyzer {
     }
 
     private func prepare(natural: AVAudioFormat?) async throws {
-        if let configurationError { throw await fail(configurationError) }
+        if let configurationError { throw fail(configurationError) }
         guard !bindings.isEmpty else {
-            throw await fail(
+            throw fail(
                 SpeechRecognitionError.unsupportedConfiguration(
                     "An analyzer requires at least one module."
                 )
@@ -346,7 +349,7 @@ public final actor SpeechAnalyzer {
             if state == .preparing { state = .configured }
             resumePreparationWaiters(throwing: nil)
         } catch {
-            throw await fail(error)
+            throw fail(error)
         }
     }
 
@@ -452,7 +455,7 @@ public final actor SpeechAnalyzer {
             do {
                 while let format = try await group.next() { formats.append(format) }
             } catch {
-                throw await fail(error)
+                throw fail(error)
             }
             return formats
         }
@@ -521,7 +524,7 @@ public final actor SpeechAnalyzer {
     public func start<InputSequence: AsyncSequence & Sendable>(inputSequence: InputSequence)
         async throws where InputSequence.Element == AnalyzerInput
     {
-        try await startInput(.sequence(AnyInputSequence(inputSequence)), finishAfter: false)
+        try startInput(.sequence(AnyInputSequence(inputSequence)), finishAfter: false)
     }
 
     /// Starts analyzing a file autonomously and returns immediately.
@@ -538,13 +541,12 @@ public final actor SpeechAnalyzer {
     public func start(inputAudioFile audioFile: AVAudioFile, finishAfterFile: Bool = false)
         async throws
     {
-        try await startInput(.file(FileSource(file: audioFile)), finishAfter: finishAfterFile)
+        try startInput(.file(FileSource(file: audioFile)), finishAfter: finishAfterFile)
     }
 
-    private func startInput(_ source: InputSource, finishAfter: Bool) async throws {
+    private func startInput(_ source: InputSource, finishAfter: Bool) throws {
         try checkUsable()
         try reserveInput()
-        try await checkUnpreparedCapabilities()
         let task = Task<CMTime?, any Error>(priority: options?.priority) { [weak self] in
             try await Self.consume(source, for: { [weak self] in self })
         }
@@ -560,35 +562,32 @@ public final actor SpeechAnalyzer {
     /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
         guard finishAfter, case .success = result else { return }
-        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = await fail(error) }
+        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = fail(error) }
     }
 
     /// Claims the single input slot.
+    ///
+    /// Before it claims the slot, it checks the requests of the provider modules
+    /// that have no prepared engine, so that a request that a model cannot serve
+    /// fails before the input operation reads.
+    /// The method is synchronous, so no module change, cancellation, or finish
+    /// runs between the check and the claim.
+    /// Preparation checks the capabilities again, together with availability.
+    /// - Throws: An error if the analyzer is busy, or the session's failure
+    ///   after a rejected request fails the session. A rejected request leaves the slot free.
     private func reserveInput() throws {
         guard !inputActive, !finishing else {
             throw SpeechRecognitionError.invalidSessionState(
                 "The analyzer is already reading input or finishing."
             )
         }
-        inputActive = true
-    }
-
-    /// Checks the requests of the provider modules that have no prepared engine,
-    /// so that a request that a model cannot serve fails before the input operation reads.
-    ///
-    /// Call this in the same actor step as ``reserveInput()``.
-    /// The check itself does not suspend, so no module change, cancellation,
-    /// or finish runs between the reservation and the check.
-    /// Preparation checks the capabilities again, together with availability.
-    /// - Throws: The session's failure, after it fails the session and releases the input.
-    private func checkUnpreparedCapabilities() async throws {
         let preparedIDs = slots.reduce(into: Set<ObjectIdentifier>()) { $0.formUnion($1.moduleIDs) }
         do {
             try Self.validateCapabilities(of: bindings.filter { !preparedIDs.contains($0.id) })
         } catch {
-            inputActive = false
-            throw await fail(error)
+            throw fail(error)
         }
+        inputActive = true
     }
 
     /// Whether the caller of an input operation has cancelled it.
@@ -601,7 +600,6 @@ public final actor SpeechAnalyzer {
     private func runInput(_ source: InputSource) async throws -> CMTime? {
         try checkUsable()
         try reserveInput()
-        try await checkUnpreparedCapabilities()
         let cancelled = CancellationFlag()
         let task = Task<CMTime?, any Error>(priority: options?.priority) {
             try await Self.consume(source, cancelled: { cancelled.isSet }, for: { self })
@@ -625,7 +623,7 @@ public final actor SpeechAnalyzer {
             {
                 throw error
             }
-            throw await fail(error)
+            throw fail(error)
         }
     }
 
@@ -779,7 +777,7 @@ public final actor SpeechAnalyzer {
                     while try await group.next() != nil {}
                 } catch {
                     if error is CancellationError { throw error }
-                    throw await fail(error)
+                    throw fail(error)
                 }
             }
         } catch {
@@ -913,7 +911,7 @@ public final actor SpeechAnalyzer {
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
-            throw await fail(error)
+            throw fail(error)
         }
     }
 
@@ -988,7 +986,7 @@ public final actor SpeechAnalyzer {
     /// Records a session failure, closes every module's results, and starts cleanup.
     /// - Returns: The recorded failure.
     @discardableResult
-    private func fail(_ error: any Error) async -> any Error {
+    private func fail(_ error: any Error) -> any Error {
         if let failure { return failure }
         if state == .cancelled || state == .finished { return CancellationError() }
         failure = error
@@ -1110,7 +1108,7 @@ public final actor SpeechAnalyzer {
             for binding in added { binding.finish(failure, false) }
             throw failure ?? CancellationError()
         } catch {
-            throw await fail(error)
+            throw fail(error)
         }
     }
 

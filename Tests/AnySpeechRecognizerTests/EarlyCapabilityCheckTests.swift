@@ -129,10 +129,14 @@ private func expectUnsupported(
     // The initializer fails the session before it returns, so no reader runs after it.
     try #require(await analyzer.state == .failed)
     #expect(!sequence.requested.isSet)
+    // The initializer leaves the input slot free and starts no reader.
+    #expect(await !analyzer.isInputReserved)
+    #expect(await !analyzer.hasInputTask)
     await expectUnsupported { _ = try await collect(module) }
-    // The input slot is free: the next input operation reports the session's failure.
-    await expectUnsupported { _ = try await analyzer.analyzeSequence(RecordingSequence()) }
-    #expect(!sequence.requested.isSet)
+    // The next input operation reports the session's failure without reading.
+    let next = RecordingSequence()
+    await expectUnsupported { _ = try await analyzer.analyzeSequence(next) }
+    #expect(!next.requested.isSet)
     #expect(await executor.prepareCount == 0)
 }
 

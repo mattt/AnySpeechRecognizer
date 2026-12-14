@@ -41,7 +41,7 @@ in its own preparation, such as an out-of-range value, fail when the analyzer pr
 If you do not call ``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)``,
 the session's first preparation happens at its first buffer.
 After that, ``SpeechAnalyzer-15uy6/setModules(_:)`` prepares an added module
-during the change, without waiting for another buffer.
+during the change.
 If input or result consumption stops early, call
 ``SpeechAnalyzer-15uy6/cancelAndFinishNow()`` and wait for cleanup.
 
