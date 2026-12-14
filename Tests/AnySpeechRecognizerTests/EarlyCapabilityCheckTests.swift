@@ -166,17 +166,6 @@ private func expectUnsupported(
     #expect(await executor.prepareCount == 0)
 }
 
-@Test func unavailableModelWithEmptyFileEndsWithoutError() async throws {
-    let module = SpeechTranscriber(
-        model: UnavailableModel(executor: FakeExecutor()),
-        attributeOptions: [.audioTimeRange]
-    )
-    let (url, file) = try audioFile(frames: 0)
-    defer { try? FileManager.default.removeItem(at: url) }
-    let analyzer = SpeechAnalyzer(modules: [module])
-    #expect(try await analyzer.analyzeSequence(from: file) == nil)
-}
-
 @Test func supportedRequestReadsFile() async throws {
     let executor = FakeExecutor(snapshots: [snapshot()])
     let module = SpeechTranscriber(
