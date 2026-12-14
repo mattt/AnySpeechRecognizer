@@ -70,9 +70,12 @@ public final class SpeechTranscriber: LocaleDependentSpeechModule, AnalyzerModul
     /// Creates a transcriber with an explicit recognition provider.
     /// Construction does not load or download assets.
     /// Unless the model is ``SystemSpeechModel``,
-    /// when the analyzer prepares this module, it checks the options against
-    /// the provider's capabilities before the executor's `prepare(_:)`,
-    /// and an option that the capabilities exclude fails there.
+    /// the analyzer checks the options against the provider's capabilities,
+    /// and an option that the capabilities exclude fails with an error of the kind
+    /// ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
+    /// If the module is not prepared when an input operation starts,
+    /// the operation fails before it reads input, also when the input is empty.
+    /// Preparation checks the options again before the executor's `prepare(_:)`.
     ///
     /// - Note: This API is exclusive to AnySpeechRecognizer
     ///   and using it means your code is no longer drop-in compatible

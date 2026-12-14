@@ -12,6 +12,10 @@ public protocol SpeakerDiarizationModel: Sendable {
     /// The identifier of the selected model.
     var modelID: String { get }
     /// The speakers, options, and input modes the model supports.
+    ///
+    /// The analyzer reads this property when an input operation starts
+    /// and again when it prepares the diarizer, so the getter must return quickly
+    /// and must not load models or start downloads.
     var capabilities: SpeakerDiarizationCapabilities { get }
     /// Creates an unloaded executor for one diarizer in one analyzer.
     func makeExecutor() -> any SpeakerDiarizationExecutor

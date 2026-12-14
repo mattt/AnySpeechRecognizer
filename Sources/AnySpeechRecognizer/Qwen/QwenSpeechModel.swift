@@ -14,8 +14,10 @@ import Speech
 /// and publishes one final result for each segment, with the segment's source range.
 /// Results arrive when a segment is complete: at a cut, at a gap in the input, or at
 /// finalization. The model does not support volatile or fast results, word timing,
-/// confidence, alternatives, or dictation; requests for them fail before the analyzer reads
-/// audio. The separate Qwen3-ForcedAligner model, which predicts word timing, is not integrated.
+/// confidence, alternatives, or dictation. The capabilities exclude them, so a request for one
+/// fails before the model processes audio: when an input operation starts on a module that is
+/// not prepared, the request fails before the analyzer reads input.
+/// The separate Qwen3-ForcedAligner model, which predicts word timing, is not integrated.
 ///
 /// Built-in assets install on demand for a size whose published conversion the package pins.
 /// For another size, convert the model with `Tools/QwenConversion` and pass the output directory

@@ -319,14 +319,7 @@ public final actor SpeechAnalyzer {
         }
         if state == .configured { state = .preparing }
         do {
-            for binding in bindings {
-                switch binding.backend {
-                case .model(let model, let request): try request.validate(for: model.capabilities)
-                case .diarization(let member):
-                    try member.request.validate(for: member.model.capabilities)
-                case .native: break
-                }
-            }
+            try Self.validateCapabilities(of: bindings)
             try await addEngines(for: bindings, natural: natural)
             try checkUsable()
             prepared = true
@@ -334,6 +327,20 @@ public final actor SpeechAnalyzer {
             resumePreparationWaiters(throwing: nil)
         } catch {
             throw await fail(error)
+        }
+    }
+
+    /// Checks each provider module's request against its model's declared capabilities.
+    /// Modules on Apple's native analyzer are not checked here.
+    /// - Throws: ``SpeechRecognitionError/unsupportedConfiguration(_:)``.
+    private static func validateCapabilities(of bindings: [ModuleBinding]) throws {
+        for binding in bindings {
+            switch binding.backend {
+            case .model(let model, let request): try request.validate(for: model.capabilities)
+            case .diarization(let member):
+                try member.request.validate(for: member.model.capabilities)
+            case .native: break
+            }
         }
     }
 
@@ -486,11 +493,12 @@ public final actor SpeechAnalyzer {
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
     /// - Parameter inputSequence: Audio with optional explicit start times.
-    /// - Throws: An error if the session cannot accept input.
+    /// - Throws: An error if the session cannot accept input,
+    ///   or ``SpeechRecognitionError`` for an option that a module's model does not support.
     public func start<InputSequence: AsyncSequence & Sendable>(inputSequence: InputSequence)
         async throws where InputSequence.Element == AnalyzerInput
     {
-        try startInput(.sequence(AnyInputSequence(inputSequence)), finishAfter: false)
+        try await startInput(.sequence(AnyInputSequence(inputSequence)), finishAfter: false)
     }
 
     /// Starts analyzing a file autonomously and returns immediately.
@@ -499,16 +507,18 @@ public final actor SpeechAnalyzer {
     /// - Parameters:
     ///   - audioFile: The file, read from its current position.
     ///   - finishAfterFile: Whether to finalize and finish after the file.
-    /// - Throws: An error if the session cannot accept input.
+    /// - Throws: An error if the session cannot accept input,
+    ///   or ``SpeechRecognitionError`` for an option that a module's model does not support.
     public func start(inputAudioFile audioFile: AVAudioFile, finishAfterFile: Bool = false)
         async throws
     {
-        try startInput(.file(FileSource(file: audioFile)), finishAfter: finishAfterFile)
+        try await startInput(.file(FileSource(file: audioFile)), finishAfter: finishAfterFile)
     }
 
-    private func startInput(_ source: InputSource, finishAfter: Bool) throws {
+    private func startInput(_ source: InputSource, finishAfter: Bool) async throws {
         try checkUsable()
         try reserveInput()
+        try await checkUnpreparedCapabilities()
         let task = Task<CMTime?, any Error>(priority: options?.priority) { [weak self] in
             try await Self.consume(source, for: { [weak self] in self })
         }
@@ -537,6 +547,24 @@ public final actor SpeechAnalyzer {
         inputActive = true
     }
 
+    /// Checks the requests of the provider modules that have no prepared engine,
+    /// so that a request that a model cannot serve fails before the input operation reads.
+    ///
+    /// Call this in the same actor step as ``reserveInput()``.
+    /// The check itself does not suspend, so no module change, cancellation,
+    /// or finish runs between the reservation and the check.
+    /// Preparation checks the capabilities again, together with availability.
+    /// - Throws: The session's failure, after it fails the session and releases the input.
+    private func checkUnpreparedCapabilities() async throws {
+        let preparedIDs = slots.reduce(into: Set<ObjectIdentifier>()) { $0.formUnion($1.moduleIDs) }
+        do {
+            try Self.validateCapabilities(of: bindings.filter { !preparedIDs.contains($0.id) })
+        } catch {
+            inputActive = false
+            throw await fail(error)
+        }
+    }
+
     /// Whether the caller of an input operation has cancelled it.
     private final class CancellationFlag: Sendable {
         private let value = Mutex(false)
@@ -547,6 +575,7 @@ public final actor SpeechAnalyzer {
     private func runInput(_ source: InputSource) async throws -> CMTime? {
         try checkUsable()
         try reserveInput()
+        try await checkUnpreparedCapabilities()
         let cancelled = CancellationFlag()
         let task = Task<CMTime?, any Error>(priority: options?.priority) {
             try await Self.consume(source, cancelled: { cancelled.isSet }, for: { self })

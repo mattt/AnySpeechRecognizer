@@ -645,7 +645,8 @@ and `SpeechRecognitionExecutor` for one module's session.
 The executor pulls timed buffers from its input
 and publishes results through a sink that validates their timing.
 Capabilities declare the options the provider supports;
-other requests fail before the model processes audio.
+other requests fail with `SpeechRecognitionError.unsupportedConfiguration`
+before the model processes audio.
 
 This provider reports placeholder text instead of recognizing speech,
 and installs an empty file in place of model weights:
@@ -764,11 +765,23 @@ It returns one of two cases:
   The reason is `.assetsNotInstalled`, `.assetsInstalling`,
   `.unsupportedHardware`, or `.unsupportedLanguage`.
 
+When an input operation starts,
+the analyzer checks the request of each module that is not prepared yet
+against the model's capabilities, before it reads input.
+A request for an option that the capabilities exclude fails there,
+also when the input is empty.
+The analyzer reads `capabilities` again when it prepares the module,
+so the property must return quickly.
+
 Before the analyzer prepares an executor,
 it checks the request against the model's capabilities
 and calls `availability(for:)`.
 For `.unavailable`, it throws a `SpeechRecognitionError`
 and does not call the executor's `prepare(_:)`.
+Without a call to `prepareToAnalyze(in:)`, preparation happens at the first buffer,
+so an unavailable model, missing assets,
+and a configuration that only the executor's `prepare(_:)` rejects
+fail after the analyzer has read that buffer.
 The error's kind is `.missingAssets` for `.assetsNotInstalled` and `.assetsInstalling`,
 `.unavailableProvider` for `.unsupportedHardware`,
 and `.unsupportedLanguage` for `.unsupportedLanguage`.
