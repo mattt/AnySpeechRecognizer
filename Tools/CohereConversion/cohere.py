@@ -39,8 +39,15 @@ SUBSAMPLING = 8
 # Its centered transform gives one more frame, which is masked, as in the extractor's output.
 MAX_FRAMES = 3_501
 MAX_TOKENS = 438
+# The encoder and word aligner accept these window lengths, each with the extra masked frame.
+# The runtime runs each segment in the shortest window that holds it.
+WINDOW_SECONDS = (5, 15, 35)
+WINDOW_FRAMES = tuple(100 * seconds + 1 for seconds in WINDOW_SECONDS)
 # The decoder's context: the prompt and transcript, as the generation configuration limits them.
 CONTEXT = 512
+# The version of the tensor interface, which the runtime checks in the configuration file.
+# Version 2 added the encoder's window lengths and the word aligner's `classes` input.
+CONTRACT_VERSION = 2
 
 LANGUAGES = {
     "ar": "Arabic", "de": "German", "el": "Greek", "en": "English", "es": "Spanish", "fr": "French",
@@ -199,10 +206,11 @@ def rotate_half(x: torch.Tensor) -> torch.Tensor:
 
 
 class Encoder(nn.Module):
-    """The audio encoder for a fixed number of mel frames, with the decoder's cross-attention inputs.
+    """The audio encoder for up to `frames` mel frames, with the decoder's cross-attention inputs.
 
     Inputs: `mel` [1, 128, T], whose frames after the valid length must be zero, and `mel_length` [1],
-    the number of valid frames.
+    the number of valid frames. The forward pass reads T from the input's shape, so that one trace
+    serves every window length up to `frames`.
 
     Outputs, with S = ceil(T / 8) tokens, of which ceil(mel_length / 8) are valid:
     - `cross_keys` and `cross_values` [L, 8, S, 128]: the keys and values of the cross-attention of each
@@ -243,25 +251,27 @@ class Encoder(nn.Module):
         self.cross_k_norms = nn.ModuleList(RMSNorm(attn.k_norm) for attn in self.cross)
 
     def forward(self, mel: torch.Tensor, mel_length: torch.Tensor):
-        def valid(stride: int, count: int) -> torch.Tensor:
+        # Lengths come from the tensors' shapes, which the trace keeps symbolic.
+        def valid(stride: int, count) -> torch.Tensor:
             return (getattr(self, f"first_frame_{stride}")[:count] < mel_length).to(mel.dtype)
 
         # The reference masks the padding after each convolution.
-        x = (mel.transpose(1, 2) * valid(1, self.frames).reshape(1, -1, 1)).unsqueeze(1)
-        stride, length = 1, self.frames
+        x = (mel.transpose(1, 2) * valid(1, mel.shape[2]).reshape(1, -1, 1)).unsqueeze(1)
+        stride = 1
         for layer in self.subsampler.layers:
             x = layer(x)
             if isinstance(layer, nn.Conv2d):
                 if layer.stride != (1, 1):
-                    stride, length = stride * 2, (length + 1) // 2
-                x = x * valid(stride, length).reshape(1, 1, -1, 1)
-        x = x.transpose(1, 2).reshape(1, self.tokens, -1)
+                    stride *= 2
+                x = x * valid(stride, x.shape[2]).reshape(1, 1, -1, 1)
+        x = x.transpose(1, 2).flatten(2)
         x = self.subsampler.linear(x)
 
-        tokens = valid(8, self.tokens)
+        count = x.shape[1]
+        tokens = valid(8, count)
         mask = ((1 - tokens) * MASKED).reshape(1, 1, 1, -1)
         conv_mask = tokens.reshape(1, 1, -1)
-        cos, sin = self.rope_cos.to(x.dtype), self.rope_sin.to(x.dtype)
+        cos, sin = self.rope_cos[:count].to(x.dtype), self.rope_sin[:count].to(x.dtype)
         timestamp_states = boundary_states = x
         for index, layer in enumerate(self.layers):
             norms = self.norms[index]
@@ -276,7 +286,7 @@ class Encoder(nn.Module):
         x = self.projector(self.out_norm(x))
         keys, values = [], []
         for attn, k_norm in zip(self.cross, self.cross_k_norms):
-            shape = (1, self.tokens, -1, attn.head_dim)
+            shape = (1, count, -1, attn.head_dim)
             keys.append(k_norm(attn.k_proj(x).reshape(shape)).transpose(1, 2))
             values.append(attn.v_proj(x).reshape(shape).transpose(1, 2))
         return torch.cat(keys), torch.cat(values), timestamp_states, boundary_states
@@ -285,7 +295,7 @@ class Encoder(nn.Module):
         attn = self.layers[index].self_attn
 
         def split(t):
-            return t.reshape(1, self.tokens, self.heads, self.head_dim)
+            return t.reshape(1, x.shape[1], self.heads, self.head_dim)
 
         q = self.q_norms[index](split(attn.q_proj(x))).transpose(1, 2)
         k = self.k_norms[index](split(attn.k_proj(x))).transpose(1, 2)
@@ -293,7 +303,7 @@ class Encoder(nn.Module):
         q = q * cos + rotate_half(q) * sin
         k = k * cos + rotate_half(k) * sin
         weights = torch.softmax(torch.matmul(q, k.transpose(2, 3)) * (self.head_dim**-0.5) + mask, dim=-1)
-        return attn.o_proj(torch.matmul(weights, v).transpose(1, 2).reshape(1, self.tokens, -1))
+        return attn.o_proj(torch.matmul(weights, v).transpose(1, 2).flatten(2))
 
     def convolution(self, conv, x, conv_mask) -> torch.Tensor:
         x = F.glu(conv.pointwise_conv1(x.transpose(1, 2)), dim=1) * conv_mask
@@ -315,6 +325,7 @@ class Decoder(nn.Module):
 
     States of each layer: `key_cache_<n>` and `value_cache_<n>` [1, 4, C, 128] for self-attention, and
     `cross_key_<n>` and `cross_value_<n>` [1, 8, S, 128], which the caller writes once for each segment.
+    Each step writes only its own positions of the self-attention caches, which must be consecutive.
 
     Output: `token_ids` [1, B], the greedy next token after each input position.
     """
@@ -345,7 +356,6 @@ class Decoder(nn.Module):
         cos, sin = rotary_tables(decoder.rotary_emb, config, context)
         self.register_buffer("rope_cos", cos)
         self.register_buffer("rope_sin", sin)
-        self.register_buffer("positions", torch.arange(context, dtype=torch.int32))
 
     def state_shapes(self) -> dict[str, tuple[int, ...]]:
         cache = (1, self.kv_heads, self.context, self.head_dim)
@@ -368,9 +378,6 @@ class Decoder(nn.Module):
         x = self.embed_tokens(input_ids)
         cos = self.rope_cos[position_ids].to(x.dtype)
         sin = self.rope_sin[position_ids].to(x.dtype)
-        # One-hot rows of the block's cache positions: [B, C].
-        rows = (position_ids.unsqueeze(1) == self.positions.unsqueeze(0)).to(x.dtype)
-        keep = (1 - rows.sum(0)).reshape(1, 1, self.context, 1)
         groups = self.heads // self.kv_heads
         scaling = self.head_dim**-0.5
         for index, layer in enumerate(self.layers):
@@ -382,8 +389,8 @@ class Decoder(nn.Module):
             v = attn.v_proj(h).reshape(1, self.block, self.kv_heads, self.head_dim).transpose(1, 2)
             q = q * cos + rotate_half(q) * sin
             k = k * cos + rotate_half(k) * sin
-            keys = self.update(f"key_cache_{index}", k, rows, keep).repeat_interleave(groups, dim=1)
-            values = self.update(f"value_cache_{index}", v, rows, keep).repeat_interleave(groups, dim=1)
+            keys = self.update(f"key_cache_{index}", k, position_ids).repeat_interleave(groups, dim=1)
+            values = self.update(f"value_cache_{index}", v, position_ids).repeat_interleave(groups, dim=1)
             weights = torch.softmax(torch.matmul(q, keys.transpose(2, 3)) * scaling + causal_mask, dim=-1)
             x = x + attn.o_proj(torch.matmul(weights, values).transpose(1, 2).reshape(1, self.block, -1))
 
@@ -399,10 +406,15 @@ class Decoder(nn.Module):
             x = x + layer.mlp(norms["final_layernorm"](x))
         return torch.argmax(self.lm_head(self.norm(x)), dim=-1).to(torch.int32)
 
-    def update(self, name: str, new, rows, keep) -> torch.Tensor:
-        """Rewrites a cache with the block's rows and returns it."""
+    def update(self, name: str, new, position_ids) -> torch.Tensor:
+        """Writes the block's keys or values at their positions of a cache, in place, and returns the cache.
+
+        Core ML writes the positions of the state in place too (`slice_update`). Rewriting the whole cache at each
+        step, as an earlier version did, made a Nano decoder step on the CPU take 2.0 ms instead of 1.7 ms.
+        """
         cache = getattr(self, name)
-        cache[:] = (cache.to(new.dtype) * keep + torch.matmul(rows.transpose(0, 1), new)).to(torch.float16)
+        start = position_ids[0]
+        cache[:, :, start : start + self.block] = new.to(torch.float16)
         return cache.to(new.dtype)
 
 
@@ -410,11 +422,16 @@ class Decoder(nn.Module):
 
 
 class WordAligner(nn.Module):
-    """The word timestamp (CTC) head and the word boundary head.
+    """The word timestamp (CTC) head, for some classes only, and the word boundary head.
 
-    Inputs: the encoder's `timestamp_states` and `boundary_states` [1, S, D], its `mel` [1, 128, T], and `mel_length` [1].
-    Outputs: `ctc_logits` [S, V] and `boundary_logits` [T, 2], the logits of a word that starts and ends at
-    each mel frame. Rows after the valid tokens and frames are not used.
+    Inputs: the encoder's `timestamp_states` and `boundary_states` [1, S, D], its `mel` [1, 128, T], `mel_length` [1],
+    and `classes` [K], the CTC classes to score: the transcript's distinct labels and the blank.
+    Outputs: `class_logits` [S, K], the logits of those classes, and `boundary_logits` [T, 2], the logits of a word
+    that starts and ends at each mel frame. Rows after the valid tokens and frames are not used.
+
+    The aligner does not normalize the CTC logits. Every alignment path takes one class in each token, so the
+    log-softmax adds the same amount to every path's score and does not change the best path.
+    Scoring K classes instead of all 14,965 skips most of the head's work and output.
     """
 
     def __init__(self, model, frames: int):
@@ -425,18 +442,18 @@ class WordAligner(nn.Module):
         self.blocks = head.word_boundary_head.blocks
         self.classifier = head.word_boundary_head.classifier
         self.register_buffer("frame_index", torch.arange(frames, dtype=torch.int32))
-        self.frames = frames
 
-    def forward(self, timestamp_states, boundary_states, mel, mel_length):
-        # Logits rather than log probabilities: on the GPU, Core ML's log-softmax was minus infinity for most classes.
-        ctc_logits = F.linear(timestamp_states, self.ctc.weight.squeeze(-1), self.ctc.bias)
-        mask = (self.frame_index < mel_length).to(mel.dtype).reshape(1, 1, -1)
+    def forward(self, timestamp_states, boundary_states, mel, mel_length, classes):
+        weight = self.ctc.weight.squeeze(-1)[classes]
+        class_logits = F.linear(timestamp_states, weight, self.ctc.bias[classes])
+        frames = mel.shape[2]
+        mask = (self.frame_index[:frames] < mel_length).to(mel.dtype).reshape(1, 1, -1)
         x = self.projector.encoder_projection(boundary_states).unsqueeze(2) + self.projector.subframe_embeddings
-        x = x.flatten(1, 2)[:, : self.frames].transpose(1, 2)
+        x = x.flatten(1, 2)[:, :frames].transpose(1, 2)
         x = x + self.projector.mel_projection(mel)
         for block in self.blocks:
             x = x + block.pointwise_conv(block.activation(block.conv(self.norm(block.norm, x, mask, mel_length))))
-        return ctc_logits[0], self.classifier(x)[0].transpose(0, 1)
+        return class_logits[0], self.classifier(x)[0].transpose(0, 1)
 
     @staticmethod
     def norm(norm, x, mask, length) -> torch.Tensor:

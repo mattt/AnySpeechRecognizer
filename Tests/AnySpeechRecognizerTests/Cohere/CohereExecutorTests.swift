@@ -369,10 +369,17 @@ struct CohereSpeechModelTests {
         #expect(CohereSpeechModel().languageCode == nil)
     }
 
-    @Test(arguments: CohereSpeechModel.Variant.allCases)
-    func pinsEveryVariant(variant: CohereSpeechModel.Variant) throws {
-        let manifest = try #require(CohereModelManifest.builtIn[variant])
+    /// Every built-in manifest pins a conversion with the tensor contract that the runtime reads.
+    /// The table is empty until the contract 2 conversions are published.
+    @Test func pinsBuiltInVariants() throws {
+        for (variant, manifest) in CohereModelManifest.builtIn {
+            try checkPin(variant: variant, manifest: manifest)
+        }
+    }
+
+    func checkPin(variant: CohereSpeechModel.Variant, manifest: CohereModelManifest) throws {
         try manifest.validate()
+        #expect(manifest.contractVersion == CohereModelConfiguration.contractVersion)
         #expect(manifest.identifier == variant.identifier)
         #expect(manifest.license == "Apache-2.0")
         #expect(manifest.attribution.contains("huggingface.co/\(variant.repository))"))
@@ -557,6 +564,10 @@ struct CohereModelFilesTests {
         Change("prompt", "modes", value: ["clean": -1], "vocabulary"),
         Change("prompt", "languages", value: ["en": T.endToken + 1], "vocabulary"),
         Change("prompt", "automatic_language", value: -1, "vocabulary"),
+        Change("audio", "windows", value: [501, 1501], "audio"),
+        Change("audio", "windows", value: [1501, 501, 3501], "audio"),
+        Change("audio", "windows", value: [0, 3501], "audio"),
+        Change("contract_version", value: 1, "tensor contract 1"),
         Change("context_length", value: 3, "context"),
         Change("alignment", "blank", value: 1 << 20, "class"),
         Change("alignment", "blank", value: -1, "class"),

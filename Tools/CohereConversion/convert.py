@@ -95,8 +95,14 @@ def save(
     shutil.move(str(work / destination.name), str(destination))
 
 
+def windows(shape) -> ct.EnumeratedShapes:
+    """The shapes of an input for each window length, `shape(frames)`, with the longest as the default."""
+    shapes = [shape(frames) for frames in cohere.WINDOW_FRAMES]
+    return ct.EnumeratedShapes(shapes=shapes, default=shapes[-1])
+
+
 MEL_INPUTS = [
-    ct.TensorType(name="mel", shape=(1, cohere.MEL_BINS, cohere.MAX_FRAMES), dtype=np.float32),
+    ct.TensorType(name="mel", shape=windows(lambda frames: (1, cohere.MEL_BINS, frames)), dtype=np.float32),
     ct.TensorType(name="mel_length", shape=(1,), dtype=np.int32),
 ]
 
@@ -107,6 +113,7 @@ def mel_example() -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def export_encoder(model, weights: str) -> ct.models.MLModel:
+    """One set of weights for every window length, as enumerated shapes of `mel`."""
     converted = convert(
         cohere.Encoder(model, cohere.MAX_FRAMES),
         mel_example(),
@@ -143,20 +150,29 @@ def export_decoder(model, weights: str) -> ct.models.MLModel:
 
 
 def export_aligner(model) -> ct.models.MLModel:
-    """The word aligner stays in float32, as transformers keeps it: its norms sum over every mel frame."""
+    """The word aligner stays in float32, as transformers keeps it: its norms sum over every mel frame.
+
+    Core ML does not allow enumerated and range shapes in one model, and the number of classes needs a range,
+    so the window lengths are ranges here too. The runtime passes only the encoder's windows.
+    """
     mel, length = mel_example()
     width = model.config.encoder_config.hidden_size
+    classes = model.config.alignment_head_config.vocab_size
     states = torch.zeros(1, cohere.MAX_TOKENS, width)
+    tokens = ct.RangeDim(1, cohere.MAX_TOKENS, default=cohere.MAX_TOKENS)
+    frames = ct.RangeDim(1, cohere.MAX_FRAMES, default=cohere.MAX_FRAMES)
     return convert(
         cohere.WordAligner(model, cohere.MAX_FRAMES),
-        (states, states.clone(), mel, length),
+        (states, states.clone(), mel, length, torch.arange(16, dtype=torch.int32)),
         [
-            ct.TensorType(name="timestamp_states", shape=states.shape, dtype=np.float32),
-            ct.TensorType(name="boundary_states", shape=states.shape, dtype=np.float32),
-            *MEL_INPUTS,
+            ct.TensorType(name="timestamp_states", shape=(1, tokens, width), dtype=np.float32),
+            ct.TensorType(name="boundary_states", shape=(1, tokens, width), dtype=np.float32),
+            ct.TensorType(name="mel", shape=(1, cohere.MEL_BINS, frames), dtype=np.float32),
+            ct.TensorType(name="mel_length", shape=(1,), dtype=np.int32),
+            ct.TensorType(name="classes", shape=(ct.RangeDim(1, classes, default=16),), dtype=np.int32),
         ],
         [
-            ct.TensorType(name="ctc_logits", dtype=np.float32),
+            ct.TensorType(name="class_logits", dtype=np.float32),
             ct.TensorType(name="boundary_logits", dtype=np.float32),
         ],
         precision=ct.precision.FLOAT32,
@@ -183,6 +199,7 @@ def model_config(model, processor, path: Path) -> dict[str, Any]:
     blank = processor.alignment_tokenizer.convert_tokens_to_ids(processor.word_start_token)
     assert blank == config.alignment_head_config.vocab_size - 1
     return {
+        "contract_version": cohere.CONTRACT_VERSION,
         "context_length": cohere.CONTEXT,
         "decoder_layers": config.decoder_config.num_hidden_layers,
         "attention_heads": config.decoder_config.num_attention_heads,
@@ -201,6 +218,7 @@ def model_config(model, processor, path: Path) -> dict[str, Any]:
             "mel_bins": cohere.MEL_BINS,
             "frames": cohere.MAX_FRAMES,
             "tokens": cohere.MAX_TOKENS,
+            "windows": list(cohere.WINDOW_FRAMES),
             "subsampling_factor": processor.subsampling_factor,
             "dither": processor.feature_extractor.dither,
         },
@@ -275,7 +293,7 @@ def main() -> None:
             (cohere.DECODER_FILE, "text decoder", lambda: export_decoder(model, weights)),
             (
                 cohere.ENCODER_FILE,
-                "audio encoder for one 35-second window",
+                "audio encoder for windows of " + ", ".join(f"{n}" for n in cohere.WINDOW_SECONDS) + " seconds",
                 lambda: export_encoder(model, weights),
             ),
         ):
@@ -297,6 +315,8 @@ def main() -> None:
             "compute_precision": "float16; float32 in the word aligner",
             "context_length": cohere.CONTEXT,
             "frames": cohere.MAX_FRAMES,
+            "windows": list(cohere.WINDOW_FRAMES),
+            "contract_version": cohere.CONTRACT_VERSION,
             "minimum_deployment_target": "iOS18 (macOS 15)",
         },
         "license": cohere.LICENSE,

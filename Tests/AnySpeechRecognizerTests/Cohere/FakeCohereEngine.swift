@@ -45,11 +45,11 @@ final class FakeCohereEngine: CohereInferenceEngine, @unchecked Sendable {
         return script.indices.contains(index) ? script[index] : configuration.endToken
     }
 
-    func alignmentLogits() throws -> CohereAlignmentLogits {
+    func alignmentLogits(classes: [Int]) throws -> CohereAlignmentLogits {
         alignmentCount += 1
         let audio = configuration.audio
         return CohereAlignmentLogits(
-            labels: .init(repeating: 0, count: audio.tokens * configuration.alignment.classes),
+            labels: .init(repeating: 0, count: audio.tokens * classes.count),
             boundaries: .init(repeating: 0, count: audio.frames * 2)
         )
     }
@@ -137,13 +137,13 @@ enum CohereTestSupport {
     static func configurationJSON(context: Int = 512) -> String {
         """
         {
-          "context_length": \(context), "decoder_layers": 4, "attention_heads": 8,
+          "contract_version": 2, "context_length": \(context), "decoder_layers": 4, "attention_heads": 8,
           "head_size": 128, "encoder_hidden_size": 768,
           "vocabulary_size": \(endToken + 1), "end_token": \(endToken),
           "prompt": {"prefix": [100], "modes": {"verbatim": 101, "clean": 102},
             "languages": {"en": 103, "ja": 104}, "automatic_language": 105},
           "audio": {"sample_rate": 16000, "mel_bins": 128, "frames": 3501, "tokens": 438,
-            "subsampling_factor": 8, "dither": 1e-05},
+            "windows": [501, 1501, 3501], "subsampling_factor": 8, "dither": 1e-05},
           "alignment": {"classes": \(tokenizers.alignment.pieces.count),
             "blank": \(alignment.blank), "window_frames": 48, "penalty": 0.05,
             "minimum_frames": 6}

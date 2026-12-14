@@ -69,12 +69,20 @@ struct CohereWordAlignerTests {
             }
         }
         if !reference.isFlat { boundaries = generator.values(boundaries.count) }
+        // The aligner reads the logits of the classes that it uses, without normalization.
         let timed = aligner.align(
             reference.text,
             language: reference.language,
-            logits: .init(labels: logits, boundaries: boundaries),
             frameCount: reference.frameCount
-        )
+        ) { classes in
+            #expect(classes == used)
+            return .init(
+                labels: (0 ..< tokens).flatMap { token in
+                    classes.map { logits[token * alignment.classes + $0] }
+                },
+                boundaries: boundaries
+            )
+        }
         #expect(
             timed.flatMap { [$0.frames.lowerBound, $0.frames.upperBound] } == reference.frames,
             "\(reference.text), \(reference.frameCount) frames"
