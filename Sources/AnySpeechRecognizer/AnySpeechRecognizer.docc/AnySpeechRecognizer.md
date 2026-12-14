@@ -28,13 +28,22 @@ then finalize the analyzer to close result delivery.
 ``SpeakerDiarizer``, which is exclusive to AnySpeechRecognizer,
 identifies speakers on the same timeline as a transcriber.
 
-When the analyzer prepares a module whose model is not ``SystemSpeechModel``,
-it checks the request against the provider's declared capabilities
-before the executor's `prepare(_:)`.
-A request for an option that the capabilities exclude fails there
+For a module whose model is not ``SystemSpeechModel``,
+the analyzer checks the request against the provider's declared capabilities.
+A request for an option that the capabilities exclude fails
 with an error of the kind `unsupportedConfiguration`.
-A provider can reject other configuration, such as an out-of-range value,
-in its own preparation.
+If the module is not prepared when an input operation starts
+and it requests an option that the capabilities exclude,
+the operation fails before it reads input, also when the input is empty.
+Preparation checks the request again before the executor's `prepare(_:)`.
+An unavailable model, missing required assets, and other configuration that a provider rejects
+in its own preparation, such as an out-of-range value, fail when the analyzer prepares the module.
+If you do not call ``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)``,
+the session's first preparation happens at its first buffer.
+Callers who need these errors before any input can call
+``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)`` first.
+After that, ``SpeechAnalyzer-15uy6/setModules(_:)`` prepares an added module
+during the change.
 If input or result consumption stops early, call
 ``SpeechAnalyzer-15uy6/cancelAndFinishNow()`` and wait for cleanup.
 

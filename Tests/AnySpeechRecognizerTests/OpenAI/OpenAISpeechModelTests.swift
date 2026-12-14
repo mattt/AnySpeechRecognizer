@@ -617,8 +617,8 @@ struct OpenAISpeechModelTests {
 
     // MARK: - Capabilities
 
-    /// Requests that the model does not support fail before the analyzer reads audio,
-    /// and send nothing.
+    /// Requests that the model's capabilities exclude fail at preparation and send nothing.
+    /// Without explicit preparation, they fail before the analyzer reads input.
     @Test func rejectsUnsupportedRequestsWithoutSending() async throws {
         let server = OpenAIStubServer()
         let model = model(server)
@@ -649,7 +649,8 @@ struct OpenAISpeechModelTests {
         #expect(server.requests.isEmpty)
     }
 
-    /// Options that the model cannot send fail before the analyzer reads audio,
+    /// Options that the model cannot send fail when the executor prepares,
+    /// which for automatic preparation happens at the first buffer, before any request,
     /// and creating an executor or diagnostics with them does not trap.
     @Test(arguments: [
         OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(5)),

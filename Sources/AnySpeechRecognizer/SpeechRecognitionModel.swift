@@ -73,6 +73,13 @@ public protocol SpeechRecognitionModel: Sendable {
     /// The identifier of the selected model.
     var modelID: String { get }
     /// The modules, options, and input modes the model supports.
+    ///
+    /// When an input operation starts, the analyzer reads this property
+    /// for each module that has no prepared engine and runs the model's executor.
+    /// Modules on ``SystemSpeechModel`` use Apple's analyzer and skip this read.
+    /// The analyzer reads the property again when it prepares a module that runs the executor,
+    /// so the getter must return quickly
+    /// and must not load models or start downloads.
     var capabilities: SpeechRecognitionCapabilities { get }
     /// Creates an unloaded executor for one module in one analyzer.
     func makeExecutor() -> any SpeechRecognitionExecutor
@@ -391,9 +398,13 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 }
 
 /// The modules, options, and input modes a provider supports.
-/// When the analyzer prepares a module whose model is not ``SystemSpeechModel``,
-/// it checks the request against these capabilities
-/// before the executor's `prepare(_:)`, and a request for anything else fails there.
+/// For a module whose model is not ``SystemSpeechModel``,
+/// the analyzer checks the request against these capabilities,
+/// and a request for anything else fails with an error of the kind
+/// ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
+/// An input operation checks each such module that is not prepared when the operation starts,
+/// before it reads input, so the request fails also for empty input.
+/// Preparation checks the request again before the executor's `prepare(_:)`.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible

@@ -87,6 +87,10 @@ public final actor SpeechAnalyzer {
     private var controls: Task<Void, Never>?
     private var preparingEngines: [any AnalysisEngine] = []
     private var inputActive = false
+    /// Whether an input operation holds the input slot, for tests.
+    var isInputReserved: Bool { inputActive }
+    /// Whether the analyzer holds an input task, for tests.
+    var hasInputTask: Bool { input.withLock { $0 != nil } }
     private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
     /// The last module change, which the next one waits for.
     private var moduleChange: Task<Void, any Error>?
@@ -126,6 +130,12 @@ public final actor SpeechAnalyzer {
     /// Creates an analyzer and starts analyzing an input sequence autonomously.
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
+    /// After the analyzer binds its modules, if a module's model does not declare
+    /// an option that the module requests, the session fails before it reads the sequence,
+    /// and the module's results end with a ``SpeechRecognitionError``
+    /// of the kind ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
+    /// If binding the modules fails first, for example because a module appears twice,
+    /// the results of the modules that this analyzer attached end with the binding error instead.
     /// - Parameters:
     ///   - inputSequence: Audio with optional explicit start times.
     ///   - modules: Package modules.
@@ -149,6 +159,21 @@ public final actor SpeechAnalyzer {
         self.contextValue = analysisContext
         self.volatileHandler = volatileRangeChangedHandler
         (self.bindings, self.configurationError) = Self.bind(modules)
+        // The same check as an input operation's, before the reader starts.
+        // A rejected configuration has already closed the results with its own error,
+        // and the reader reports that error.
+        if configurationError == nil {
+            do {
+                try Self.validateCapabilities(of: bindings)
+            } catch {
+                // No engine, preparation, or input exists yet,
+                // so the failure only closes the results and leaves the input slot free.
+                failure = error
+                state = .failed
+                for binding in bindings { binding.finish(error, false) }
+                return
+            }
+        }
         self.inputActive = true
         let task = Task<CMTime?, any Error> { [weak self] in
             let source = InputSource.sequence(AnyInputSequence(inputSequence))
@@ -309,9 +334,9 @@ public final actor SpeechAnalyzer {
     }
 
     private func prepare(natural: AVAudioFormat?) async throws {
-        if let configurationError { throw await fail(configurationError) }
+        if let configurationError { throw fail(configurationError) }
         guard !bindings.isEmpty else {
-            throw await fail(
+            throw fail(
                 SpeechRecognitionError.unsupportedConfiguration(
                     "An analyzer requires at least one module."
                 )
@@ -319,21 +344,28 @@ public final actor SpeechAnalyzer {
         }
         if state == .configured { state = .preparing }
         do {
-            for binding in bindings {
-                switch binding.backend {
-                case .model(let model, let request): try request.validate(for: model.capabilities)
-                case .diarization(let member):
-                    try member.request.validate(for: member.model.capabilities)
-                case .native: break
-                }
-            }
+            try Self.validateCapabilities(of: bindings)
             try await addEngines(for: bindings, natural: natural)
             try checkUsable()
             prepared = true
             if state == .preparing { state = .configured }
             resumePreparationWaiters(throwing: nil)
         } catch {
-            throw await fail(error)
+            throw fail(error)
+        }
+    }
+
+    /// Checks each provider module's request against its model's declared capabilities.
+    /// Modules on Apple's native analyzer are not checked here.
+    /// - Throws: ``SpeechRecognitionError/unsupportedConfiguration(_:)``.
+    private static func validateCapabilities(of bindings: [ModuleBinding]) throws {
+        for binding in bindings {
+            switch binding.backend {
+            case .model(let model, let request): try request.validate(for: model.capabilities)
+            case .diarization(let member):
+                try member.request.validate(for: member.model.capabilities)
+            case .native: break
+            }
         }
     }
 
@@ -425,7 +457,7 @@ public final actor SpeechAnalyzer {
             do {
                 while let format = try await group.next() { formats.append(format) }
             } catch {
-                throw await fail(error)
+                throw fail(error)
             }
             return formats
         }
@@ -486,7 +518,11 @@ public final actor SpeechAnalyzer {
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
     /// - Parameter inputSequence: Audio with optional explicit start times.
-    /// - Throws: An error if the session cannot accept input.
+    /// - Throws: An error if the session cannot accept input,
+    ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
+    ///   that its model's declared capabilities exclude.
+    ///   An option that only the model's executor rejects fails later,
+    ///   if the analyzer prepares the module, after this method has returned.
     public func start<InputSequence: AsyncSequence & Sendable>(inputSequence: InputSequence)
         async throws where InputSequence.Element == AnalyzerInput
     {
@@ -499,7 +535,11 @@ public final actor SpeechAnalyzer {
     /// - Parameters:
     ///   - audioFile: The file, read from its current position.
     ///   - finishAfterFile: Whether to finalize and finish after the file.
-    /// - Throws: An error if the session cannot accept input.
+    /// - Throws: An error if the session cannot accept input,
+    ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
+    ///   that its model's declared capabilities exclude.
+    ///   An option that only the model's executor rejects fails later,
+    ///   if the analyzer prepares the module, after this method has returned.
     public func start(inputAudioFile audioFile: AVAudioFile, finishAfterFile: Bool = false)
         async throws
     {
@@ -524,15 +564,30 @@ public final actor SpeechAnalyzer {
     /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
         guard finishAfter, case .success = result else { return }
-        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = await fail(error) }
+        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = fail(error) }
     }
 
     /// Claims the single input slot.
+    ///
+    /// Before it claims the slot, it checks the requests of the provider modules
+    /// that have no prepared engine, so that a request that a model cannot serve
+    /// fails before the input operation reads.
+    /// The method is synchronous, so no module change, cancellation, or finish
+    /// runs between the check and the claim.
+    /// Preparation checks the capabilities again, together with availability.
+    /// - Throws: An error if the analyzer is busy, or the session's failure
+    ///   after a rejected request fails the session. A rejected request leaves the slot free.
     private func reserveInput() throws {
         guard !inputActive, !finishing else {
             throw SpeechRecognitionError.invalidSessionState(
                 "The analyzer is already reading input or finishing."
             )
+        }
+        let preparedIDs = slots.reduce(into: Set<ObjectIdentifier>()) { $0.formUnion($1.moduleIDs) }
+        do {
+            try Self.validateCapabilities(of: bindings.filter { !preparedIDs.contains($0.id) })
+        } catch {
+            throw fail(error)
         }
         inputActive = true
     }
@@ -570,7 +625,7 @@ public final actor SpeechAnalyzer {
             {
                 throw error
             }
-            throw await fail(error)
+            throw fail(error)
         }
     }
 
@@ -724,7 +779,7 @@ public final actor SpeechAnalyzer {
                     while try await group.next() != nil {}
                 } catch {
                     if error is CancellationError { throw error }
-                    throw await fail(error)
+                    throw fail(error)
                 }
             }
         } catch {
@@ -858,7 +913,7 @@ public final actor SpeechAnalyzer {
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
-            throw await fail(error)
+            throw fail(error)
         }
     }
 
@@ -933,7 +988,7 @@ public final actor SpeechAnalyzer {
     /// Records a session failure, closes every module's results, and starts cleanup.
     /// - Returns: The recorded failure.
     @discardableResult
-    private func fail(_ error: any Error) async -> any Error {
+    private func fail(_ error: any Error) -> any Error {
         if let failure { return failure }
         if state == .cancelled || state == .finished { return CancellationError() }
         failure = error
@@ -1055,7 +1110,7 @@ public final actor SpeechAnalyzer {
             for binding in added { binding.finish(failure, false) }
             throw failure ?? CancellationError()
         } catch {
-            throw await fail(error)
+            throw fail(error)
         }
     }
 
