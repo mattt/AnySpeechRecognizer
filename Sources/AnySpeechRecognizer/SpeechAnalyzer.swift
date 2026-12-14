@@ -130,10 +130,12 @@ public final actor SpeechAnalyzer {
     /// Creates an analyzer and starts analyzing an input sequence autonomously.
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
-    /// If a module's model does not declare an option that the module requests,
-    /// the session fails before it reads the sequence,
+    /// After the analyzer binds its modules, if a module's model does not declare
+    /// an option that the module requests, the session fails before it reads the sequence,
     /// and the module's results end with a ``SpeechRecognitionError``
     /// of the kind ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
+    /// If binding the modules fails first, for example because a module appears twice,
+    /// the results end with the binding error instead.
     /// - Parameters:
     ///   - inputSequence: Audio with optional explicit start times.
     ///   - modules: Package modules.
