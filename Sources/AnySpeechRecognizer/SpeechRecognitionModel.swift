@@ -74,8 +74,10 @@ public protocol SpeechRecognitionModel: Sendable {
     var modelID: String { get }
     /// The modules, options, and input modes the model supports.
     ///
-    /// The analyzer reads this property when an input operation starts
-    /// and again when it prepares the module, so the getter must return quickly
+    /// When an input operation starts, the analyzer reads this property
+    /// for each module that uses the model and has no prepared engine,
+    /// and it reads the property again when it prepares the module,
+    /// so the getter must return quickly
     /// and must not load models or start downloads.
     var capabilities: SpeechRecognitionCapabilities { get }
     /// Creates an unloaded executor for one module in one analyzer.

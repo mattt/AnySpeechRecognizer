@@ -126,6 +126,10 @@ public final actor SpeechAnalyzer {
     /// Creates an analyzer and starts analyzing an input sequence autonomously.
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
+    /// If a module's model does not declare an option that the module requests,
+    /// the session fails before it reads the sequence,
+    /// and the module's results end with a ``SpeechRecognitionError``
+    /// of the kind ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
     /// - Parameters:
     ///   - inputSequence: Audio with optional explicit start times.
     ///   - modules: Package modules.
@@ -149,6 +153,22 @@ public final actor SpeechAnalyzer {
         self.contextValue = analysisContext
         self.volatileHandler = volatileRangeChangedHandler
         (self.bindings, self.configurationError) = Self.bind(modules)
+        // The same check as an input operation's, before the reader starts.
+        // A rejected configuration has already closed the results with its own error,
+        // and the reader reports that error.
+        if configurationError == nil {
+            do {
+                try Self.validateCapabilities(of: bindings)
+            } catch {
+                // No engine, preparation, or input exists yet,
+                // so the failure only closes the results and leaves the input slot free.
+                failure = error
+                state = .failed
+                for binding in bindings { binding.finish(error, false) }
+                cleanup = Task {}
+                return
+            }
+        }
         self.inputActive = true
         let task = Task<CMTime?, any Error> { [weak self] in
             let source = InputSource.sequence(AnyInputSequence(inputSequence))
@@ -494,7 +514,10 @@ public final actor SpeechAnalyzer {
     /// Keep a reference to the analyzer: releasing it ends the input.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Throws: An error if the session cannot accept input,
-    ///   or ``SpeechRecognitionError`` for an option that a module's model does not support.
+    ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
+    ///   that its model's declared capabilities exclude.
+    ///   An option that only the model's executor rejects fails later,
+    ///   when the analyzer prepares the module, after this method has returned.
     public func start<InputSequence: AsyncSequence & Sendable>(inputSequence: InputSequence)
         async throws where InputSequence.Element == AnalyzerInput
     {
@@ -508,7 +531,10 @@ public final actor SpeechAnalyzer {
     ///   - audioFile: The file, read from its current position.
     ///   - finishAfterFile: Whether to finalize and finish after the file.
     /// - Throws: An error if the session cannot accept input,
-    ///   or ``SpeechRecognitionError`` for an option that a module's model does not support.
+    ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
+    ///   that its model's declared capabilities exclude.
+    ///   An option that only the model's executor rejects fails later,
+    ///   when the analyzer prepares the module, after this method has returned.
     public func start(inputAudioFile audioFile: AVAudioFile, finishAfterFile: Bool = false)
         async throws
     {

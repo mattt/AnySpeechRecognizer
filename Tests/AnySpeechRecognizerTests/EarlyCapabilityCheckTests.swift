@@ -113,7 +113,57 @@ private func expectUnsupported(
     let (url, file) = try audioFile()
     defer { try? FileManager.default.removeItem(at: url) }
     let analyzer = SpeechAnalyzer(modules: [module])
-    await expectUnsupported { try await analyzer.start(inputAudioFile: file) }
+    // A start that returned would leave the analyzer reading the file.
+    let error = try await #require(throws: SpeechRecognitionError.self) {
+        try await analyzer.start(inputAudioFile: file)
+    }
+    #expect(error.kind == .unsupportedConfiguration)
+    #expect(file.framePosition == 0)
+    await expectUnsupported { _ = try await collect(module) }
+}
+
+@Test func unsupportedOptionFailsSequenceInitializerBeforeReading() async throws {
+    let (executor, module) = unsupportedTranscriber()
+    let sequence = RecordingSequence()
+    let analyzer = SpeechAnalyzer(inputSequence: sequence, modules: [module])
+    // The initializer fails the session before it returns, so no reader runs after it.
+    try #require(await analyzer.state == .failed)
+    #expect(!sequence.requested.isSet)
+    await expectUnsupported { _ = try await collect(module) }
+    // The input slot is free: the next input operation reports the session's failure.
+    await expectUnsupported { _ = try await analyzer.analyzeSequence(RecordingSequence()) }
+    #expect(!sequence.requested.isSet)
+    #expect(await executor.prepareCount == 0)
+}
+
+@Test func unsupportedOptionFailsSequenceInitializerForEmptyInput() async throws {
+    let (_, module) = unsupportedTranscriber()
+    let analyzer = SpeechAnalyzer(
+        inputSequence: AsyncStream<AnalyzerInput> { $0.finish() },
+        modules: [module]
+    )
+    try #require(await analyzer.state == .failed)
+    await expectUnsupported { _ = try await collect(module) }
+    await expectUnsupported { _ = try await analyzer.finalizeAndFinishThroughEndOfInput() }
+}
+
+@Test func unsupportedDiarizationOptionFailsSequenceInitializerBeforeReading() async throws {
+    let (_, module) = unsupportedDiarizer()
+    let sequence = RecordingSequence()
+    let analyzer = SpeechAnalyzer(inputSequence: sequence, modules: [module])
+    try #require(await analyzer.state == .failed)
+    #expect(!sequence.requested.isSet)
+    await expectUnsupported { _ = try await collect(module) }
+}
+
+@Test func unsupportedOptionFailsFileInitializerBeforeReading() async throws {
+    let (_, module) = unsupportedTranscriber()
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let error = try await #require(throws: SpeechRecognitionError.self) {
+        _ = try await SpeechAnalyzer(inputAudioFile: file, modules: [module])
+    }
+    #expect(error.kind == .unsupportedConfiguration)
     #expect(file.framePosition == 0)
     await expectUnsupported { _ = try await collect(module) }
 }

@@ -32,13 +32,16 @@ For a module whose model is not ``SystemSpeechModel``,
 the analyzer checks the request against the provider's declared capabilities.
 A request for an option that the capabilities exclude fails
 with an error of the kind `unsupportedConfiguration`.
-If the module is not prepared when an input operation starts,
+If the module is not prepared when an input operation starts
+and it requests an option that the capabilities exclude,
 the operation fails before it reads input, also when the input is empty.
 Preparation checks the request again before the executor's `prepare(_:)`.
 An unavailable model, missing assets, and other configuration that a provider rejects
 in its own preparation, such as an out-of-range value, fail when the analyzer prepares the module.
 If you do not call ``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)``,
-that happens at the first buffer.
+the session's first preparation happens at its first buffer.
+After that, ``SpeechAnalyzer-15uy6/setModules(_:)`` prepares an added module
+during the change, without waiting for another buffer.
 If input or result consumption stops early, call
 ``SpeechAnalyzer-15uy6/cancelAndFinishNow()`` and wait for cleanup.
 

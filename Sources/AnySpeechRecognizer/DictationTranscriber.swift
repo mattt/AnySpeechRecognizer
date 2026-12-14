@@ -79,7 +79,8 @@ public final class DictationTranscriber: LocaleDependentSpeechModule, AnalyzerMo
     /// the analyzer checks the options against the provider's capabilities,
     /// and an option that the capabilities exclude fails with an error of the kind
     /// ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
-    /// If the module is not prepared when an input operation starts,
+    /// If the module is not prepared when an input operation starts
+    /// and it requests an option that the capabilities exclude,
     /// the operation fails before it reads input, also when the input is empty.
     /// Preparation checks the options again before the executor's `prepare(_:)`.
     ///
