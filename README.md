@@ -413,6 +413,11 @@ let transcriber = SpeechTranscriber(
 
 To use a conversion that you make with [`Tools/CohereConversion`](Tools/CohereConversion),
 pass its output directory as `assets: .directory(url)`.
+This version reads conversions with tensor contract 2,
+which encode each segment in a window of 5, 15, or 35 seconds
+and score only the transcript's classes for word timing.
+It rejects a directory from an earlier conversion with `SpeechRecognitionError.missingAssets`;
+convert the model again.
 
 Set the language of recordings shorter than 4 seconds:
 the model card advises against automatic detection for them.
@@ -976,14 +981,16 @@ Transcribe 2 was not run on the utterances, and its error rates were not compare
 | LibriSpeech test-clean, 3–8 min files | 1.33% | | 1.31% |
 | LibriSpeech test-other, 3–8 min files | 2.20% | | 1.88% |
 | FLEURS German | 3.80% | 3.84% | 2.87% |
-| FLEURS French | 5.59% | 5.59% | 3.62% |
+| FLEURS French | 5.62% | 5.59% | 3.62% |
 | FLEURS Japanese (CER) | 4.42% | 4.42% | 2.75% |
 
-On the 3–8 min files, Nano took 69 to 78 seconds per hour of audio
+On the 3–8 min files, Nano took about 32 seconds per hour of audio
 and Transcribe 2 about 4.5 minutes, without model loading.
 Short files in separate processes take longer, because of the slow first segment.
-Peak memory on a 309-second file was a physical footprint of 0.6 GB for Nano
+Peak memory on a 309-second file was a physical footprint of 0.5 GB for Nano
 and 9.3 GB for Transcribe 2.
+The Nano figures are from its tensor contract 2 conversion
+and the Transcribe 2 figures from its earlier conversion.
 
 With Parakeet v3 in the same analyzer,
 Sortformer's diarization error rate on the 16 AMI test meetings,
@@ -1163,3 +1170,6 @@ licensed under the Apache License, Version 2.0.
 The Cohere segmentation, features, and word alignment follow
 [transformers](https://github.com/huggingface/transformers),
 licensed under the Apache License, Version 2.0.
+The Cohere encoder windows and the word aligner that scores only a transcript's classes
+follow the Core ML conversion of
+[Whisper Notes](https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml).

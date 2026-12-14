@@ -11,8 +11,8 @@ The tool is not part of the Swift package products, and it never uploads.
 
 | Variant | Checkpoint | Status |
 | --- | --- | --- |
-| `2.0-nano` | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) at `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8` | Converted and verified |
-| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified |
+| `2.0-nano` | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) at `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8` | Converted and verified with tensor contract 2 |
+| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified with tensor contract 1; not yet converted with contract 2 |
 
 The converter loads the checkpoints with transformers,
 whose `CohereAsrV2ForConditionalGeneration` first shipped in 5.27.0,
@@ -29,9 +29,9 @@ Revisions are defined in `cohere.py`.
 
 | File | Contents | `2.0-nano` | `2.0` |
 | --- | --- | --- | --- |
-| `AudioEncoder.mlmodelc` | Audio encoder for one 35-second window, and the keys and values of the decoder's cross-attention | 735 MB | 1,998 MB |
+| `AudioEncoder.mlmodelc` | Audio encoder for windows of 5, 15, and 35 seconds, and the keys and values of the decoder's cross-attention | 735 MB | 1,998 MB |
 | `TextDecoder.mlmodelc` | Text decoder for one token, with a 512-token KV cache in Core ML states | 152 MB | 152 MB |
-| `WordAligner.mlmodelc` | Word timestamp (CTC) head and word boundary head | 54 MB | 85 MB |
+| `WordAligner.mlmodelc` | Word timestamp (CTC) head for the classes of a transcript, and word boundary head | 54 MB | 85 MB |
 | `tokenizers.json` | The text and alignment tokenizers | 1 MB | 1 MB |
 | `cohere_transcribe_config.json` | Prompt token IDs, languages, and audio and alignment settings | < 1 MB | < 1 MB |
 | `conversion.json` | Source, tool versions, settings, and the size and SHA-256 digest of every file | < 1 MB | < 1 MB |
@@ -50,29 +50,51 @@ See [int8 and float16](#int8-and-float16) for the choice.
 
 ### Tensor interface
 
+This is tensor contract 2.
+`cohere_transcribe_config.json` records it as `contract_version`,
+and the runtime rejects a directory with another contract
+(a conversion without the field has contract 1).
+Contract 1 had one fixed encoder window and an aligner that returned the logits of every class.
+
 The models are ML programs with an iOS 18 and macOS 15 deployment target,
 which stateful models need.
-Every shape is fixed.
 L is the number of decoder layers and D the width of the encoder.
+F is the number of mel frames in a window: 501, 1,501, or 3,501, for 5, 15, or 35 seconds.
+T is the number of encoder tokens for F frames: 63, 188, or 438.
+K is the number of alignment classes that the caller asks for.
 
 | Model | Inputs | Outputs | States |
 | --- | --- | --- | --- |
-| Encoder | `mel` Float32 [1, 128, 3501], `mel_length` Int32 [1] | `cross_keys` and `cross_values` Float16 [L, 8, 438, 128], `timestamp_states` and `boundary_states` Float32 [1, 438, D] | None |
+| Encoder | `mel` Float32 [1, 128, F], `mel_length` Int32 [1] | `cross_keys` and `cross_values` Float16 [L, 8, T, 128], `timestamp_states` and `boundary_states` Float32 [1, T, D] | None |
 | Decoder | `input_ids` Int32 [1, 1], `position_ids` Int32 [1], `causal_mask` Float32 [1, 1, 1, 512], `cross_mask` Float32 [1, 1, 1, 438] | `token_ids` Int32 [1, 1] | For each layer, `key_cache_<n>` and `value_cache_<n>` Float16 [1, 4, 512, 128], and `cross_key_<n>` and `cross_value_<n>` Float16 [1, 8, 438, 128] |
-| Word aligner | `timestamp_states` and `boundary_states` Float32 [1, 438, D], `mel` and `mel_length` as for the encoder | `ctc_logits` Float32 [438, 14965], `boundary_logits` Float32 [3501, 2] | None |
+| Word aligner | `timestamp_states` and `boundary_states` Float32 [1, T, D], `mel` Float32 [1, 128, F], `mel_length` Int32 [1], `classes` Int32 [K] | `class_logits` Float32 [T, K], `boundary_logits` Float32 [F, 2] | None |
 
+The encoder's `mel` input has the three enumerated shapes, and one set of weights serves them.
+The runtime takes the shortest window that holds the segment.
 The encoder takes log-mel features with the frames after `mel_length` set to zero.
 It masks the padding after each convolution and in attention, as transformers does,
-so the padding does not change the valid rows.
+so the padding does not change the valid rows,
+and a segment gets the same rows from each window that holds it.
+
+The word aligner cannot mix enumerated and range shapes in one model,
+so its inputs have ranges: 1 to 438 tokens, 1 to 3,501 frames, and 1 to 14,965 classes.
+The caller passes the encoder states and the mel of the same window.
 
 One encoder pass serves the transcript and the word times.
-The caller copies `cross_keys` and `cross_values` into the decoder's states
-once for each segment, and the decoder reads them at each step.
+The caller copies `cross_keys` and `cross_values` into the first T tokens of the decoder's states
+once for each segment, sets the rest to zero, and masks them with `cross_mask`.
+The decoder reads them at each step.
 The two other outputs are the hidden states
 of the layers that the word timestamp and word boundary heads read.
 
-The decoder writes the key and value of its token at `position_ids`
-and attends over the cache with `causal_mask`,
+The word aligner returns the word timestamp logits of the classes in `classes` only:
+the alignment labels of the transcript and the blank.
+The Viterbi alignment takes exactly one class for each token on every path,
+so the log-softmax normalizer, which is the same for every class of a frame,
+does not change the best path, and the aligner does not compute it.
+
+The decoder writes the key and value of its token at `position_ids`,
+in place (`slice_update`), and attends over the cache with `causal_mask`,
 an additive mask that is 0 where the token may attend and -10,000 elsewhere.
 `cross_mask` masks the encoder's padding in the same way.
 `token_ids` holds the greedy next token.
@@ -134,12 +156,16 @@ The report is `build/reports/verify-<directory>.json`.
 
 ### Results
 
-Observed on December 8, 2026, on an M4 Max with macOS 27.0.1.
+Observed on an M4 Max with macOS 27.0.1:
+the Nano rows marked "contract 2" on December 14, 2026, and the other rows,
+with the contract 1 conversions, on December 8, 2026.
 transformers itself reproduced the checkpoint's expected transcript for all 28 Nano clips.
 The word times are for 953 words with Nano and 942 with 2.0.
 
 | Artifacts | Encoder / decoder units | Key cosine, mean / min | Teacher-forced tokens | Identical transcripts | Word times identical / within 20 ms |
 | --- | --- | --- | --- | --- | --- |
+| Nano, PyTorch wrappers, contract 2 | | 1.0000 / 1.0000 | 2,050 / 2,050 | 28 / 28 | 953 / 953 |
+| Nano, float16, contract 2 | GPU / CPU | 0.9999 / 0.488 | 2,049 / 2,050 | 28 / 28 | 951 / 953 |
 | Nano, PyTorch wrappers | | 1.0000 / 1.0000 | 2,050 / 2,050 | 28 / 28 | 953 / 953 |
 | Nano, int8 | GPU / CPU | 0.9992 / 0.404 | 2,049 / 2,050 | 26 / 28 | 933 / 949 |
 | Nano, int8 | Neural Engine / Neural Engine | 0.9967 / 0.353 | 2,049 / 2,050 | 26 / 28 | 926 / 942 |
@@ -151,6 +177,14 @@ The word times are for 953 words with Nano and 942 with 2.0.
 The two transcripts that differ with Nano int8 have "immigrant" for "émigrant" in French
 and a comma for a full stop in Chinese.
 A few encoder tokens deviate strongly in every conversion, as the minimum cosines show.
+
+With contract 2, 14 of the 28 clips took the 15-second window and 14 the 35-second window.
+The verifier pads the reference keys and values of the decoder test to 438 tokens,
+as the runtime does,
+and compares the aligner's class logits with transformers' logits of the same classes.
+The largest difference of a clip was 0.02 with the PyTorch wrappers,
+and 0.17 to 16.2 with Core ML, at the encoder tokens that deviate;
+the word times did not change.
 
 ### Test fixtures
 
@@ -184,12 +218,28 @@ The [README](../../README.md#accuracy-and-performance) has the error rates.
 These are from macOS 27.0.1, Xcode 27.2, and coremltools 9.0.
 Other jobs used this Mac during the measurements, so treat the times as rough.
 
-- **Window.** The encoder has one fixed window of 35 seconds, the model's longest segment.
-  With Nano in float16, one pass took 46 ms on the GPU,
-  and an encoder for 10 seconds took 18 ms.
-  A 5-second clip therefore costs about 27 ms more than it would with a shorter window.
-  That is little beside loading the model,
-  so the converter does not make an encoder for each of several lengths.
+- **Windows.** Contract 1 had one fixed window of 35 seconds, the model's longest segment.
+  Whisper Notes' conversion has windows of 5, 15, and 35 seconds
+  (see [the comparison](reports/whisper-notes-comparison.md)),
+  and this conversion takes the same lengths, as enumerated shapes of one encoder.
+  On the GPU, Core ML prepares the model again each time the input shape changes,
+  which took about 450 ms for each call that changed the window.
+  The runtime therefore loads one `MLModel` for each window from the same compiled model.
+  With Nano in float16 on the GPU, a pass then took 14, 24, and 45 ms for the three windows,
+  and the extra instances raised the peak footprint by about 92 MiB.
+  On the CPU, the passes took 31, 62, and 128 ms.
+  In float16 on the GPU, the window can change a result through rounding:
+  5 of the 845 files of the Nano evaluation had a different transcript than with contract 1,
+  and one more French word was wrong.
+  The report lists the five files.
+- **Word aligner.** In contract 1, the word aligner returned the logits of all 14,965 classes
+  for 438 tokens, and its prediction was 7.49 s of the 13.4 s for the 28 test clips.
+  It now scores only the classes of the transcript, as Whisper Notes' conversion does,
+  and the word timing of the 28 clips took about 0.2 s.
+  The word times were the same as with contract 1 (see [Results](#results)).
+  It stays in float32, as transformers keeps it,
+  because its norms sum over every mel frame.
+  It returns logits because a log-softmax on the GPU was minus infinity for most classes.
 - **Neural Engine.** `MLComputePlan` places all but 4 of the Nano encoder's 2,916 operations
   and all but 21 of the int8 decoder's 590 on the Neural Engine.
   The encoder is about as fast there as on the GPU (49 ms against 58 ms with int8),
@@ -197,11 +247,22 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
   The transcript counts were the same, and the word times slightly worse,
   so the runtime uses the GPU for the encoder by default.
   2.0 was not tested on the Neural Engine.
-- **Decoder block.** A Nano decoder step of one token took 2.0 ms on the CPU, 2.5 ms on the GPU,
-  and 3.7 ms on the Neural Engine, in float16.
-  A block of 8 tokens took 3.4 to 4.0 ms.
-  The prompt has 6 tokens, so a longer block saves nothing,
-  and the runtime runs the decoder on the CPU by default.
+- **Decoder cache.** Each step writes the key and value of its token into the cache state in place.
+  Contract 1 rewrote the whole cache at each step,
+  and a Nano decoder step on the CPU took 2.0 ms instead of 1.7 ms.
+  With `index_put` on float32 caches, Core ML dropped the writes without an error,
+  and the transcripts were wrong; `verify.py` catches this.
+- **Decoder units.** A Nano decoder step of one token took 2.0 ms on the CPU, 2.5 ms on the GPU,
+  and 3.7 ms on the Neural Engine, in float16 with contract 1,
+  so the runtime runs the decoder on the CPU by default.
+- **int8 decoder.** Whisper Notes' decoder has int8 weights.
+  Here, an int8 Nano decoder step took 2.0 ms on the CPU, the same as float16,
+  4.6 ms on the GPU, and 3.4 ms on the Neural Engine, so the decoder stays float16.
+- **Prompt in one call.** A decoder with a block of 1 to 8 tokens read the 6 prompt tokens
+  in 4.1 ms instead of 6 steps of 1.7 ms,
+  but its later one-token steps were about 0.1 ms slower, which cancels the saving,
+  and it changed one of 36 transcripts ("。" became "," in a Chinese test clip).
+  The decoder therefore keeps a block of one token.
 - **Float16 overflow.** The residual streams reach about 900,
   and their squares in RMSNorm overflow float16.
   The wrapper divides each row by its largest magnitude first.
@@ -209,9 +270,6 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
   the Nano decoder on the CPU got one of 171 teacher-forced tokens wrong,
   and with the table in float16, none.
   The table costs 16 MB.
-- **Word aligner.** It stays in float32, as transformers keeps it,
-  because its norms sum over every mel frame.
-  It returns logits because a log-softmax on the GPU was minus infinity for most classes.
 - **coremltools.** The Python binding of coremltools 9.0 frees a prediction's input arrays
   on a background thread without Python's lock, which crashed the verifier.
   `verify.py` keeps the arrays until it exits.
@@ -229,7 +287,7 @@ so its default is float16.
 2.0 needs 4.3 GB in float16, so its default is int8.
 
 Each time below is one run of the release build of `hear evaluate` with word times,
-and includes loading.
+with the contract 1 conversions, and includes loading.
 Peak memory is resident memory, which includes mapped weights, and then physical footprint.
 
 | Conversion | 309 s file | 26 s file | Peak resident | Peak footprint |
@@ -285,6 +343,7 @@ mise run format
 ```
 
 The generator reads sizes and digests from the Hugging Face API without downloading weights.
+It refuses a conversion whose `conversion.json` records another tensor contract than the runtime's.
 Without arguments, it writes a table without manifests, which is the state before the upload.
 
 ## License and attribution
@@ -292,6 +351,11 @@ Without arguments, it writes a table without manifests, which is the state befor
 The code in this directory is licensed under the Apache License, Version 2.0.
 The wrappers in `cohere.py` reimplement forward passes of transformers'
 `CohereAsrV2ForConditionalGeneration`, also licensed under the Apache License, Version 2.0.
+
+The encoder windows and the word aligner that scores only the transcript's classes
+follow the conversion that Whisper Notes published in
+[WhisperNotesHQ/cohere-transcribe-2-nano-coreml](https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml).
+This directory uses their ideas, not their code or their model files.
 
 Cohere Transcribe 2 is licensed under the Apache License, Version 2.0.
 Each output's `README.md`, `conversion.json`, and model metadata contain the attribution

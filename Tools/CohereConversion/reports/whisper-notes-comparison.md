@@ -141,4 +141,121 @@ Whisper Notes and float16 agreed on 185 of 196 word times and int8 and float16 o
 | The six prompt tokens in one decoder call | The prompt is 6 decoder steps, about 12 ms for each clip, 2.4% of the time on the test clips before other changes. | Adopt only in a form that keeps every transcript identical (checked in phase 2). |
 | One cache position returned for each step | This package keeps the self-attention cache in Core ML states, so the decoder returns no cache. Its update still rewrites every position of the cache at each step. | Check whether a one-position state update is faster (phase 2). |
 
-Phase 2 adds its results to this report.
+## Phase 2: the changes and their measurements
+
+Phase 2 changed this package's conversion and runtime to tensor contract 2,
+which `Tools/CohereConversion/README.md` describes.
+It does not load Whisper Notes' files or run their code.
+
+### What changed and what did not
+
+| Technique | Measurement | Result |
+| --- | --- | --- |
+| Encoder windows of 5, 15, and 35 seconds | One encoder with enumerated `mel` shapes. On the GPU, Core ML prepared the model again at each change of window, about 450 ms for each such call. With one `MLModel` instance for each window, loaded from the same compiled model, a pass took 14, 24, and 45 ms, and the peak footprint rose by about 92 MiB. | Adopted, with one instance for each window. |
+| Word timing from the transcript's classes only | The word aligner takes `classes` and returns their logits only. Its prediction took 0.22 s for the 28 test clips, against 7.39 s. | Adopted. |
+| Cache writes at the step's position only | An in-place slice of the cache state (`slice_update`) instead of a rewrite of the whole cache. A Nano decoder step on the CPU took 1.74 ms against 2.02 ms. | Adopted. |
+| int8 decoder weights | A Nano decoder step took about 2.0 ms on the CPU, the same as float16, 4.6 ms on the GPU, and 3.4 ms on the Neural Engine. | Skipped: no compute unit was faster than the float16 decoder on the CPU. |
+| The six prompt tokens in one decoder call | A decoder with a block of 1 to 8 tokens read the prompt in 4.07 ms instead of 6 steps of 1.74 ms, but its later steps took 1.73 ms against 1.62 ms for the one-token decoder in the same run, which cancels the saving. With the prompt in one call, one of the 36 clips changed: in `cmn_hans_cn-1759__row_000709`, "。" became ",". | Skipped: the output was not identical, and the total time did not fall. |
+
+### Time and memory
+
+Measured on December 14, 2026, on the same Mac and clip sets as phase 1, after the phase 1 runs.
+"Published float16" is the published conversion at `96c4d63d` with the runtime before phase 2
+(this branch at `c397f6d`), and "contract 2" is the new float16 conversion with the new runtime.
+Each round ran both arms in fresh processes, and the order alternated from round to round;
+there were 8 rounds.
+
+| Clip set | Arm | Seconds, median (range) | Peak footprint, median | Load, median | Warm-up item, median |
+| --- | --- | --- | --- | --- | --- |
+| 28 test clips | Published float16 | 13.40 (13.09–14.33) | 628 MiB | 0.16 s | 0.78 s |
+| 28 test clips | Contract 2 | **5.09** (4.90–5.29) | 646 MiB | 0.45 s | 0.49 s |
+| 8 FLEURS clips | Published float16 | 3.20 (3.11–3.55) | 536 MiB | 0.16 s | 0.70 s |
+| 8 FLEURS clips | Contract 2 | **1.13** (1.08–1.59) | 496 MiB | 0.45 s | 0.43 s |
+
+Contract 2 was faster in 8 of 8 rounds on both clip sets,
+with a median paired saving of 62.3% on the test clips and 64.7% on the FLEURS clips.
+Its load takes longer because it loads three encoder instances.
+
+| Clip set | Arm | Features | Encoder | Decoder | Word timing | Word aligner prediction |
+| --- | --- | --- | --- | --- | --- | --- |
+| 28 test clips | Published float16 | 0.11 s | 1.64 s | 4.26 s | 7.45 s | 7.39 s |
+| 28 test clips | Contract 2 | 0.11 s | 1.13 s | 3.59 s | 0.23 s | 0.22 s |
+| 8 FLEURS clips | Published float16 | 0.02 s | 0.44 s | 0.61 s | 2.13 s | 2.11 s |
+| 8 FLEURS clips | Contract 2 | 0.02 s | 0.55 s | 0.51 s | 0.04 s | 0.04 s |
+
+On the FLEURS clips, the encoder took longer with contract 2
+because the first prediction of each window instance is slow on the GPU:
+the warm-up item uses the 5-second or 15-second window,
+and the first clip that needs the other one pays about 0.3 s.
+Phase 1 measured Whisper Notes' host at 6.32 s and 0.81 s on these sets,
+with peak footprints of 125 MiB and 101 MiB, in other runs of the same session.
+This package's peak footprint stays near 500 to 650 MiB,
+mostly the float16 encoder on the GPU.
+
+### Transcripts and word times
+
+Contract 2 gave the same transcripts as the published conversion on all 28 test clips
+and all 8 FLEURS clips, in every run.
+Against transformers, 27 of the 28 test transcripts are identical in both arms;
+the other is the Chinese "。" that became "," in phase 1.
+
+The word times of the two arms differ in two words, by 10 ms each:
+one in `el_gr-1752__row_000511` and one in the FLEURS clip `vi_vn/9897090359729012443`.
+All other words of the 36 clips have identical times.
+Against transformers' word times on the test clips:
+
+| Arm | Words | Identical | Within 20 ms | Largest difference |
+| --- | --- | --- | --- | --- |
+| Published float16 | 953 | 951 | 952 | 80 ms |
+| Contract 2 | 953 | 950 | 952 | 80 ms |
+
+The stated bound for the word times is therefore 10 ms against the published conversion,
+one mel frame.
+In exact arithmetic, neither the windows nor the class-only aligner changes a word time:
+`verify.py` with the PyTorch wrappers, which pad as the runtime does,
+gives all 953 word times identical to transformers,
+and with Core ML it gives 951 identical and 953 within 20 ms, as for the published conversion.
+Both clips with a 10 ms difference used the 15-second window,
+so float16 rounding in the shorter encoder window on the GPU is a likely cause,
+but these runs do not separate it from rounding in the aligner.
+
+### Evaluation sets
+
+`Tools/natural-speech-eval.py` ran both arms on the 845 files of the Nano evaluation
+(LibriSpeech utterances and 3–8 min files, and 100 FLEURS files each in German, French, and Japanese),
+one process for each file, with automatic language.
+The published arm used `hear` built from `c397f6d` with the published conversion.
+
+| Set | Files | Published float16, error rate | Contract 2, error rate | Published float16, RTF | Contract 2, RTF |
+| --- | --- | --- | --- | --- | --- |
+| LibriSpeech test-clean, utterances | 252 | 1.94% | 1.94% | 0.0906 | 0.0526 |
+| LibriSpeech test-other, utterances | 281 | 3.34% | 3.34% | 0.1053 | 0.0607 |
+| LibriSpeech test-clean, 3–8 min files | 6 | 1.33% | 1.33% | 0.0197 | 0.0088 |
+| LibriSpeech test-other, 3–8 min files | 6 | 2.20% | 2.20% | 0.0197 | 0.0088 |
+| FLEURS German | 100 | 3.80% | 3.80% | 0.0538 | 0.0262 |
+| FLEURS French | 100 | 5.59% | 5.62% | 0.0751 | 0.0433 |
+| FLEURS Japanese (CER) | 100 | 4.42% | 4.42% | 0.0600 | 0.0318 |
+
+The real-time factors include each process's slow first prediction.
+On the 309-second file `clean-1188-133604-long`, three runs of each arm in alternating order
+took 6.0 to 8.7 s with the published conversion and 3.1 s with contract 2,
+with peak physical footprints of 554 to 573 MB and 480 to 482 MB.
+
+The transcripts of 5 of the 845 files differ:
+
+| File | Published float16 | Contract 2 | transformers (float32, CPU) |
+| --- | --- | --- | --- |
+| LibriSpeech `5764-299665-0005` | "their Creator" | "their creator" | "their Creator" |
+| LibriSpeech `7975-280057-0002` | "Fristow" (3 times) | "Frostow" (3 times) | "Frostow" |
+| FLEURS fr `10399459061919571703` | "site web" | "site Web" | "site Web" |
+| FLEURS fr `10551999992203614767` | "des photos, etc. de suspects" | "des photos (exc.) de suspects" | "des photos, etc. de suspects" |
+| FLEURS ja `11636650127940796108` | "マリーン" | "マリーニ" | "マリーン" |
+
+Contract 2 matches transformers in two of these files and the published conversion in three.
+For `7975-280057-0002` and `10551999992203614767`,
+the verifier's Python pipeline with the contract 2 encoder on the GPU
+gave each published transcript in the 35-second window and the contract 2 transcript in the 15-second window.
+On the CPU, both windows gave the contract 2 transcript.
+So on the GPU, the window changes these results through float16 rounding.
+With the PyTorch wrappers in float32, the padding does not change the encoder's valid rows
+(see `verify.py --backends wrapper`).
