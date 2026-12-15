@@ -39,10 +39,17 @@ SUBSAMPLING = 8
 # Its centered transform gives one more frame, which is masked, as in the extractor's output.
 MAX_FRAMES = 3_501
 MAX_TOKENS = 438
-# The encoder and word aligner accept these window lengths, each with the extra masked frame.
-# The runtime runs each segment in the shortest window that holds it.
-WINDOW_SECONDS = (5, 15, 35)
-WINDOW_FRAMES = tuple(100 * seconds + 1 for seconds in WINDOW_SECONDS)
+# The encoder's window lengths for each weight format; the runtime runs each segment in the shortest window
+# that holds it. On the GPU, the first prediction of each window unpacks int8 weights again, which took about
+# 10 s for each window of 2.0, so int8 encoders have only the longest window.
+WINDOW_SECONDS = {"float16": (5, 15, 35), "int8": (35,)}
+
+
+def window_frames(weights: str) -> tuple[int, ...]:
+    """The encoder's window lengths in mel frames, each with the extra masked frame."""
+    return tuple(100 * seconds + 1 for seconds in WINDOW_SECONDS[weights])
+
+
 # The decoder's context: the prompt and transcript, as the generation configuration limits them.
 CONTEXT = 512
 # The version of the tensor interface, which the runtime checks in the configuration file.

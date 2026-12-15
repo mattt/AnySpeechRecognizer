@@ -115,6 +115,26 @@ def alternatives(items) -> str:
     return f"{', '.join(rest)}, or {last}" if rest else last
 
 
+def encoder_windows(record: dict[str, Any]) -> str:
+    """The encoder's windows, as the NOTICE states them."""
+    frames = record["conversion"]["windows"]
+    seconds = [str((count - 1) // 100) for count in frames]
+    if len(frames) == 1:
+        return f"one window of {frames[0]:,} mel frames ({seconds[0]} seconds)"
+    return (
+        f"windows of {alternatives(f'{count:,}' for count in frames)} mel frames\n"
+        f"  ({alternatives(seconds)} seconds) with one set of weights"
+    )
+
+
+def whisper_notes_ideas(record: dict[str, Any], classes: str) -> str:
+    """The ideas of the Whisper Notes conversion that this conversion uses, with the verb "follow"."""
+    head = f"the word timestamp head that scores only {classes}"
+    if len(record["conversion"]["windows"]) > 1:
+        return f"The encoder windows and {head}\nfollow"
+    return f"The {head.removeprefix('the ')}\nfollows"
+
+
 def notice(variant: cohere.Variant, record: dict[str, Any]) -> str:
     return f"""{variant.title} for Core ML
 
@@ -128,8 +148,7 @@ with its Tools/CohereConversion tool. The changes are:
 
 - The model was converted from PyTorch to three Core ML programs: AudioEncoder.mlmodelc,
   TextDecoder.mlmodelc, and WordAligner.mlmodelc, which holds the word timestamp and word boundary heads.
-- The audio encoder takes windows of {alternatives(f"{frames:,}" for frames in cohere.WINDOW_FRAMES)} mel frames
-  ({alternatives(map(str, cohere.WINDOW_SECONDS))} seconds) with one set of weights, and also computes
+- The audio encoder takes {encoder_windows(record)}, and also computes
   the keys and values of the decoder's cross-attention.
 - The text decoder takes one token at a time, keeps its caches in Core ML states,
   writes each token's keys and values into them in place, and returns the greedy next token instead of logits.
@@ -140,8 +159,7 @@ with its Tools/CohereConversion tool. The changes are:
 - {cohere.TOKENIZERS_FILE} and {cohere.CONFIG_FILE} are new files,
   derived from the original tokenizers and configuration.
 
-The encoder windows and the word timestamp head that scores only the caller's classes
-follow the Core ML conversion that Whisper Notes published:
+{whisper_notes_ideas(record, "the caller's classes")} the Core ML conversion that Whisper Notes published:
 {WHISPER_NOTES_REPOSITORY}
 No code or model files from it are included.
 
@@ -255,8 +273,7 @@ and coremltools {tools["coremltools"]} on macOS {tools["macos"]}.
 
 ## Acknowledgments
 
-The encoder windows and the word timestamp head that scores only a transcript's classes
-follow the ideas of the [Core ML conversion by Whisper Notes]({WHISPER_NOTES_REPOSITORY}).
+{whisper_notes_ideas(record, "a transcript's classes")} the ideas of the [Core ML conversion by Whisper Notes]({WHISPER_NOTES_REPOSITORY}).
 This conversion does not include their code or model files.
 
 ## License

@@ -18,7 +18,7 @@ For each fixture, the verifier computes transformers' log-mel features and check
    and the other classes get logits far below them, so the log-softmax normalizes over those classes only, which
    does not change the best alignment.
 
-Each fixture runs in the shortest encoder window that holds it, as the runtime runs it.
+Each fixture runs in the shortest window of the conversion that holds it, as the runtime runs it.
 
 It also compares the reference run with the outputs that `tests/samples.json` expects.
 """
@@ -26,6 +26,7 @@ It also compares the reference run with the outputs that `tests/samples.json` ex
 from __future__ import annotations
 
 import argparse
+import json
 import time
 from pathlib import Path
 
@@ -118,9 +119,9 @@ class Wrapper:
             return tuple(value.numpy() for value in self.aligner(*map(torch.from_numpy, arrays)))
 
 
-def window(frames: int) -> int:
+def window(frames: int, windows: list[int]) -> int:
     """The shortest encoder window that holds a number of valid mel frames."""
-    return next(length for length in cohere.WINDOW_FRAMES if length >= frames)
+    return next(length for length in windows if length >= frames)
 
 
 def padded(states: np.ndarray) -> np.ndarray:
@@ -195,6 +196,7 @@ def main() -> None:
 
     variant = cohere.VARIANTS[args.variant]
     artifacts = (args.artifacts or cohere.BUILD_DIR / variant.name).resolve()
+    windows = json.loads((artifacts / cohere.CONFIG_FILE).read_text())["audio"]["windows"]
     path = cohere.snapshot(variant, args.cache_dir)
     model, processor = cohere.load_reference(path)
 
@@ -272,7 +274,7 @@ def main() -> None:
             length, language = reference["length"], reference["language"]
             frames = int(length[0])
             tokens = cohere.token_count(frames)
-            mel = np.ascontiguousarray(reference["mel"][:, :, : window(frames)])
+            mel = np.ascontiguousarray(reference["mel"][:, :, : window(frames, windows)])
             started = time.monotonic()
             encoded = backend.encode(mel, length)
             encode_seconds = time.monotonic() - started

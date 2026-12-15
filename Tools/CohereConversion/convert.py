@@ -95,16 +95,15 @@ def save(
     shutil.move(str(work / destination.name), str(destination))
 
 
-def windows(shape) -> ct.EnumeratedShapes:
-    """The shapes of an input for each window length, `shape(frames)`, with the longest as the default."""
-    shapes = [shape(frames) for frames in cohere.WINDOW_FRAMES]
-    return ct.EnumeratedShapes(shapes=shapes, default=shapes[-1])
-
-
-MEL_INPUTS = [
-    ct.TensorType(name="mel", shape=windows(lambda frames: (1, cohere.MEL_BINS, frames)), dtype=np.float32),
-    ct.TensorType(name="mel_length", shape=(1,), dtype=np.int32),
-]
+def mel_inputs(weights: str) -> list[ct.TensorType]:
+    """The encoder's inputs: `mel` has one enumerated shape for each window, with the longest as the default,
+    or a fixed shape if there is only one window."""
+    shapes = [(1, cohere.MEL_BINS, frames) for frames in cohere.window_frames(weights)]
+    mel = shapes[0] if len(shapes) == 1 else ct.EnumeratedShapes(shapes=shapes, default=shapes[-1])
+    return [
+        ct.TensorType(name="mel", shape=mel, dtype=np.float32),
+        ct.TensorType(name="mel_length", shape=(1,), dtype=np.int32),
+    ]
 
 
 def mel_example() -> tuple[torch.Tensor, torch.Tensor]:
@@ -113,11 +112,11 @@ def mel_example() -> tuple[torch.Tensor, torch.Tensor]:
 
 
 def export_encoder(model, weights: str) -> ct.models.MLModel:
-    """One set of weights for every window length, as enumerated shapes of `mel`."""
+    """One set of weights for every window length of the weight format, as enumerated shapes of `mel`."""
     converted = convert(
         cohere.Encoder(model, cohere.MAX_FRAMES),
         mel_example(),
-        MEL_INPUTS,
+        mel_inputs(weights),
         [
             ct.TensorType(name="cross_keys", dtype=np.float16),
             ct.TensorType(name="cross_values", dtype=np.float16),
@@ -179,7 +178,7 @@ def export_aligner(model) -> ct.models.MLModel:
     )
 
 
-def model_config(model, processor, path: Path) -> dict[str, Any]:
+def model_config(model, processor, path: Path, weights: str) -> dict[str, Any]:
     tokenizer = processor.tokenizer
     config = model.config
     template = json.loads((path / "processor_config.json").read_text())
@@ -218,7 +217,7 @@ def model_config(model, processor, path: Path) -> dict[str, Any]:
             "mel_bins": cohere.MEL_BINS,
             "frames": cohere.MAX_FRAMES,
             "tokens": cohere.MAX_TOKENS,
-            "windows": list(cohere.WINDOW_FRAMES),
+            "windows": list(cohere.window_frames(weights)),
             "subsampling_factor": processor.subsampling_factor,
             "dither": processor.feature_extractor.dither,
         },
@@ -282,7 +281,7 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     path = cohere.snapshot(variant, args.cache_dir)
     model, processor = cohere.load_reference(path)
-    cohere.write_json(output / cohere.CONFIG_FILE, model_config(model, processor, path))
+    cohere.write_json(output / cohere.CONFIG_FILE, model_config(model, processor, path, weights))
     tokenizers = json.dumps(cohere.tokenizers(path), ensure_ascii=False, separators=(",", ":"))
     (output / cohere.TOKENIZERS_FILE).write_text(tokenizers)
     print(f"Loaded {variant.repo}@{variant.revision} ({time.monotonic() - started:.0f} s)")
@@ -293,7 +292,7 @@ def main() -> None:
             (cohere.DECODER_FILE, "text decoder", lambda: export_decoder(model, weights)),
             (
                 cohere.ENCODER_FILE,
-                "audio encoder for windows of " + ", ".join(f"{n}" for n in cohere.WINDOW_SECONDS) + " seconds",
+                "audio encoder for windows of " + ", ".join(map(str, cohere.WINDOW_SECONDS[weights])) + " seconds",
                 lambda: export_encoder(model, weights),
             ),
         ):
@@ -315,7 +314,7 @@ def main() -> None:
             "compute_precision": "float16; float32 in the word aligner",
             "context_length": cohere.CONTEXT,
             "frames": cohere.MAX_FRAMES,
-            "windows": list(cohere.WINDOW_FRAMES),
+            "windows": list(cohere.window_frames(weights)),
             "contract_version": cohere.CONTRACT_VERSION,
             "minimum_deployment_target": "iOS18 (macOS 15)",
         },
