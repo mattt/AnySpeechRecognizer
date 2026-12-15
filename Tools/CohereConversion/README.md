@@ -12,7 +12,7 @@ The tool is not part of the Swift package products, and it never uploads.
 | Variant | Checkpoint | Status |
 | --- | --- | --- |
 | `2.0-nano` | [CohereLabs/cohere-transcribe-2.0-nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) at `5c711e69110b7a9759876fe2e1ad4d831ab7bdc8` | Converted and verified with tensor contract 2 |
-| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified with tensor contract 1; not yet converted with contract 2 |
+| `2.0` | [CohereLabs/cohere-transcribe-2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) at `48365bd792a8542f8a833ee468c261106a9dc80d` | Converted and verified with tensor contract 2 |
 
 The converter loads the checkpoints with transformers,
 whose `CohereAsrV2ForConditionalGeneration` first shipped in 5.27.0,
@@ -29,7 +29,7 @@ Revisions are defined in `cohere.py`.
 
 | File | Contents | `2.0-nano` | `2.0` |
 | --- | --- | --- | --- |
-| `AudioEncoder.mlmodelc` | Audio encoder for windows of 5, 15, and 35 seconds, and the keys and values of the decoder's cross-attention | 735 MB | 1,998 MB |
+| `AudioEncoder.mlmodelc` | Audio encoder for windows of 5, 15, and 35 seconds with float16 weights, or 35 seconds with int8 weights, and the keys and values of the decoder's cross-attention | 735 MB | 1,998 MB |
 | `TextDecoder.mlmodelc` | Text decoder for one token, with a 512-token KV cache in Core ML states | 152 MB | 152 MB |
 | `WordAligner.mlmodelc` | Word timestamp (CTC) head for the classes of a transcript, and word boundary head | 54 MB | 85 MB |
 | `tokenizers.json` | The text and alignment tokenizers | 1 MB | 1 MB |
@@ -60,6 +60,8 @@ The models are ML programs with an iOS 18 and macOS 15 deployment target,
 which stateful models need.
 L is the number of decoder layers and D the width of the encoder.
 F is the number of mel frames in a window: 501, 1,501, or 3,501, for 5, 15, or 35 seconds.
+An int8 encoder has only the 3,501-frame window (see [Findings](#findings)),
+and `audio.windows` in `cohere_transcribe_config.json` lists the windows of a conversion.
 T is the number of encoder tokens for F frames: 63, 188, or 438.
 K is the number of alignment classes that the caller asks for.
 
@@ -69,7 +71,8 @@ K is the number of alignment classes that the caller asks for.
 | Decoder | `input_ids` Int32 [1, 1], `position_ids` Int32 [1], `causal_mask` Float32 [1, 1, 1, 512], `cross_mask` Float32 [1, 1, 1, 438] | `token_ids` Int32 [1, 1] | For each layer, `key_cache_<n>` and `value_cache_<n>` Float16 [1, 4, 512, 128], and `cross_key_<n>` and `cross_value_<n>` Float16 [1, 8, 438, 128] |
 | Word aligner | `timestamp_states` and `boundary_states` Float32 [1, T, D], `mel` Float32 [1, 128, F], `mel_length` Int32 [1], `classes` Int32 [K] | `class_logits` Float32 [T, K], `boundary_logits` Float32 [F, 2] | None |
 
-The encoder's `mel` input has the three enumerated shapes, and one set of weights serves them.
+With float16 weights, the encoder's `mel` input has the three enumerated shapes,
+and one set of weights serves them; with int8 weights, it has the one fixed shape.
 The runtime takes the shortest window that holds the segment.
 The encoder takes log-mel features with the frames after `mel_length` set to zero.
 It masks the padding after each convolution and in attention, as transformers does,
@@ -157,8 +160,8 @@ The report is `build/reports/verify-<directory>.json`.
 ### Results
 
 Observed on an M4 Max with macOS 27.0.1:
-the Nano rows marked "contract 2" on December 14, 2026, and the other rows,
-with the contract 1 conversions, on December 8, 2026.
+the Nano rows marked "contract 2" on December 14, 2026, the 2.0 rows marked "contract 2"
+on December 15, 2026, and the other rows, with the contract 1 conversions, on December 8, 2026.
 transformers itself reproduced the checkpoint's expected transcript for all 28 Nano clips.
 The word times are for 953 words with Nano and 942 with 2.0.
 
@@ -171,12 +174,19 @@ The word times are for 953 words with Nano and 942 with 2.0.
 | Nano, int8 | Neural Engine / Neural Engine | 0.9967 / 0.353 | 2,049 / 2,050 | 26 / 28 | 926 / 942 |
 | Nano, float16 | GPU / CPU | 0.9999 / 0.488 | 2,049 / 2,050 | 28 / 28 | 951 / 953 |
 | Nano, float16 | Neural Engine / Neural Engine | 0.9965 / 0.352 | 2,049 / 2,050 | 28 / 28 | 925 / 941 |
+| 2.0, PyTorch wrappers, contract 2 | | 1.0000 / 0.9999 | 2,056 / 2,056 | 28 / 28 | 942 / 942 |
+| 2.0, int8, contract 2 | GPU / CPU | 0.9941 / 0.158 | 2,055 / 2,056 | 26 / 28 | 915 / 929 |
 | 2.0, int8 | GPU / CPU | 0.9941 / 0.158 | 2,055 / 2,056 | 26 / 28 | 915 / 929 |
 | 2.0, float16 | GPU / CPU | 0.9999 / 0.684 | 2,056 / 2,056 | 25 / 28 | 936 / 940 |
 
 The two transcripts that differ with Nano int8 have "immigrant" for "émigrant" in French
 and a comma for a full stop in Chinese.
 A few encoder tokens deviate strongly in every conversion, as the minimum cosines show.
+The two transcripts that differ with 2.0 in int8, in contract 1 and contract 2,
+have commas added in Arabic (`ar_eg-1795__row_000336`)
+and "Eroctive 2002." for "(RockTiv, 2002)" in English (`en_us-1852__row_000300`).
+A 2.0 int8 conversion with the three windows, which the converter no longer makes,
+gave the same 26 transcripts, 2,055 teacher-forced tokens, and 923 / 937 word times.
 
 With contract 2, 14 of the 28 clips took the 15-second window and 14 the 35-second window.
 The verifier pads the reference keys and values of the decoder test to 438 tokens,
@@ -232,6 +242,27 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
   5 of the 845 files of the Nano evaluation had a different transcript than with contract 1,
   and one more French word was wrong.
   The report lists the five files.
+- **Windows with int8 weights.** On the GPU, the first prediction of each window
+  unpacks int8 weights again.
+  With 2.0 in int8, one instance for each window took 15.6 s to load,
+  and the first prediction of the 5-second and 15-second windows took 9.8 s each;
+  later passes took 86, 192, and 644 ms.
+  With one instance that changes shape, every change took about 10 s.
+  A short window saves at most 0.56 s per segment,
+  so the two short windows (about 20 s of first predictions) cost time
+  unless a process encodes about 36 short segments,
+  and int8 conversions have only the 35-second window.
+  With that window, the encoder loaded in 9.8 s and took 0.78 s for its first prediction
+  and 644 ms later.
+  The peak footprint was about 8.7 GB in each form.
+- **Transcribe 2 encoder on the CPU.** With int8 weights on the CPU,
+  the 2.0 encoder with the three windows loaded in 3.9 s,
+  had no slow first prediction (0.3 to 0.54 s),
+  took 128, 288, and 531 ms per window,
+  and the probe's peak footprint was 238 MiB instead of about 8.7 GB on the GPU.
+  The runtime's default encoder units are the GPU for both variants,
+  so the published 2.0 conversion keeps the GPU's single window;
+  the [report](reports/whisper-notes-comparison.md#transcribe-2) has the measurements.
 - **Word aligner.** In contract 1, the word aligner returned the logits of all 14,965 classes
   for 438 tokens, and its prediction was 7.49 s of the 13.4 s for the 28 test clips.
   It now scores only the classes of the transcript, as Whisper Notes' conversion does,
@@ -277,7 +308,8 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
 ### int8 and float16
 
 The first encoder prediction in each process is slow on the GPU,
-because MPSGraph unpacks int8 weights:
+because MPSGraph unpacks int8 weights
+(and, with several windows, the first prediction of each window):
 about 1.7 s with Nano and 9 to 13 s with 2.0,
 against about 0.4 s and 2.5 s in float16.
 Later predictions do not repeat this work.
@@ -352,7 +384,8 @@ The code in this directory is licensed under the Apache License, Version 2.0.
 The wrappers in `cohere.py` reimplement forward passes of transformers'
 `CohereAsrV2ForConditionalGeneration`, also licensed under the Apache License, Version 2.0.
 
-The encoder windows and the word aligner that scores only the transcript's classes
+The encoder windows of the float16 conversions
+and the word aligner that scores only the transcript's classes
 follow the conversion that Whisper Notes published in
 [WhisperNotesHQ/cohere-transcribe-2-nano-coreml](https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml).
 This directory uses their ideas, not their code or their model files.

@@ -1,11 +1,13 @@
 {
-  "description": "Error counts, real-time factor, and peak memory that `Tools/natural-speech-eval.py score` printed for the runs `swift-2.0` (the Swift runtime with build/2.0, file mode, automatic language) and `transformers-2.0` (reference_runs.py). The keys and fields follow the score command's results/asr.json, so a new score output can replace this file.",
-  "date": "2026-12-08",
+  "description": "Error counts, real-time factor, and peak memory that `Tools/natural-speech-eval.py score` printed for the runs `swift-2.0` (the Swift runtime with the tensor contract 2 conversion in build/2.0, file mode, automatic language) and `transformers-2.0` (reference_runs.py). The keys and fields follow the score command's results/asr.json, so a new score output can replace this file.",
+  "date": "2026-12-15",
   "machine": "Apple M4 Max, macOS 27.0.1 (26A434)",
-  "conditions": "Each file ran in its own process, so the real-time factors include the slow first prediction. Other jobs used the Mac. The utterance sets and the transformers model were not run.",
-  "peakFootprintMB": 9260,
-  "footprint": "The peak physical footprint of one hear evaluate process on a 309-second file.",
+  "conditions": "Each file ran in its own process, so the real-time factors include the slow first prediction. Other jobs used the Mac. The transformers model was not run.",
+  "peakFootprintMB": 9250,
+  "footprint": "The peak physical footprint of one hear evaluate process on a 309-second file (the median of three runs, 9,248 to 9,250 MB).",
   "sets": {
+    "ls-clean-utt": "LibriSpeech test-clean utterances, word error rate",
+    "ls-other-utt": "LibriSpeech test-other utterances, word error rate",
     "ls-clean-long": "LibriSpeech test-clean, 3 to 8 minute files, word error rate",
     "ls-other-long": "LibriSpeech test-other, 3 to 8 minute files, word error rate",
     "fleurs-de": "FLEURS de_de, first 100 test files, word error rate",
@@ -13,10 +15,12 @@
     "fleurs-ja": "FLEURS ja_jp, first 100 test files, character error rate"
   },
   "results": {
-    "swift-2.0/ls-clean-long": {"files": 6, "basic": {"N": 5177, "S": 56, "D": 10, "I": 2}, "analysisRTF": 0.075, "peakMB": 4244},
-    "swift-2.0/ls-other-long": {"files": 6, "basic": {"N": 5216, "S": 81, "D": 6, "I": 11}, "analysisRTF": 0.0746, "peakMB": 4245},
-    "swift-2.0/fleurs-de": {"files": 100, "basic": {"N": 2369, "S": 45, "D": 14, "I": 9}, "analysisRTF": 0.7794, "peakMB": 4231},
-    "swift-2.0/fleurs-fr": {"files": 100, "basic": {"N": 2596, "S": 72, "D": 16, "I": 6}, "analysisRTF": 1.0492, "peakMB": 4209},
-    "swift-2.0/fleurs-ja": {"files": 100, "basic": {"N": 5048, "S": 83, "D": 41, "I": 15}, "analysisRTF": 0.8906, "peakMB": 4207}
+    "swift-2.0/ls-clean-utt": {"files": 252, "basic": {"N": 5369, "S": 75, "D": 13, "I": 6}, "analysisRTF": 1.756, "peakMB": 4111},
+    "swift-2.0/ls-other-utt": {"files": 281, "basic": {"N": 5178, "S": 120, "D": 19, "I": 9}, "analysisRTF": 2.984, "peakMB": 4110},
+    "swift-2.0/ls-clean-long": {"files": 6, "basic": {"N": 5177, "S": 56, "D": 10, "I": 2}, "analysisRTF": 0.0771, "peakMB": 4217},
+    "swift-2.0/ls-other-long": {"files": 6, "basic": {"N": 5216, "S": 81, "D": 6, "I": 11}, "analysisRTF": 0.0698, "peakMB": 4148},
+    "swift-2.0/fleurs-de": {"files": 100, "basic": {"N": 2369, "S": 45, "D": 14, "I": 9}, "analysisRTF": 0.7523, "peakMB": 4133},
+    "swift-2.0/fleurs-fr": {"files": 100, "basic": {"N": 2596, "S": 72, "D": 16, "I": 6}, "analysisRTF": 1.0258, "peakMB": 4109},
+    "swift-2.0/fleurs-ja": {"files": 100, "basic": {"N": 5048, "S": 83, "D": 41, "I": 15}, "analysisRTF": 0.8795, "peakMB": 4109}
   }
 }

@@ -259,3 +259,109 @@ On the CPU, both windows gave the contract 2 transcript.
 So on the GPU, the window changes these results through float16 rounding.
 With the PyTorch wrappers in float32, the padding does not change the encoder's valid rows
 (see `verify.py --backends wrapper`).
+
+## Transcribe 2
+
+Measured on December 15, 2026, on the same Mac and clip sets as for Nano.
+The published arm is `mattt/cohere-transcribe-2.0-coreml` at `4e421e88` (contract 1, int8),
+whose 19 files matched the digests that `main` pins,
+with a harness on the runtime of `origin/main` at `9ad3eba`.
+The contract 2 arm is `convert.py --variant 2.0` with its default int8 weights, with this branch's runtime.
+Both used the default compute units: the encoder on the GPU and the decoder and word aligner on the CPU.
+
+### Encoder windows with int8 weights
+
+The first contract 2 conversion of Transcribe 2 had the three windows, as Nano has.
+A probe that loads only the encoder measured it on the GPU, in a fresh process for each row:
+
+| Encoder | Load | First prediction, 5 / 15 / 35 s | Later predictions, 5 / 15 / 35 s | Peak footprint |
+| --- | --- | --- | --- | --- |
+| One instance for each window | 15.6 s | 9,800 / 9,770 / 648 ms | 86 / 192 / 644 ms | 8,859 MiB |
+| One instance for every window | 9.9 s | 10,163 / 10,234 / 10,590 ms | 10,079 / 10,172 / 10,660 ms | 8,686 MiB |
+| One instance, 35 s window only | 9.8 s | 775 ms | 644 ms | 8,724 MiB |
+
+On the GPU, Core ML unpacks the int8 weights at the first prediction of each input shape,
+and with one shared instance, again at every change of shape.
+With one instance for each window, a process pays about 10 s once for each short window that it uses,
+and a short window saves at most 0.56 s per segment.
+In a smoke run of the full runtime, the FLEURS clips took 12.3 s with the three windows,
+because their second window cost 10 s.
+So the converter now gives int8 encoders only the 35-second window,
+and the published Transcribe 2 conversion keeps the encoder that contract 1 had.
+Its word aligner and decoder have the contract 2 changes.
+Memory was not the cost: the instances added about 140 MiB to a peak of 8.7 GB.
+
+On the CPU, the same int8 encoder with the three windows behaved differently:
+
+| Encoder | Load | First prediction, 5 / 15 / 35 s | Later predictions, 5 / 15 / 35 s | Peak footprint |
+| --- | --- | --- | --- | --- |
+| CPU, one instance for each window | 3.9 s | 299 / 328 / 540 ms | 128 / 288 / 531 ms | 238 MiB |
+
+One smoke run of the full runtime with the three-window conversion, the encoder on the CPU, and the decoder on the CPU:
+
+| Clip set | Encoder | Load | Warm-up item | Seconds | Peak footprint |
+| --- | --- | --- | --- | --- | --- |
+| 28 test clips | GPU | 12.0 s | 10.4 s | 19.3 | 8,971 MiB |
+| 28 test clips | CPU | 5.9 s | 0.8 s | 18.5 | 424 MiB |
+| 8 FLEURS clips | GPU | 9.8 s | 10.2 s | 12.3 | 8,820 MiB |
+| 8 FLEURS clips | CPU | 0.1 s | 0.4 s | 3.2 | 166 MiB |
+
+These are single runs, not paired rounds.
+Moving the Transcribe 2 encoder to the CPU would change the runtime's default compute units,
+which `CohereSpeechModel` shares between the variants,
+so this branch does not make that change.
+
+### Time and memory
+
+8 rounds, each with both arms in fresh processes, in alternating order.
+
+| Clip set | Arm | Seconds, median (range) | Peak footprint, median | Load, median | Warm-up item, median |
+| --- | --- | --- | --- | --- | --- |
+| 28 test clips | Published, contract 1 | 34.38 (33.71–43.68) | 8,945 MiB | 1.42 s | 11.38 s |
+| 28 test clips | Contract 2 | **25.57** (25.21–31.00) | 8,926 MiB | 0.73 s | 11.14 s |
+| 8 FLEURS clips | Published, contract 1 | 8.55 (8.43–8.67) | 8,851 MiB | 1.94 s | 11.20 s |
+| 8 FLEURS clips | Contract 2 | **6.37** (6.21–6.47) | 8,830 MiB | 1.39 s | 10.94 s |
+
+Contract 2 was faster in 8 of 8 rounds on both clip sets,
+with median paired savings of 25.2% on the test clips and 25.7% on the FLEURS clips.
+
+| Clip set | Arm | Features | Encoder | Decoder | Word timing | Word aligner prediction |
+| --- | --- | --- | --- | --- | --- | --- |
+| 28 test clips | Published, contract 1 | 0.11 s | 18.23 s | 8.25 s | 7.75 s | 7.68 s |
+| 28 test clips | Contract 2 | 0.11 s | 18.19 s | 6.92 s | 0.33 s | 0.31 s |
+| 8 FLEURS clips | Published, contract 1 | 0.02 s | 5.16 s | 1.19 s | 2.14 s | 2.13 s |
+| 8 FLEURS clips | Contract 2 | 0.02 s | 5.20 s | 1.04 s | 0.09 s | 0.09 s |
+
+The encoder, the same in both arms, is now most of the time.
+
+### Transcripts and word times
+
+The two arms gave the same transcripts on all 28 test clips and all 8 FLEURS clips, in every run,
+and the same time for every word of the 36 clips.
+Against transformers, 26 of the 28 test transcripts are identical in both arms,
+and of 942 word times, 914 are identical and 929 within 20 ms.
+
+### Evaluation sets
+
+`Tools/natural-speech-eval.py` ran the contract 2 conversion on all 845 files of the evaluation sets,
+and the published conversion, with `hear` built from `origin/main`,
+on the 312 files of the sets that the earlier Transcribe 2 evaluation used.
+All 312 transcripts are identical between the two arms.
+
+| Set | Files | Published, error rate | Contract 2, error rate | Published, RTF | Contract 2, RTF |
+| --- | --- | --- | --- | --- | --- |
+| LibriSpeech test-clean, utterances | 252 | | 1.75% | | 1.7560 |
+| LibriSpeech test-other, utterances | 281 | | 2.86% | | 2.9840 |
+| LibriSpeech test-clean, 3–8 min files | 6 | 1.31% | 1.31% | 0.0802 | 0.0771 |
+| LibriSpeech test-other, 3–8 min files | 6 | 1.88% | 1.88% | 0.0823 | 0.0698 |
+| FLEURS German | 100 | 2.87% | 2.87% | 0.7324 | 0.7523 |
+| FLEURS French | 100 | 3.62% | 3.62% | 1.1152 | 1.0258 |
+| FLEURS Japanese (CER) | 100 | 2.75% | 2.75% | 1.0015 | 0.8795 |
+
+The real-time factors of short files are high because each file runs in a new process,
+and the int8 encoder's first prediction on the GPU takes about 10 s.
+The evaluation ran in several parts after interruptions, with other jobs on the Mac,
+so these real-time factors are rough.
+On the 309-second file `clean-1188-133604-long`, three runs of each arm in alternating order
+took 27.6 to 29.3 s with the published conversion and 23.7 to 25.5 s with contract 2,
+with peak physical footprints of 9,272 to 9,275 MB and 9,248 to 9,250 MB.

@@ -414,8 +414,9 @@ let transcriber = SpeechTranscriber(
 To use a conversion that you make with [`Tools/CohereConversion`](Tools/CohereConversion),
 pass its output directory as `assets: .directory(url)`.
 This version reads conversions with tensor contract 2,
-which encode each segment in a window of 5, 15, or 35 seconds
-and score only the transcript's classes for word timing.
+which score only the transcript's classes for word timing.
+The Nano conversion also encodes each segment in a window of 5, 15, or 35 seconds;
+the Transcribe 2 conversion, whose encoder has int8 weights, keeps one 35-second window.
 It rejects a directory from an earlier conversion with `SpeechRecognitionError.missingAssets`;
 convert the model again.
 
@@ -972,12 +973,12 @@ and character error rates for Japanese, with automatic language detection.
 The Nano column is the float16 conversion and the Transcribe 2 column the int8 conversion.
 The transformers column is the original Nano model with greedy decoding on the CPU;
 the package's runtime stays within 0.05 points of it.
-Transcribe 2 was not run on the utterances, and its error rates were not compared with transformers.
+Transcribe 2's error rates were not compared with transformers.
 
 | Test set | Nano | Nano, transformers | Transcribe 2 |
 | --- | --- | --- | --- |
-| LibriSpeech test-clean, utterances | 1.94% | 1.94% | |
-| LibriSpeech test-other, utterances | 3.34% | 3.36% | |
+| LibriSpeech test-clean, utterances | 1.94% | 1.94% | 1.75% |
+| LibriSpeech test-other, utterances | 3.34% | 3.36% | 2.86% |
 | LibriSpeech test-clean, 3–8 min files | 1.33% | | 1.31% |
 | LibriSpeech test-other, 3–8 min files | 2.20% | | 1.88% |
 | FLEURS German | 3.80% | 3.84% | 2.87% |
@@ -985,12 +986,12 @@ Transcribe 2 was not run on the utterances, and its error rates were not compare
 | FLEURS Japanese (CER) | 4.42% | 4.42% | 2.75% |
 
 On the 3–8 min files, Nano took about 32 seconds per hour of audio
-and Transcribe 2 about 4.5 minutes, without model loading.
-Short files in separate processes take longer, because of the slow first segment.
+and Transcribe 2 about 4.4 minutes, without model loading.
+Short files in separate processes take longer, because of the slow first segment:
+Transcribe 2's int8 encoder takes about 10 s for its first prediction on the GPU.
 Peak memory on a 309-second file was a physical footprint of 0.5 GB for Nano
 and 9.3 GB for Transcribe 2.
-The Nano figures are from its tensor contract 2 conversion
-and the Transcribe 2 figures from its earlier conversion.
+The figures are from the tensor contract 2 conversions.
 
 With Parakeet v3 in the same analyzer,
 Sortformer's diarization error rate on the 16 AMI test meetings,
