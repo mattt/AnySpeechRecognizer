@@ -405,6 +405,7 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 /// An input operation checks each such module that is not prepared when the operation starts,
 /// before it reads input, so the request fails also for empty input.
 /// Preparation checks the request again before the executor's `prepare(_:)`.
+/// The analyzer does not check an ``AnalysisContext`` against ``contextualStrings``.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -499,6 +500,12 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     public var liveInput: Bool
     /// Whether the caller can constrain the recognition language.
     public var languageControl: Bool
+    /// Whether the provider applies the contextual strings of an ``AnalysisContext``.
+    ///
+    /// Contextual strings only tune recognition,
+    /// so the analyzer does not check a context against this value.
+    /// A provider that does not apply them ignores them without an error.
+    public var contextualStrings: Bool
 
     /// Creates a provider capability description.
     ///
@@ -509,16 +516,21 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     ///   - dictation: ``DictationTranscriber-718h6`` support, or `nil`.
     ///   - liveInput: Whether the provider supports live input.
     ///   - languageControl: Whether the provider can constrain the language.
+    ///   - contextualStrings: Whether the provider applies contextual strings.
+    ///     The default is `false`, because the default
+    ///     ``SpeechRecognitionExecutor/setContext(_:)`` does nothing.
     public init(
         transcription: Transcription? = Transcription(),
         dictation: Dictation? = nil,
         liveInput: Bool = false,
-        languageControl: Bool = false
+        languageControl: Bool = false,
+        contextualStrings: Bool = false
     ) {
         self.transcription = transcription
         self.dictation = dictation
         self.liveInput = liveInput
         self.languageControl = languageControl
+        self.contextualStrings = contextualStrings
     }
 }
 
@@ -857,6 +869,7 @@ public struct SpeechRecognitionDiagnostics: Codable, Sendable, Hashable {
         var options: [String] = []
         if capabilities.liveInput { options.append("liveInput") }
         if capabilities.languageControl { options.append("languageControl") }
+        if capabilities.contextualStrings { options.append("contextualStrings") }
         if let transcription = capabilities.transcription {
             options.append("SpeechTranscriber")
             options += transcription.transcriptionOptions.map { "\($0)" }

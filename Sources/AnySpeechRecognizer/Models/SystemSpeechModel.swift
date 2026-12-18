@@ -20,7 +20,8 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
         transcription: .all,
         dictation: .all,
         liveInput: true,
-        languageControl: true
+        languageControl: true,
+        contextualStrings: true
     )
 
     /// The native locale and asset inventory queries that the model makes.
