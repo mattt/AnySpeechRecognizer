@@ -48,3 +48,46 @@ import Testing
     if let end { try await analyzer.finalizeAndFinish(through: end) }
     #expect(try await results.count == 1)
 }
+
+@Test func capabilityInitializersAreFunctionValues() {
+    let expected = SpeechRecognitionCapabilities(
+        transcription: .init(),
+        dictation: .init(),
+        liveInput: true,
+        languageControl: true
+    )
+    // The initializer of version 0.4, which does not take contextual strings.
+    let typed:
+        (
+            SpeechRecognitionCapabilities.Transcription?,
+            SpeechRecognitionCapabilities.Dictation?, Bool, Bool
+        ) -> SpeechRecognitionCapabilities = SpeechRecognitionCapabilities.init
+    let untyped = SpeechRecognitionCapabilities.init(
+        transcription:
+        dictation:
+        liveInput:
+        languageControl:
+    )
+    for make in [typed, untyped] {
+        let capabilities = make(.init(), .init(), true, true)
+        #expect(capabilities == expected)
+        #expect(!capabilities.contextualStrings)
+    }
+
+    let typedWithStrings:
+        (
+            SpeechRecognitionCapabilities.Transcription?,
+            SpeechRecognitionCapabilities.Dictation?, Bool, Bool, Bool
+        ) -> SpeechRecognitionCapabilities = SpeechRecognitionCapabilities.init
+    let untypedWithStrings = SpeechRecognitionCapabilities.init(
+        transcription:
+        dictation:
+        liveInput:
+        languageControl:
+        contextualStrings:
+    )
+    for make in [typedWithStrings, untypedWithStrings] {
+        #expect(make(.init(), .init(), true, true, false) == expected)
+        #expect(make(.init(), .init(), true, true, true).contextualStrings)
+    }
+}

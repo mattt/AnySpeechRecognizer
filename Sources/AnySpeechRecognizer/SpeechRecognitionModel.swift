@@ -517,20 +517,45 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     ///   - liveInput: Whether the provider supports live input.
     ///   - languageControl: Whether the provider can constrain the language.
     ///   - contextualStrings: Whether the provider applies contextual strings.
-    ///     The default is `false`, because the default
-    ///     ``SpeechRecognitionExecutor/setContext(_:)`` does nothing.
     public init(
         transcription: Transcription? = Transcription(),
         dictation: Dictation? = nil,
         liveInput: Bool = false,
         languageControl: Bool = false,
-        contextualStrings: Bool = false
+        contextualStrings: Bool
     ) {
         self.transcription = transcription
         self.dictation = dictation
         self.liveInput = liveInput
         self.languageControl = languageControl
         self.contextualStrings = contextualStrings
+    }
+
+    /// Creates a provider capability description
+    /// for a provider that does not apply contextual strings.
+    ///
+    /// The description's ``contextualStrings`` is `false`,
+    /// because the default ``SpeechRecognitionExecutor/setContext(_:)`` does nothing.
+    /// The default `transcription` supports no options or result attributes,
+    /// so a provider that reports word times must pass `.init(attributeOptions: [.audioTimeRange])`.
+    /// - Parameters:
+    ///   - transcription: ``SpeechTranscriber-4hzdf`` support, or `nil`.
+    ///   - dictation: ``DictationTranscriber-718h6`` support, or `nil`.
+    ///   - liveInput: Whether the provider supports live input.
+    ///   - languageControl: Whether the provider can constrain the language.
+    public init(
+        transcription: Transcription? = Transcription(),
+        dictation: Dictation? = nil,
+        liveInput: Bool = false,
+        languageControl: Bool = false
+    ) {
+        self.init(
+            transcription: transcription,
+            dictation: dictation,
+            liveInput: liveInput,
+            languageControl: languageControl,
+            contextualStrings: false
+        )
     }
 }
 
