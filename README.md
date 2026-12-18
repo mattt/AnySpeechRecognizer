@@ -272,10 +272,15 @@ The package does not provide the OS 27 capture and asset input providers.
 | Alternatives, etiquette replacement | Yes | No | No | No | No |
 | Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them |
 | Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No |
+| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` |
 | Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set |
 | Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server |
 
-Requests for an unsupported module or option fail before the model processes audio.
+For a model other than Apple's, the analyzer rejects a module or an option
+that the model does not support before the model processes audio.
+The analysis context is a separate input, which each model applies or ignores:
+a model whose `capabilities.contextualStrings` is `false`
+ignores the context's contextual strings without an error.
 
 The models that run on Core ML take Core ML's `MLComputeUnits`
 for each `computeUnits`, `encoderComputeUnits`, or `decoderComputeUnits` parameter.
@@ -644,9 +649,10 @@ implement `SpeechRecognitionModel` for its configuration
 and `SpeechRecognitionExecutor` for one module's session.
 The executor pulls timed buffers from its input
 and publishes results through a sink that validates their timing.
-Capabilities declare the options the provider supports;
-other requests fail with `SpeechRecognitionError.unsupportedConfiguration`
-before the model processes audio.
+Capabilities declare the modules and options the provider supports;
+a module's request for anything else fails with
+`SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
+The analysis context is a separate input, which the analyzer does not check.
 
 This provider reports placeholder text instead of recognizing speech,
 and installs an empty file in place of model weights:
@@ -754,6 +760,13 @@ has then handled all the audio to finalize.
 
 The analyzer calls `prepare(_:)` with the request, the audio format, the context,
 and the analyzer's options, such as the model retention that the caller asked for.
+The context is the one that the analyzer holds when it prepares the module.
+After preparation, `SpeechAnalyzer.setContext(_:)` passes each new context
+to the executor's `setContext(_:)`,
+whose default implementation does nothing.
+A provider that uses the context's contextual strings
+reads them in both methods and declares `contextualStrings: true` in its capabilities;
+a provider that ignores them keeps the default `false`.
 
 `availability(for:)` tells the analyzer whether analysis of a request can start.
 It returns one of two cases:

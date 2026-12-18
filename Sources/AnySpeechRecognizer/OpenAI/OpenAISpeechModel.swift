@@ -149,7 +149,8 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
     public let capabilities = SpeechRecognitionCapabilities(
         transcription: .init(reportingOptions: [], attributeOptions: [.audioTimeRange]),
         liveInput: false,
-        languageControl: true
+        languageControl: true,
+        contextualStrings: true
     )
 
     /// Creates a model without sending a request.

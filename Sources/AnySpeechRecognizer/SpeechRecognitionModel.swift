@@ -183,9 +183,16 @@ public protocol SpeechRecognitionExecutor: Sendable {
     /// - Parameter time: The source time before which results are no longer wanted.
     func cancelAnalysis(before time: CMTime) async
 
-    /// Applies new context as soon as possible.
+    /// Receives a new context after preparation.
+    ///
+    /// The executor receives the context that the analyzer holds at preparation
+    /// in ``SpeechRecognitionPreparation/context``,
+    /// and this method receives each later context.
+    /// An executor that applies contextual strings uses the new context as soon as possible
+    /// and declares ``SpeechRecognitionCapabilities/contextualStrings`` in its model's capabilities.
+    /// The default implementation does nothing, so the executor ignores the context.
     /// - Parameter context: The replacement context.
-    /// - Throws: An error if the executor cannot apply the context.
+    /// - Throws: An error if the executor cannot apply a context that it uses.
     func setContext(_ context: AnalysisContext) async throws
 
     /// Stops input and inference, discards late output, and releases session resources.
@@ -399,12 +406,14 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 
 /// The modules, options, and input modes a provider supports.
 /// For a module whose model is not ``SystemSpeechModel``,
-/// the analyzer checks the request against these capabilities,
-/// and a request for anything else fails with an error of the kind
+/// the analyzer checks the module's ``SpeechRecognitionRequest`` against these capabilities,
+/// and a request for another module or option fails with an error of the kind
 /// ``SpeechRecognitionError/Kind/unsupportedConfiguration``.
 /// An input operation checks each such module that is not prepared when the operation starts,
 /// before it reads input, so the request fails also for empty input.
 /// Preparation checks the request again before the executor's `prepare(_:)`.
+/// The ``AnalysisContext`` is a separate input, which the analyzer does not check:
+/// a provider applies it or ignores it, and ``contextualStrings`` reports which.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -499,9 +508,44 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     public var liveInput: Bool
     /// Whether the caller can constrain the recognition language.
     public var languageControl: Bool
+    /// Whether the provider applies the contextual strings of an ``AnalysisContext``.
+    ///
+    /// Contextual strings only tune recognition,
+    /// so the analyzer does not check a context against this value.
+    /// A provider that does not apply them ignores them without an error.
+    /// A provider that applies them reads the context
+    /// in its executor's `prepare(_:)` and `setContext(_:)`.
+    public var contextualStrings: Bool
 
     /// Creates a provider capability description.
     ///
+    /// The default `transcription` supports no options or result attributes,
+    /// so a provider that reports word times must pass `.init(attributeOptions: [.audioTimeRange])`.
+    /// - Parameters:
+    ///   - transcription: ``SpeechTranscriber-4hzdf`` support, or `nil`.
+    ///   - dictation: ``DictationTranscriber-718h6`` support, or `nil`.
+    ///   - liveInput: Whether the provider supports live input.
+    ///   - languageControl: Whether the provider can constrain the language.
+    ///   - contextualStrings: Whether the provider applies contextual strings.
+    public init(
+        transcription: Transcription? = Transcription(),
+        dictation: Dictation? = nil,
+        liveInput: Bool = false,
+        languageControl: Bool = false,
+        contextualStrings: Bool
+    ) {
+        self.transcription = transcription
+        self.dictation = dictation
+        self.liveInput = liveInput
+        self.languageControl = languageControl
+        self.contextualStrings = contextualStrings
+    }
+
+    /// Creates a provider capability description
+    /// for a provider that does not apply contextual strings.
+    ///
+    /// The description's ``contextualStrings`` is `false`,
+    /// because the default ``SpeechRecognitionExecutor/setContext(_:)`` does nothing.
     /// The default `transcription` supports no options or result attributes,
     /// so a provider that reports word times must pass `.init(attributeOptions: [.audioTimeRange])`.
     /// - Parameters:
@@ -515,10 +559,13 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
         liveInput: Bool = false,
         languageControl: Bool = false
     ) {
-        self.transcription = transcription
-        self.dictation = dictation
-        self.liveInput = liveInput
-        self.languageControl = languageControl
+        self.init(
+            transcription: transcription,
+            dictation: dictation,
+            liveInput: liveInput,
+            languageControl: languageControl,
+            contextualStrings: false
+        )
     }
 }
 
@@ -857,6 +904,7 @@ public struct SpeechRecognitionDiagnostics: Codable, Sendable, Hashable {
         var options: [String] = []
         if capabilities.liveInput { options.append("liveInput") }
         if capabilities.languageControl { options.append("languageControl") }
+        if capabilities.contextualStrings { options.append("contextualStrings") }
         if let transcription = capabilities.transcription {
             options.append("SpeechTranscriber")
             options += transcription.transcriptionOptions.map { "\($0)" }
