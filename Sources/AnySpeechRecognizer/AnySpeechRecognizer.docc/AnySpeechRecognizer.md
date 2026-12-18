@@ -29,13 +29,13 @@ then finalize the analyzer to close result delivery.
 identifies speakers on the same timeline as a transcriber.
 
 For a module whose model is not ``SystemSpeechModel``,
-the analyzer checks the request against the provider's declared capabilities.
-A request for an option that the capabilities exclude fails
+the analyzer checks the module's ``SpeechRecognitionRequest``
+against the provider's declared capabilities.
+A request for a module or an option that the capabilities exclude fails
 with an error of the kind `unsupportedConfiguration`.
-Contextual strings in an ``AnalysisContext`` only tune recognition,
-so the analyzer does not check them:
+The ``AnalysisContext`` is a separate input, which each model applies or ignores:
 a model whose ``SpeechRecognitionCapabilities/contextualStrings`` is `false`
-ignores them without an error.
+ignores the context's contextual strings without an error.
 If the module is not prepared when an input operation starts
 and it requests an option that the capabilities exclude,
 the operation fails before it reads input, also when the input is empty.

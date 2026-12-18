@@ -1143,9 +1143,14 @@ public final actor SpeechAnalyzer {
     /// The analysis context for the modules.
     public var context: AnalysisContext { contextValue }
 
-    /// Replaces the analysis context. Modules apply it as soon as possible.
+    /// Replaces the analysis context.
+    ///
+    /// A module that is not prepared yet receives the new context when the analyzer prepares it.
+    /// A prepared module receives it at once.
+    /// A module whose model applies the context uses it as soon as possible;
+    /// another model ignores it without an error.
     /// - Parameter newContext: The replacement context.
-    /// - Throws: An error if a module cannot apply the context.
+    /// - Throws: An error if a module cannot apply a context that its model uses.
     public func setContext(_ newContext: AnalysisContext) async throws {
         try checkUsable()
         contextValue = newContext
