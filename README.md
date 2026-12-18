@@ -272,10 +272,14 @@ The package does not provide the OS 27 capture and asset input providers.
 | Alternatives, etiquette replacement | Yes | No | No | No | No |
 | Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them |
 | Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No |
+| Contextual strings | Yes | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` |
 | Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set |
 | Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server |
 
 Requests for an unsupported module or option fail before the model processes audio.
+Contextual strings only tune recognition,
+so a model that does not apply them ignores them without an error;
+its `capabilities.contextualStrings` is `false`.
 
 The models that run on Core ML take Core ML's `MLComputeUnits`
 for each `computeUnits`, `encoderComputeUnits`, or `decoderComputeUnits` parameter.
@@ -647,6 +651,8 @@ and publishes results through a sink that validates their timing.
 Capabilities declare the options the provider supports;
 other requests fail with `SpeechRecognitionError.unsupportedConfiguration`
 before the model processes audio.
+`contextualStrings` declares whether the executor's `setContext(_:)` applies contextual strings;
+the analyzer does not check a context against it.
 
 This provider reports placeholder text instead of recognizing speech,
 and installs an empty file in place of model weights:
