@@ -417,8 +417,9 @@ This version reads conversions with tensor contract 2,
 which score only the transcript's classes for word timing.
 The Nano conversion also encodes each segment in a window of 5, 15, or 35 seconds;
 the Transcribe 2 conversion, whose encoder has int8 weights, keeps one 35-second window.
-It rejects a directory from an earlier conversion with `SpeechRecognitionError.missingAssets`;
-convert the model again.
+Availability checks only file presence for a staged directory;
+preparation rejects a contract 1 directory with `SpeechRecognitionError`
+of kind `.missingAssets`, so convert the model again with the current tool.
 
 Set the language of recordings shorter than 4 seconds:
 the model card advises against automatic detection for them.
@@ -811,6 +812,17 @@ the request's `downloadAndInstall()` method does the work.
 For a provider written for version 0.3,
 [Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
 shows the changes to preparation, availability, and asset installation.
+
+## Migrating to the next version
+
+- `CohereSpeechModel` requires Core ML conversions with tensor contract 2.
+  For staged directories passed with `assets: .directory(url)`,
+  availability checks only file presence,
+  so a contract 1 directory fails at preparation
+  with `SpeechRecognitionError` of kind `.missingAssets`
+  (match `error.kind == .missingAssets`).
+  Convert staged Cohere directories again with the current
+  [`Tools/CohereConversion`](Tools/CohereConversion) tool.
 
 ## Migrating to 0.4.0
 
