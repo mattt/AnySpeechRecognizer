@@ -115,4 +115,13 @@ struct CohereWordAlignerTests {
         #expect(words.filter { !$0.labels.isEmpty }.count == 3)
         #expect(words.count == 4)
     }
+
+    /// A punctuation-only transcript has no labels and does not call the logits closure.
+    @Test func skipsLogitsForPunctuationOnlyTranscript() {
+        let timed = aligner.align("— … !?", language: "en", frameCount: 100) { _ in
+            Issue.record("The word aligner requested logits for a punctuation-only transcript.")
+            return .init(labels: [], boundaries: [])
+        }
+        #expect(timed.isEmpty)
+    }
 }
