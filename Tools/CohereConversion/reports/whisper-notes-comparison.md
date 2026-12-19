@@ -209,8 +209,8 @@ Against transformers' word times on the test clips:
 | Published float16 | 953 | 951 | 952 | 80 ms |
 | Contract 2 | 953 | 950 | 952 | 80 ms |
 
-The stated bound for the word times is therefore 10 ms against the published conversion,
-one mel frame.
+10 ms (one mel frame) is therefore the largest word-time difference observed
+in these paired runs against the published conversion, not a bound that `verify.py` checks.
 In exact arithmetic, neither the windows nor the class-only aligner changes a word time:
 `verify.py` with the PyTorch wrappers, which pad as the runtime does,
 gives all 953 word times identical to transformers,

@@ -76,8 +76,10 @@ and one set of weights serves them; with int8 weights, it has the one fixed shap
 The runtime takes the shortest window that holds the segment.
 The encoder takes log-mel features with the frames after `mel_length` set to zero.
 It masks the padding after each convolution and in attention, as transformers does,
-so the padding does not change the valid rows,
+so in exact arithmetic the padding does not change the valid rows
 and a segment gets the same rows from each window that holds it.
+In float16 on the GPU, rounding can still differ slightly between windows
+(see [Findings](#findings)).
 
 The word aligner cannot mix enumerated and range shapes in one model,
 so its inputs have ranges: 1 to 438 tokens, 1 to 3,501 frames, and 1 to 14,965 classes.
@@ -162,7 +164,8 @@ The report is `build/reports/verify-<directory>.json`.
 Observed on an M4 Max with macOS 27.0.1:
 the Nano rows marked "contract 2" on December 14, 2026, the 2.0 rows marked "contract 2"
 on December 15, 2026, and the other rows, with the contract 1 conversions, on December 8, 2026.
-transformers itself reproduced the checkpoint's expected transcript for all 28 Nano clips.
+transformers itself reproduced the checkpoint's expected transcript and word times
+for all 28 clips of both variants.
 The word times are for 953 words with Nano and 942 with 2.0.
 
 | Artifacts | Encoder / decoder units | Key cosine, mean / min | Teacher-forced tokens | Identical transcripts | Word times identical / within 20 ms |
@@ -188,13 +191,35 @@ and "Eroctive 2002." for "(RockTiv, 2002)" in English (`en_us-1852__row_000300`)
 A 2.0 int8 conversion with the three windows, which the converter no longer makes,
 gave the same 26 transcripts, 2,055 teacher-forced tokens, and 923 / 937 word times.
 
-With contract 2, 14 of the 28 clips took the 15-second window and 14 the 35-second window.
 The verifier pads the reference keys and values of the decoder test to 438 tokens,
 as the runtime does,
-and compares the aligner's class logits with transformers' logits of the same classes.
-The largest difference of a clip was 0.02 with the PyTorch wrappers,
-and 0.17 to 16.2 with Core ML, at the encoder tokens that deviate;
-the word times did not change.
+and compares the aligner's class logits with transformers' logits of the same classes:
+
+- **Nano (float16, contract 2).** 14 of the 28 clips took the 15-second (1,501-frame) window
+  and 14 took the 35-second (3,501-frame) window.
+  The clip maximum class-logit error against transformers was 0.0002 to 0.018
+  (at most 0.02) with the PyTorch wrappers,
+  and 0.17 to 16.23 with Core ML at the encoder tokens that deviate.
+  Against transformers on the reference transcripts,
+  Core ML word times differed by at most 10 ms (951 of 953 identical, all 953 within 20 ms),
+  and the PyTorch wrappers matched all 953 word times.
+  In the paired Swift runs against the published contract 1 conversion across 36 clips
+  (the 28 test clips and 8 FLEURS clips),
+  two words differed by 10 ms each (`el_gr-1752__row_000511` and FLEURS `vi_vn/9897090359729012443`),
+  and all other word times matched;
+  10 ms is the largest difference observed in those paired runs,
+  not a bound that `verify.py` checks.
+- **2.0 (int8, contract 2).** All 28 clips used the 35-second (3,501-frame) window.
+  The clip maximum class-logit error against transformers was 0.008 to 11.01
+  with the PyTorch wrappers,
+  and 17.81 to 28,882.56 with Core ML at the encoder tokens that deviate.
+  Against transformers on the reference transcripts,
+  Core ML word times differed by up to 400 ms
+  (915 of 942 identical, 929 within 20 ms, in `cmn_hans_cn-1759__row_000709`),
+  as in contract 1,
+  and the PyTorch wrappers matched all 942 word times.
+  In the paired Swift runs against the published contract 1 conversion across all 36 clips,
+  every word time matched.
 
 ### Test fixtures
 
@@ -232,12 +257,12 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
   Whisper Notes' conversion has windows of 5, 15, and 35 seconds
   (see [the comparison](reports/whisper-notes-comparison.md)),
   and this conversion takes the same lengths, as enumerated shapes of one encoder.
-  On the GPU, Core ML prepares the model again each time the input shape changes,
+  With Nano in float16 on the GPU, Core ML prepares the model again each time the input shape changes,
   which took about 450 ms for each call that changed the window.
   The runtime therefore loads one `MLModel` for each window from the same compiled model.
   With Nano in float16 on the GPU, a pass then took 14, 24, and 45 ms for the three windows,
   and the extra instances raised the peak footprint by about 92 MiB.
-  On the CPU, the passes took 31, 62, and 128 ms.
+  With Nano in float16 on the CPU, the passes took 31, 62, and 128 ms.
   In float16 on the GPU, the window can change a result through rounding:
   5 of the 845 files of the Nano evaluation had a different transcript than with contract 1,
   and one more French word was wrong.
@@ -264,16 +289,23 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
   so the published 2.0 conversion keeps the GPU's single window;
   the [report](reports/whisper-notes-comparison.md#transcribe-2) has the measurements.
 - **Word aligner.** In contract 1, the word aligner returned the logits of all 14,965 classes
-  for 438 tokens, and its prediction was 7.49 s of the 13.4 s for the 28 test clips.
-  It now scores only the classes of the transcript, as Whisper Notes' conversion does,
-  and the word timing of the 28 clips took about 0.2 s.
-  The word times were the same as with contract 1 (see [Results](#results)).
-  It stays in float32, as transformers keeps it,
+  for 438 tokens.
+  On the 28 test clips in the paired runs,
+  the aligner prediction fell from 7.39 s (of 13.40 s total) to 0.22 s for Nano in float16
+  (0.23 s for all word timing),
+  and from 7.68 s (of 34.38 s total) to 0.31 s for 2.0 in int8
+  (0.33 s for all word timing).
+  Against contract 1 across the 36 paired clips,
+  two Nano words moved by 10 ms each (the largest difference observed in those runs,
+  not a checked bound) and all 2.0 word times matched;
+  against transformers in `verify.py`, Core ML word times differed by up to 10 ms for Nano
+  and up to 400 ms for 2.0, as in contract 1 (see [Results](#results)).
+  The aligner stays in float32, as transformers keeps it,
   because its norms sum over every mel frame.
   It returns logits because a log-softmax on the GPU was minus infinity for most classes.
 - **Neural Engine.** `MLComputePlan` places all but 4 of the Nano encoder's 2,916 operations
-  and all but 21 of the int8 decoder's 590 on the Neural Engine.
-  The encoder is about as fast there as on the GPU (49 ms against 58 ms with int8),
+  and all but 21 of Nano's int8 decoder's 590 on the Neural Engine.
+  The Nano encoder is about as fast there as on the GPU (49 ms against 58 ms with int8),
   but it took about 14 s to load, and its keys are less exact (see the table).
   The transcript counts were the same, and the word times slightly worse,
   so the runtime uses the GPU for the encoder by default.
@@ -289,7 +321,7 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
 - **int8 decoder.** Whisper Notes' decoder has int8 weights.
   Here, an int8 Nano decoder step took 2.0 ms on the CPU, the same as float16,
   4.6 ms on the GPU, and 3.4 ms on the Neural Engine, so the decoder stays float16.
-- **Prompt in one call.** A decoder with a block of 1 to 8 tokens read the 6 prompt tokens
+- **Prompt in one call.** A Nano decoder with a block of 1 to 8 tokens read the 6 prompt tokens
   in 4.1 ms instead of 6 steps of 1.7 ms,
   but its later one-token steps were about 0.1 ms slower, which cancels the saving,
   and it changed one of 36 transcripts ("。" became "," in a Chinese test clip).
