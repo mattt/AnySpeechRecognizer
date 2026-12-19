@@ -369,15 +369,10 @@ struct CohereSpeechModelTests {
         #expect(CohereSpeechModel().languageCode == nil)
     }
 
-    /// Every built-in manifest pins a conversion with the tensor contract that the runtime reads.
-    /// The table is empty until the contract 2 conversions are published.
-    @Test func pinsBuiltInVariants() throws {
-        for (variant, manifest) in CohereModelManifest.builtIn {
-            try checkPin(variant: variant, manifest: manifest)
-        }
-    }
-
-    func checkPin(variant: CohereSpeechModel.Variant, manifest: CohereModelManifest) throws {
+    /// Every variant pins a conversion with the tensor contract that the runtime reads.
+    @Test(arguments: CohereSpeechModel.Variant.allCases)
+    func pinsEveryVariant(variant: CohereSpeechModel.Variant) throws {
+        let manifest = try #require(CohereModelManifest.builtIn[variant])
         try manifest.validate()
         #expect(manifest.contractVersion == CohereModelConfiguration.contractVersion)
         #expect(manifest.identifier == variant.identifier)
