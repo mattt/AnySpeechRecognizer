@@ -34,9 +34,11 @@ def check(package: Path, variant: cohere.Variant) -> tuple[list[str], dict]:
     if record.get("source") != {"repository": variant.repo, "revision": variant.revision}:
         problems.append(f"conversion.json names the source {record.get('source')}")
 
-    weights = "int8" if record["conversion"]["quantization"] else "float16"
-    if record["attribution"] != cohere.attribution(variant, weights):
+    conversion = record.get("conversion")
+    weights = "int8" if isinstance(conversion, dict) and conversion.get("quantization") else "float16"
+    if record.get("attribution") != cohere.attribution(variant, weights):
         problems.append(f"the attribution does not describe {weights} weights")
+    problems.extend(cohere.check_contract(package, record, weights))
 
     # Every listed file, and nothing else.
     listed = {entry["path"]: entry for entry in record["files"]}
@@ -93,6 +95,9 @@ def main() -> int:
     variant = cohere.VARIANTS[args.variant]
     package = args.package.resolve()
     repo = args.repo or variant.upload_repo
+    if not (package / cohere.CONVERSION_FILE).is_file():
+        print(f"error:\n  missing {package / cohere.CONVERSION_FILE}", file=sys.stderr)
+        return 1
     problems, record = check(package, variant)
     files = record["files"]
     print(f"Package: {package}")

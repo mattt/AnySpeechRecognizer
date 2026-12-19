@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -181,7 +182,26 @@ def compare_words(actual: list, expected: list) -> dict:
     }
 
 
-def main() -> None:
+def check_artifacts(artifacts: Path, variant: cohere.Variant, *, require_models: bool) -> list[str]:
+    """Problems with a conversion directory before loading the reference model."""
+    if not artifacts.is_dir():
+        return [f"{artifacts} does not exist"]
+    problems: list[str] = []
+    record_path = artifacts / cohere.CONVERSION_FILE
+    record = json.loads(record_path.read_text()) if record_path.is_file() else None
+    if record is not None:
+        expected_source = {"repository": variant.repo, "revision": variant.revision}
+        if record.get("source") != expected_source:
+            problems.append(f"{artifacts} was converted from {record.get('source')}")
+    problems.extend(cohere.check_contract(artifacts, record))
+    if require_models:
+        for name in (cohere.ENCODER_FILE, cohere.DECODER_FILE, cohere.ALIGNMENT_FILE):
+            if not (artifacts / name).exists():
+                problems.append(f"missing {name}")
+    return problems
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--variant", choices=sorted(cohere.VARIANTS), default="2.0-nano")
     parser.add_argument("--artifacts", type=Path, help="The converted directory (default: build/<variant>).")
@@ -195,8 +215,15 @@ def main() -> None:
     args = parser.parse_args()
 
     variant = cohere.VARIANTS[args.variant]
-    artifacts = (args.artifacts or cohere.BUILD_DIR / variant.name).resolve()
-    windows = json.loads((artifacts / cohere.CONFIG_FILE).read_text())["audio"]["windows"]
+    uses_artifacts = "coreml" in args.backends or args.artifacts is not None
+    artifacts = (args.artifacts or cohere.BUILD_DIR / variant.name).resolve() if uses_artifacts else None
+    if artifacts is not None:
+        if problems := check_artifacts(artifacts, variant, require_models="coreml" in args.backends):
+            print("error:", *problems, sep="\n  ", file=sys.stderr)
+            return 1
+        windows = json.loads((artifacts / cohere.CONFIG_FILE).read_text())["audio"]["windows"]
+    else:
+        windows = list(cohere.window_frames(variant.weights))
     path = cohere.snapshot(variant, args.cache_dir)
     model, processor = cohere.load_reference(path)
 
@@ -260,7 +287,7 @@ def main() -> None:
     blank = model.config.alignment_head_config.vocab_size - 1
     vocabulary = model.config.alignment_head_config.vocab_size
     report = {
-        "artifacts": str(artifacts),
+        "artifacts": str(artifacts) if artifacts is not None else None,
         "source": f"{variant.repo}@{variant.revision}",
         "reference": agreed,
         "units": {"encoder": args.encoder_units, "decoder": args.decoder_units, "aligner": args.aligner_units},
@@ -347,10 +374,12 @@ def main() -> None:
             f"word times {sum(r['word_times']['identical'] for r in rows)} identical and "
             f"{sum(r['word_times'].get('within_20_ms', 0) for r in rows)} within 20 ms of {total}"
         )
-    destination = args.report or cohere.REPORTS_DIR / f"verify-{artifacts.name}.json"
+    report_name = artifacts.name if artifacts is not None else variant.name
+    destination = args.report or cohere.REPORTS_DIR / f"verify-{report_name}.json"
     cohere.write_json(destination, report)
     print(f"Wrote {destination}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

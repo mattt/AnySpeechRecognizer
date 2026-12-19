@@ -219,9 +219,14 @@ let transcriber = SpeechTranscriber(
 )
 ```
 
-A version of AnySpeechRecognizer that pins this repository downloads and verifies these files
-through `AssetInventory`. Other versions can load a local copy of this repository with
+A version of AnySpeechRecognizer that pins this revision downloads and verifies these files
+through `AssetInventory`.
+This revision uses tensor contract {cohere.CONTRACT_VERSION}
+and needs a version of the package that reads contract {cohere.CONTRACT_VERSION};
+such a version can also load a local copy with
 `CohereSpeechModel(variant: .{variant.swift_member}, assets: .directory(url))`.
+Older versions of the package cannot load these files
+and use the earlier revision of this repository.
 
 ## Limitations
 
@@ -316,13 +321,23 @@ def main() -> int:
         print("error:", *problems, sep="\n  ", file=sys.stderr)
         return 1
 
-    record = json.loads((artifacts / cohere.CONVERSION_FILE).read_text())
-    if record["source"] != {"repository": variant.repo, "revision": variant.revision}:
-        return fail(f"{artifacts} was converted from {record['source']}")
-    if record["attribution"] != cohere.attribution(variant, weights):
+    record_path = artifacts / cohere.CONVERSION_FILE
+    if not record_path.is_file():
+        return fail(f"missing {record_path}")
+    record = json.loads(record_path.read_text())
+    if record.get("source") != {"repository": variant.repo, "revision": variant.revision}:
+        return fail(f"{artifacts} was converted from {record.get('source')}")
+    if record.get("attribution") != cohere.attribution(variant, weights):
         return fail(f"{artifacts} does not have {weights} weights or has an old attribution; convert it again")
+    if problems := cohere.check_contract(artifacts, record, weights):
+        return fail(*problems)
     if problems := check_artifacts(artifacts, record):
         return fail(*problems)
+    if not evaluation_path.is_file():
+        return fail(f"missing {evaluation_path}")
+    evaluation = json.loads(evaluation_path.read_text())
+    if not verification_path.is_file():
+        return fail(f"missing {verification_path}")
     report = json.loads(verification_path.read_text())
     if (
         report["source"] != f"{variant.repo}@{variant.revision}"
@@ -348,7 +363,6 @@ def main() -> int:
     for entry in files:
         if entry["path"].split("/")[0] in cohere.MODEL_FILES and originals.get(entry["path"]) != entry:
             return fail(f"{entry['path']} changed while copying")
-    evaluation = json.loads(evaluation_path.read_text())
     card = model_card(variant, record, files, evaluation, label, reference, report)
     (output / cohere.MODEL_CARD_FILE).write_text(card)
     package = {

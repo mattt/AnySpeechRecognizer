@@ -3,8 +3,9 @@
 
 The wrappers reimplement the forward passes of transformers' `CohereAsrV2ForConditionalGeneration`
 (Apache License, Version 2.0) with the checkpoint's own modules, in a form that coremltools can trace:
-an audio encoder for a fixed number of mel frames, a text decoder with its caches in Core ML states,
-and the two heads that time the words.
+an audio encoder for mel windows of 5, 15, or 35 seconds (35 seconds only with int8 weights),
+a text decoder with its caches in Core ML states, and the two heads that time the words
+for a transcript's classes and the blank.
 """
 
 from __future__ import annotations
@@ -568,6 +569,49 @@ def environment() -> dict[str, str]:
         "macos": platform.mac_ver()[0],
         "xcode": " ".join(xcode.split()),
     }
+
+
+def check_contract(directory: Path, record: dict[str, Any] | None = None, weights: str | None = None) -> list[str]:
+    """Problems with a conversion directory's tensor contract and encoder windows."""
+    problems: list[str] = []
+    expected_windows: list[int] | None = None
+
+    if record is not None:
+        conversion = record.get("conversion")
+        if not isinstance(conversion, dict):
+            problems.append(f"{CONVERSION_FILE} has no conversion metadata")
+        else:
+            recorded_weights = "int8" if conversion.get("quantization") else "float16"
+            if weights is not None and recorded_weights != weights:
+                problems.append(f"{CONVERSION_FILE} records {recorded_weights} weights, expected {weights}")
+            expected_windows = list(window_frames(weights or recorded_weights))
+            if (version := conversion.get("contract_version", 1)) != CONTRACT_VERSION:
+                problems.append(f"{CONVERSION_FILE} has tensor contract {version}, expected {CONTRACT_VERSION}")
+            if (windows := conversion.get("windows")) != expected_windows:
+                problems.append(f"{CONVERSION_FILE} has windows {windows}, expected {expected_windows}")
+    elif weights is not None:
+        expected_windows = list(window_frames(weights))
+
+    config_path = directory / CONFIG_FILE
+    if not config_path.is_file():
+        problems.append(f"missing {CONFIG_FILE}")
+        return problems
+    config = json.loads(config_path.read_text())
+    if not isinstance(config, dict):
+        problems.append(f"{CONFIG_FILE} is not a JSON object")
+        return problems
+    if (version := config.get("contract_version", 1)) != CONTRACT_VERSION:
+        problems.append(f"{CONFIG_FILE} has tensor contract {version}, expected {CONTRACT_VERSION}")
+    audio = config.get("audio")
+    windows = audio.get("windows") if isinstance(audio, dict) else None
+    if expected_windows is not None:
+        if windows != expected_windows:
+            problems.append(f"{CONFIG_FILE} has windows {windows}, expected {expected_windows}")
+    else:
+        valid_windows = [list(window_frames(kind)) for kind in WINDOW_SECONDS]
+        if windows not in valid_windows:
+            problems.append(f"{CONFIG_FILE} has windows {windows}, expected one of {valid_windows}")
+    return problems
 
 
 def write_json(path: Path, value: Any) -> None:
