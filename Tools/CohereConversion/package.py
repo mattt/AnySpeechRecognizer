@@ -225,8 +225,9 @@ This revision uses tensor contract {cohere.CONTRACT_VERSION}
 and needs a version of the package that reads contract {cohere.CONTRACT_VERSION};
 such a version can also load a local copy with
 `CohereSpeechModel(variant: .{variant.swift_member}, assets: .directory(url))`.
-Older versions of the package cannot load these files
-and use the earlier revision of this repository.
+Older versions of AnySpeechRecognizer do not support this revision,
+can fail when they compute word times,
+and should use the revision of this repository that they pin.
 
 ## Limitations
 
