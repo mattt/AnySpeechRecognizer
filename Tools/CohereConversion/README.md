@@ -213,11 +213,12 @@ and compares the aligner's class logits with transformers' logits of the same cl
   The clip maximum class-logit error against transformers was 0.008 to 11.01
   with the PyTorch wrappers,
   and 17.81 to 28,882.56 with Core ML at the encoder tokens that deviate.
-  Against transformers on the reference transcripts,
-  Core ML word times differed by up to 400 ms
-  (915 of 942 identical, 929 within 20 ms, in `cmn_hans_cn-1759__row_000709`),
-  as in contract 1,
-  and the PyTorch wrappers matched all 942 word times.
+  Against transformers on the reference transcripts across all 28 clips,
+  Core ML matched 915 of 942 word times identically and 929 within 20 ms,
+  with a maximum difference of 400 ms on `cmn_hans_cn-1759__row_000709`;
+  the contract 1 verification of 2.0 had the same counts
+  and the same 400 ms maximum on the same clip.
+  The PyTorch wrappers matched all 942 word times.
   In the paired Swift runs against the published contract 1 conversion across all 36 clips,
   every word time matched.
 
@@ -299,7 +300,8 @@ Other jobs used this Mac during the measurements, so treat the times as rough.
   two Nano words moved by 10 ms each (the largest difference observed in those runs,
   not a checked bound) and all 2.0 word times matched;
   against transformers in `verify.py`, Core ML word times differed by up to 10 ms for Nano
-  and up to 400 ms for 2.0, as in contract 1 (see [Results](#results)).
+  and up to 400 ms for 2.0 (on `cmn_hans_cn-1759__row_000709`,
+  the same clip and maximum as in contract 1; see [Results](#results)).
   The aligner stays in float32, as transformers keeps it,
   because its norms sum over every mel frame.
   It returns logits because a log-softmax on the GPU was minus infinity for most classes.
