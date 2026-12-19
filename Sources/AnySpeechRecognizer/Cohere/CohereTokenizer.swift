@@ -21,10 +21,34 @@ struct CohereModelConfiguration: Decodable, Sendable, Equatable {
         let frames: Int
         /// The encoder tokens of one encoder window.
         let tokens: Int
+        /// The mel frames of each window that the encoder and word aligner accept, from the
+        /// shortest to `frames`. Each segment runs in the shortest window that holds it.
+        let windows: [Int]
         /// The mel frames of one encoder token.
         let subsamplingFactor: Int
         /// The scale of the noise that is added to the samples.
         let dither: Float
+
+        private enum CodingKeys: CodingKey {
+            case sampleRate, melBins, frames, tokens, windows, subsamplingFactor, dither
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            sampleRate = try container.decode(Int.self, forKey: .sampleRate)
+            melBins = try container.decode(Int.self, forKey: .melBins)
+            frames = try container.decode(Int.self, forKey: .frames)
+            tokens = try container.decode(Int.self, forKey: .tokens)
+            guard let windows = try container.decodeIfPresent([Int].self, forKey: .windows) else {
+                throw SpeechRecognitionError.missingAssets(
+                    "The Cohere Transcribe configuration is missing audio.windows; expected "
+                        + "increasing positive frame counts ending at \(frames)."
+                )
+            }
+            self.windows = windows
+            subsamplingFactor = try container.decode(Int.self, forKey: .subsamplingFactor)
+            dither = try container.decode(Float.self, forKey: .dither)
+        }
     }
 
     struct Alignment: Decodable, Sendable, Equatable {
@@ -39,6 +63,10 @@ struct CohereModelConfiguration: Decodable, Sendable, Equatable {
         let minimumFrames: Int
     }
 
+    /// The version of the models' tensor interface that this runtime reads.
+    static let contractVersion = 2
+
+    let contractVersion: Int
     let contextLength: Int
     let decoderLayers: Int
     let attentionHeads: Int
@@ -53,6 +81,8 @@ struct CohereModelConfiguration: Decodable, Sendable, Equatable {
     init(contentsOf url: URL) throws {
         do {
             try self.init(data: Data(contentsOf: url))
+        } catch let error as SpeechRecognitionError {
+            throw error
         } catch {
             throw SpeechRecognitionError.missingAssets(
                 "The Cohere Transcribe configuration \(url.path) is invalid: "
@@ -61,9 +91,22 @@ struct CohereModelConfiguration: Decodable, Sendable, Equatable {
         }
     }
 
+    /// Reads a configuration, and rejects one of another tensor contract before its other
+    /// fields, which can differ between contracts.
     init(data: Data) throws {
+        struct Contract: Decodable { let contractVersion: Int? }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        // Conversions before the version field have contract 1.
+        let version = try decoder.decode(Contract.self, from: data).contractVersion ?? 1
+        guard version == Self.contractVersion else {
+            throw SpeechRecognitionError.missingAssets(
+                "The Cohere Transcribe conversion has tensor contract \(version), and this "
+                    + "version of AnySpeechRecognizer reads contract \(Self.contractVersion). "
+                    + "Convert the model again with Tools/CohereConversion, or use the built-in "
+                    + "assets."
+            )
+        }
         self = try decoder.decode(Self.self, from: data)
     }
 
@@ -136,6 +179,12 @@ struct CohereModelFiles: Sendable {
                 == ParakeetMelFrontend(windowSamples: CohereSegmenter.maximumSamples).frameCount,
             audio.tokens == configuration.tokenCount(frames: audio.frames)
         else { return "the audio settings are not supported" }
+        guard audio.windows.last == audio.frames, audio.windows.first.map({ $0 > 0 }) == true,
+            zip(audio.windows, audio.windows.dropFirst()).allSatisfy({ $0 < $1 })
+        else {
+            return
+                "audio.windows must be increasing positive frame counts ending at \(audio.frames)"
+        }
         let tokens =
             prompt.prefix + prompt.modes.values + prompt.languages.values
             + [prompt.automaticLanguage, configuration.endToken]

@@ -69,12 +69,20 @@ struct CohereWordAlignerTests {
             }
         }
         if !reference.isFlat { boundaries = generator.values(boundaries.count) }
+        // The aligner reads the logits of the classes that it uses, without normalization.
         let timed = aligner.align(
             reference.text,
             language: reference.language,
-            logits: .init(labels: logits, boundaries: boundaries),
             frameCount: reference.frameCount
-        )
+        ) { classes in
+            #expect(classes == used)
+            return .init(
+                labels: (0 ..< tokens).flatMap { token in
+                    classes.map { logits[token * alignment.classes + $0] }
+                },
+                boundaries: boundaries
+            )
+        }
         #expect(
             timed.flatMap { [$0.frames.lowerBound, $0.frames.upperBound] } == reference.frames,
             "\(reference.text), \(reference.frameCount) frames"
@@ -106,5 +114,14 @@ struct CohereWordAlignerTests {
         let words = aligner.words(in: "Well — um… don't", language: "en")
         #expect(words.filter { !$0.labels.isEmpty }.count == 3)
         #expect(words.count == 4)
+    }
+
+    /// A punctuation-only transcript has no labels and does not call the logits closure.
+    @Test func skipsLogitsForPunctuationOnlyTranscript() {
+        let timed = aligner.align("— … !?", language: "en", frameCount: 100) { _ in
+            Issue.record("The word aligner requested logits for a punctuation-only transcript.")
+            return .init(labels: [], boundaries: [])
+        }
+        #expect(timed.isEmpty)
     }
 }

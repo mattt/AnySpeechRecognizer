@@ -44,6 +44,7 @@ SET_NAMES = {
     "fleurs-ja": "FLEURS Japanese",
 }
 APP_REPOSITORY = "https://github.com/mattt/AnySpeechRecognizer"
+WHISPER_NOTES_REPOSITORY = "https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml"
 
 
 def license_text() -> str:
@@ -108,6 +109,32 @@ def verification_summary(report: dict[str, Any]) -> str:
     )
 
 
+def alternatives(items) -> str:
+    """Items as "a, b, or c"."""
+    *rest, last = items
+    return f"{', '.join(rest)}, or {last}" if rest else last
+
+
+def encoder_windows(record: dict[str, Any]) -> str:
+    """The encoder's windows, as the NOTICE states them."""
+    frames = record["conversion"]["windows"]
+    seconds = [str((count - 1) // 100) for count in frames]
+    if len(frames) == 1:
+        return f"one window of {frames[0]:,} mel frames ({seconds[0]} seconds)"
+    return (
+        f"windows of {alternatives(f'{count:,}' for count in frames)} mel frames\n"
+        f"  ({alternatives(seconds)} seconds) with one set of weights"
+    )
+
+
+def whisper_notes_ideas(record: dict[str, Any], classes: str) -> str:
+    """The ideas of the Whisper Notes conversion that this conversion uses, with the verb "follow"."""
+    head = f"the word timestamp head that scores only {classes}"
+    if len(record["conversion"]["windows"]) > 1:
+        return f"The encoder windows and {head}\nfollow"
+    return f"The {head.removeprefix('the ')}\nfollows"
+
+
 def notice(variant: cohere.Variant, record: dict[str, Any]) -> str:
     return f"""{variant.title} for Core ML
 
@@ -121,15 +148,20 @@ with its Tools/CohereConversion tool. The changes are:
 
 - The model was converted from PyTorch to three Core ML programs: AudioEncoder.mlmodelc,
   TextDecoder.mlmodelc, and WordAligner.mlmodelc, which holds the word timestamp and word boundary heads.
-- The audio encoder takes one fixed window of {cohere.MAX_FRAMES:,} mel frames (35 seconds) and also computes
+- The audio encoder takes {encoder_windows(record)}, and also computes
   the keys and values of the decoder's cross-attention.
 - The text decoder takes one token at a time, keeps its caches in Core ML states,
-  and returns the greedy next token instead of logits.
+  writes each token's keys and values into them in place, and returns the greedy next token instead of logits.
+- The word timestamp head returns the logits of the classes that the caller passes, without the log-softmax.
 - RMSNorm divides each row by its largest magnitude before it squares the values,
   so that float16 does not overflow.
 - Weights: {record["conversion"]["weights"]}.
 - {cohere.TOKENIZERS_FILE} and {cohere.CONFIG_FILE} are new files,
   derived from the original tokenizers and configuration.
+
+{whisper_notes_ideas(record, "the caller's classes")} the Core ML conversion that Whisper Notes published:
+{WHISPER_NOTES_REPOSITORY}
+No code or model files from it are included.
 
 The changes are licensed under the Apache License, Version 2.0.
 """
@@ -187,9 +219,15 @@ let transcriber = SpeechTranscriber(
 )
 ```
 
-A version of AnySpeechRecognizer that pins this repository downloads and verifies these files
-through `AssetInventory`. Other versions can load a local copy of this repository with
+A version of AnySpeechRecognizer that pins this revision downloads and verifies these files
+through `AssetInventory`.
+This revision uses tensor contract {cohere.CONTRACT_VERSION}
+and needs a version of the package that reads contract {cohere.CONTRACT_VERSION};
+such a version can also load a local copy with
 `CohereSpeechModel(variant: .{variant.swift_member}, assets: .directory(url))`.
+Older versions of AnySpeechRecognizer do not support this revision,
+can fail when they compute word times,
+and should use the revision of this repository that they pin.
 
 ## Limitations
 
@@ -239,6 +277,11 @@ and coremltools {tools["coremltools"]} on macOS {tools["macos"]}.
 
 `conversion.json` lists the size and SHA-256 digest of every file except itself and this card.
 
+## Acknowledgments
+
+{whisper_notes_ideas(record, "a transcript's classes")} the ideas of the [Core ML conversion by Whisper Notes]({WHISPER_NOTES_REPOSITORY}).
+This conversion does not include their code or model files.
+
 ## License
 
 The original model and this conversion are licensed under the
@@ -279,13 +322,23 @@ def main() -> int:
         print("error:", *problems, sep="\n  ", file=sys.stderr)
         return 1
 
-    record = json.loads((artifacts / cohere.CONVERSION_FILE).read_text())
-    if record["source"] != {"repository": variant.repo, "revision": variant.revision}:
-        return fail(f"{artifacts} was converted from {record['source']}")
-    if record["attribution"] != cohere.attribution(variant, weights):
+    record_path = artifacts / cohere.CONVERSION_FILE
+    if not record_path.is_file():
+        return fail(f"missing {record_path}")
+    record = json.loads(record_path.read_text())
+    if record.get("source") != {"repository": variant.repo, "revision": variant.revision}:
+        return fail(f"{artifacts} was converted from {record.get('source')}")
+    if record.get("attribution") != cohere.attribution(variant, weights):
         return fail(f"{artifacts} does not have {weights} weights or has an old attribution; convert it again")
+    if problems := cohere.check_contract(artifacts, record, weights):
+        return fail(*problems)
     if problems := check_artifacts(artifacts, record):
         return fail(*problems)
+    if not evaluation_path.is_file():
+        return fail(f"missing {evaluation_path}")
+    evaluation = json.loads(evaluation_path.read_text())
+    if not verification_path.is_file():
+        return fail(f"missing {verification_path}")
     report = json.loads(verification_path.read_text())
     if (
         report["source"] != f"{variant.repo}@{variant.revision}"
@@ -311,7 +364,6 @@ def main() -> int:
     for entry in files:
         if entry["path"].split("/")[0] in cohere.MODEL_FILES and originals.get(entry["path"]) != entry:
             return fail(f"{entry['path']} changed while copying")
-    evaluation = json.loads(evaluation_path.read_text())
     card = model_card(variant, record, files, evaluation, label, reference, report)
     (output / cohere.MODEL_CARD_FILE).write_text(card)
     package = {

@@ -3,7 +3,8 @@ import Foundation
 
 /// The outputs of a Cohere Transcribe model's word timestamp head and word boundary head.
 struct CohereAlignmentLogits: Sendable {
-    /// `[tokens × classes]` CTC logits, in token-major order.
+    /// `[tokens × classes]` CTC logits of the requested classes, in token-major order,
+    /// without normalization.
     let labels: [Float]
     /// `[frames × 2]` logits of a word that starts, and of one that ends, at each mel frame.
     let boundaries: [Float]
@@ -15,6 +16,12 @@ struct CohereAlignmentLogits: Sendable {
 /// The words' CTC labels are aligned with the word timestamp head's 80 ms frames, and the
 /// word boundary head then moves each word's start and end to a 10 ms mel frame nearby.
 /// Chinese and Japanese, which have no spaces, are timed token by token.
+///
+/// The alignment reads the logits of the transcript's own labels and the blank only, without
+/// the log-softmax over every class that transformers applies. Every alignment path takes one
+/// class in each token, so the normalization adds the same amount to every path and does not
+/// change the best one. This follows the word timing of Whisper Notes' Core ML conversion
+/// (https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml).
 struct CohereWordAligner: Sendable {
     /// A word in a transcript.
     struct Word: Sendable, Equatable {
@@ -37,28 +44,32 @@ struct CohereWordAligner: Sendable {
     /// - Parameters:
     ///   - text: The transcript.
     ///   - language: The language code of the transcript, or `nil` if it is not known.
-    ///   - logits: The model's output for the audio.
     ///   - frameCount: The number of valid mel frames.
+    ///   - logits: The model's output for the audio, with the logits of the classes that the
+    ///     closure receives: the transcript's distinct labels and the blank, in ascending order.
+    ///     The aligner does not call it for a transcript without labels.
     func align(
         _ text: String,
         language: String?,
-        logits: CohereAlignmentLogits,
-        frameCount: Int
-    ) -> [TimedWord] {
+        frameCount: Int,
+        logits: (_ classes: [Int]) throws -> CohereAlignmentLogits
+    ) rethrows -> [TimedWord] {
         let words = words(in: text, language: language).filter { !$0.labels.isEmpty }
         guard !words.isEmpty, frameCount > 0 else { return [] }
         let labels = words.flatMap(\.labels)
         let alignment = configuration.alignment
-        let probabilities = Self.logProbabilities(
+        let classes = Set(labels + [alignment.blank]).sorted()
+        let logits = try logits(classes)
+        let labelScores = Self.scores(
             of: labels + [alignment.blank],
+            classes: classes,
             logits: logits.labels,
-            classes: alignment.classes,
             count: configuration.tokenCount(frames: frameCount)
         )
         guard
             let spans = Self.spans(
                 of: labels,
-                logProbabilities: probabilities,
+                scores: labelScores,
                 subsampling: configuration.audio.subsamplingFactor
             )
         else { return [] }
@@ -170,24 +181,18 @@ struct CohereWordAligner: Sendable {
         min(value, 0) - log1p(exp(-abs(value)))
     }
 
-    /// The log probabilities of some classes in each of `count` rows of logits:
-    /// `[count][selected.count]`.
-    static func logProbabilities(
-        of selected: [Int],
-        logits: [Float],
-        classes: Int,
-        count: Int
-    ) -> [[Float]] {
-        var exponentials = [Float](repeating: 0, count: classes)
-        return logits.withUnsafeBufferPointer { logits in
-            (0 ..< count).map { row in
-                let values = UnsafeBufferPointer(rebasing: logits[row * classes ..< (row + 1) * classes])
-                let maximum = vDSP.maximum(values)
-                vDSP.add(-maximum, values, result: &exponentials)
-                vForce.exp(exponentials, result: &exponentials)
-                let normalizer = maximum + log(vDSP.sum(exponentials))
-                return selected.map { values[$0] - normalizer }
-            }
+    /// The logits of some classes in each of `count` rows: `[count][selected.count]`.
+    /// - Parameters:
+    ///   - selected: The classes to read, each one of `classes`.
+    ///   - classes: The classes of the logits' columns.
+    ///   - logits: `[rows × classes.count]` logits, in row-major order, with at least `count` rows.
+    static func scores(of selected: [Int], classes: [Int], logits: [Float], count: Int)
+        -> [[Float]]
+    {
+        let column = Dictionary(uniqueKeysWithValues: classes.enumerated().map { ($1, $0) })
+        let columns = selected.map { column[$0]! }
+        return (0 ..< count).map { row in
+            columns.map { logits[row * classes.count + $0] }
         }
     }
 
@@ -196,31 +201,30 @@ struct CohereWordAligner: Sendable {
     /// each token split in two.
     /// - Parameters:
     ///   - labels: The labels.
-    ///   - logProbabilities: For each token, the log probability of each label in `labels`,
-    ///     by position, and then of the blank.
+    ///   - scores: For each token, the score of each label in `labels`, by position, and then of
+    ///     the blank: log probabilities, or logits, which give the same alignment.
     ///   - subsampling: The mel frames of one token.
-    static func spans(of labels: [Int], logProbabilities: [[Float]], subsampling: Int)
+    static func spans(of labels: [Int], scores: [[Float]], subsampling: Int)
         -> [Range<Int>]?
     {
         let repeats = zip(labels, labels.dropFirst()).count { $0 == $1 }
         let required = labels.count + repeats
-        guard let split = [1, 2].first(where: { logProbabilities.count * $0 >= required }) else {
+        guard let split = [1, 2].first(where: { scores.count * $0 >= required }) else {
             return nil
         }
         let step = subsampling / split
         return forcedAlignment(
             of: labels,
-            logProbabilities: split == 1
-                ? logProbabilities : logProbabilities.flatMap { [$0, $0] }
+            scores: split == 1 ? scores : scores.flatMap { [$0, $0] }
         ).map { $0.lowerBound * step ..< $0.upperBound * step }
     }
 
     /// The rows of each label in the best CTC path, as torchaudio's `forced_align` and
     /// `merge_tokens` find them. There must be a row for each label and between repeated ones.
-    private static func forcedAlignment(of labels: [Int], logProbabilities: [[Float]])
+    private static func forcedAlignment(of labels: [Int], scores: [[Float]])
         -> [Range<Int>]
     {
-        let rows = logProbabilities.count
+        let rows = scores.count
         let count = labels.count
         // Even states are blanks, and state 2n + 1 is label n.
         let states = 2 * count + 1
@@ -231,7 +235,7 @@ struct CohereWordAligner: Sendable {
         var start = rows - (count + repeats) > 0 ? 0 : 1
         var end = 2
         func probability(_ row: Int, _ state: Int) -> Float {
-            logProbabilities[row][state.isMultiple(of: 2) ? count : state / 2]
+            scores[row][state.isMultiple(of: 2) ? count : state / 2]
         }
         for state in start ..< end { previous[state] = probability(0, state) }
         for row in 1 ..< max(1, rows) {

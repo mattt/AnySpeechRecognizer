@@ -418,6 +418,13 @@ let transcriber = SpeechTranscriber(
 
 To use a conversion that you make with [`Tools/CohereConversion`](Tools/CohereConversion),
 pass its output directory as `assets: .directory(url)`.
+This version reads conversions with tensor contract 2,
+which score only the transcript's classes for word timing.
+The Nano conversion also encodes each segment in a window of 5, 15, or 35 seconds;
+the Transcribe 2 conversion, whose encoder has int8 weights, keeps one 35-second window.
+Availability checks only file presence for a staged directory;
+preparation rejects a contract 1 directory with `SpeechRecognitionError`
+of kind `.missingAssets`, so convert the model again with the current tool.
 
 Set the language of recordings shorter than 4 seconds:
 the model card advises against automatic detection for them.
@@ -819,6 +826,17 @@ For a provider written for version 0.3,
 [Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
 shows the changes to preparation, availability, and asset installation.
 
+## Migrating to 0.5.0
+
+- `CohereSpeechModel` requires Core ML conversions with tensor contract 2.
+  For staged directories passed with `assets: .directory(url)`,
+  availability checks only file presence,
+  so a contract 1 directory fails at preparation
+  with `SpeechRecognitionError` of kind `.missingAssets`
+  (match `error.kind == .missingAssets`).
+  Convert staged Cohere directories again with the current
+  [`Tools/CohereConversion`](Tools/CohereConversion) tool.
+
 ## Migrating to 0.4.0
 
 Version 0.4.0 has these breaking changes.
@@ -980,23 +998,25 @@ and character error rates for Japanese, with automatic language detection.
 The Nano column is the float16 conversion and the Transcribe 2 column the int8 conversion.
 The transformers column is the original Nano model with greedy decoding on the CPU;
 the package's runtime stays within 0.05 points of it.
-Transcribe 2 was not run on the utterances, and its error rates were not compared with transformers.
+Transcribe 2's error rates were not compared with transformers.
 
 | Test set | Nano | Nano, transformers | Transcribe 2 |
 | --- | --- | --- | --- |
-| LibriSpeech test-clean, utterances | 1.94% | 1.94% | |
-| LibriSpeech test-other, utterances | 3.34% | 3.36% | |
+| LibriSpeech test-clean, utterances | 1.94% | 1.94% | 1.75% |
+| LibriSpeech test-other, utterances | 3.34% | 3.36% | 2.86% |
 | LibriSpeech test-clean, 3–8 min files | 1.33% | | 1.31% |
 | LibriSpeech test-other, 3–8 min files | 2.20% | | 1.88% |
 | FLEURS German | 3.80% | 3.84% | 2.87% |
-| FLEURS French | 5.59% | 5.59% | 3.62% |
+| FLEURS French | 5.62% | 5.59% | 3.62% |
 | FLEURS Japanese (CER) | 4.42% | 4.42% | 2.75% |
 
-On the 3–8 min files, Nano took 69 to 78 seconds per hour of audio
-and Transcribe 2 about 4.5 minutes, without model loading.
-Short files in separate processes take longer, because of the slow first segment.
-Peak memory on a 309-second file was a physical footprint of 0.6 GB for Nano
+On the 3–8 min files, Nano took about 32 seconds per hour of audio
+and Transcribe 2 about 4.4 minutes, without model loading.
+Short files in separate processes take longer, because of the slow first segment:
+Transcribe 2's int8 encoder takes about 10 s for its first prediction on the GPU.
+Peak memory on a 309-second file was a physical footprint of 0.5 GB for Nano
 and 9.3 GB for Transcribe 2.
+The figures are from the tensor contract 2 conversions.
 
 With Parakeet v3 in the same analyzer,
 Sortformer's diarization error rate on the 16 AMI test meetings,
@@ -1176,3 +1196,6 @@ licensed under the Apache License, Version 2.0.
 The Cohere segmentation, features, and word alignment follow
 [transformers](https://github.com/huggingface/transformers),
 licensed under the Apache License, Version 2.0.
+The Cohere encoder windows and the word aligner that scores only a transcript's classes
+follow the Core ML conversion of
+[Whisper Notes](https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml).

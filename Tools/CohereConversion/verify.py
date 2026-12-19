@@ -14,7 +14,11 @@ For each fixture, the verifier computes transformers' log-mel features and check
 2. Decoder: with the reference keys and values, the greedy token after each prefix of the reference output.
 3. Transcripts: greedy decoding with the converted encoder and decoder, against `generate()`.
 4. Word times: transformers' `align_word_timestamps` with the converted aligner's outputs, for the reference transcript,
-   against the same method with the reference logits.
+   against the same method with the reference logits. The aligner scores only the transcript's labels and the blank,
+   and the other classes get logits far below them, so the log-softmax normalizes over those classes only, which
+   does not change the best alignment.
+
+Each fixture runs in the shortest window of the conversion that holds it, as the runtime runs it.
 
 It also compares the reference run with the outputs that `tests/samples.json` expects.
 """
@@ -22,6 +26,8 @@ It also compares the reference run with the outputs that `tests/samples.json` ex
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 import time
 from pathlib import Path
 
@@ -34,6 +40,8 @@ from transformers.models.cohere_asr_v2.modeling_cohere_asr_v2 import CohereAsrV2
 import cohere
 
 UNITS = ["CPU_ONLY", "CPU_AND_GPU", "CPU_AND_NE", "ALL"]
+# The logit of a class that the aligner does not score, far below every scored one.
+UNSCORED = -1e9
 
 
 def load_audio(path: Path) -> np.ndarray:
@@ -61,6 +69,7 @@ class CoreML:
         return self.encoder.predict({"mel": mel, "mel_length": length})
 
     def start(self, keys, values) -> None:
+        keys, values = padded(keys), padded(values)
         self.state = self.decoder.make_state()
         for index in range(len(keys)):
             self.state.write_state(f"cross_key_{index}", keys[index : index + 1].astype(np.float32))
@@ -71,12 +80,12 @@ class CoreML:
         self.inputs.append(inputs)
         return int(self.decoder.predict(inputs, state=self.state)["token_ids"].reshape(-1)[0])
 
-    def align(self, encoded, mel, length):
+    def align(self, encoded, mel, length, classes):
         inputs = {name: encoded[name] for name in ("timestamp_states", "boundary_states")}
-        inputs |= {"mel": mel, "mel_length": length}
+        inputs |= {"mel": mel, "mel_length": length, "classes": classes}
         self.inputs.append(inputs)
         out = self.aligner.predict(inputs)
-        return out["ctc_logits"], out["boundary_logits"]
+        return out["class_logits"], out["boundary_logits"]
 
 
 class Wrapper:
@@ -94,6 +103,7 @@ class Wrapper:
         return {name: value.numpy() for name, value in zip(names, out)}
 
     def start(self, keys, values) -> None:
+        keys, values = padded(keys), padded(values)
         for name in self.decoder.state_shapes():
             getattr(self.decoder, name).zero_()
         for index in range(len(keys)):
@@ -104,10 +114,22 @@ class Wrapper:
         with torch.no_grad():
             return int(self.decoder(*map(torch.from_numpy, inputs)))
 
-    def align(self, encoded, mel, length):
-        arrays = (encoded["timestamp_states"], encoded["boundary_states"], mel, length)
+    def align(self, encoded, mel, length, classes):
+        arrays = (encoded["timestamp_states"], encoded["boundary_states"], mel, length, classes)
         with torch.no_grad():
             return tuple(value.numpy() for value in self.aligner(*map(torch.from_numpy, arrays)))
+
+
+def window(frames: int, windows: list[int]) -> int:
+    """The shortest encoder window that holds a number of valid mel frames."""
+    return next(length for length in windows if length >= frames)
+
+
+def padded(states: np.ndarray) -> np.ndarray:
+    """Keys or values of a window, [L, 8, S, 128], with zero tokens after S up to the decoder's states."""
+    out = np.zeros((*states.shape[:2], cohere.MAX_TOKENS, states.shape[3]), dtype=states.dtype)
+    out[:, :, : states.shape[2]] = states
+    return out
 
 
 def decode(backend, keys, values, tokens: int, prompt: list[int], end: int, reference: list[int] | None = None):
@@ -160,7 +182,26 @@ def compare_words(actual: list, expected: list) -> dict:
     }
 
 
-def main() -> None:
+def check_artifacts(artifacts: Path, variant: cohere.Variant, *, require_models: bool) -> list[str]:
+    """Problems with a conversion directory before loading the reference model."""
+    if not artifacts.is_dir():
+        return [f"{artifacts} does not exist"]
+    problems: list[str] = []
+    record_path = artifacts / cohere.CONVERSION_FILE
+    record = json.loads(record_path.read_text()) if record_path.is_file() else None
+    if record is not None:
+        expected_source = {"repository": variant.repo, "revision": variant.revision}
+        if record.get("source") != expected_source:
+            problems.append(f"{artifacts} was converted from {record.get('source')}")
+    problems.extend(cohere.check_contract(artifacts, record))
+    if require_models:
+        for name in (cohere.ENCODER_FILE, cohere.DECODER_FILE, cohere.ALIGNMENT_FILE):
+            if not (artifacts / name).exists():
+                problems.append(f"missing {name}")
+    return problems
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--variant", choices=sorted(cohere.VARIANTS), default="2.0-nano")
     parser.add_argument("--artifacts", type=Path, help="The converted directory (default: build/<variant>).")
@@ -174,7 +215,15 @@ def main() -> None:
     args = parser.parse_args()
 
     variant = cohere.VARIANTS[args.variant]
-    artifacts = (args.artifacts or cohere.BUILD_DIR / variant.name).resolve()
+    uses_artifacts = "coreml" in args.backends or args.artifacts is not None
+    artifacts = (args.artifacts or cohere.BUILD_DIR / variant.name).resolve() if uses_artifacts else None
+    if artifacts is not None:
+        if problems := check_artifacts(artifacts, variant, require_models="coreml" in args.backends):
+            print("error:", *problems, sep="\n  ", file=sys.stderr)
+            return 1
+        windows = json.loads((artifacts / cohere.CONFIG_FILE).read_text())["audio"]["windows"]
+    else:
+        windows = list(cohere.window_frames(variant.weights))
     path = cohere.snapshot(variant, args.cache_dir)
     model, processor = cohere.load_reference(path)
 
@@ -225,6 +274,7 @@ def main() -> None:
                 "text": text,
                 "times": times,
                 "logits": output.alignment_logits,
+                "ctc": output.alignment_logits.word_timestamp_logits[0].float().numpy(),
             }
         )
         if sample:
@@ -234,8 +284,10 @@ def main() -> None:
             agreed["word_times"] += [list(w) for w in times] == expected["words"]
     print(f"transformers against tests/samples.json: {agreed}")
 
+    blank = model.config.alignment_head_config.vocab_size - 1
+    vocabulary = model.config.alignment_head_config.vocab_size
     report = {
-        "artifacts": str(artifacts),
+        "artifacts": str(artifacts) if artifacts is not None else None,
         "source": f"{variant.repo}@{variant.revision}",
         "reference": agreed,
         "units": {"encoder": args.encoder_units, "decoder": args.decoder_units, "aligner": args.aligner_units},
@@ -246,9 +298,10 @@ def main() -> None:
         backend = Wrapper(model) if name == "wrapper" else CoreML(artifacts, *units)
         rows = []
         for reference in references:
-            mel, length, language = reference["mel"], reference["length"], reference["language"]
+            length, language = reference["length"], reference["language"]
             frames = int(length[0])
             tokens = cohere.token_count(frames)
+            mel = np.ascontiguousarray(reference["mel"][:, :, : window(frames, windows)])
             started = time.monotonic()
             encoded = backend.encode(mel, length)
             encode_seconds = time.monotonic() - started
@@ -267,9 +320,14 @@ def main() -> None:
             )
             key_cosines = cosines(encoded["cross_keys"][:, :, :tokens], reference["keys"][:, :, :tokens])
             value_cosines = cosines(encoded["cross_values"][:, :, :tokens], reference["values"][:, :, :tokens])
-            ctc_logits, boundaries = backend.align(encoded, mel, length)
+            _, labels, _ = processor._alignment_targets(reference["text"], language)
+            classes = np.array(sorted({*labels, blank}), dtype=np.int32)
+            class_logits, boundaries = backend.align(encoded, mel, length, classes)
+            ctc_logits = np.full((class_logits.shape[0], vocabulary), UNSCORED, dtype=np.float32)
+            ctc_logits[:, classes] = class_logits
+            class_error = float(np.abs(class_logits[:tokens] - reference["ctc"][:tokens, classes]).max())
             logits = CohereAsrV2AlignmentLogits(
-                word_timestamp_logits=torch.from_numpy(np.array(ctc_logits, dtype=np.float32))[None],
+                word_timestamp_logits=torch.from_numpy(ctc_logits)[None],
                 word_boundary_logits=torch.from_numpy(np.array(boundaries, dtype=np.float32))[None],
             )
             times = word_times(
@@ -287,6 +345,9 @@ def main() -> None:
                 ],
                 "tokens_match": predicted == reference["tokens"],
                 "word_times": compare_words(times, reference["times"]),
+                "window_frames": mel.shape[2],
+                "classes": len(classes),
+                "class_logit_error": class_error,
                 "encode_seconds": encode_seconds,
                 "decode_seconds": decode_seconds,
                 "text": processor.tokenizer.decode(predicted, skip_special_tokens=True),
@@ -298,6 +359,7 @@ def main() -> None:
                 f"V {row['value_cosine'][0]:.6f}/{row['value_cosine'][1]:.4f} "
                 f"forced {row['forced_agreement'][0]}/{row['forced_agreement'][1]} match {row['tokens_match']} "
                 f"times {w['identical']}/{w['words']} max {w['max_difference']} "
+                f"window {mel.shape[2]} classes {len(classes)} logit error {class_error:.2e} "
                 f"{encode_seconds * 1000:.0f} + {decode_seconds * 1000:.0f} ms"
             )
             if not row["tokens_match"]:
@@ -312,10 +374,12 @@ def main() -> None:
             f"word times {sum(r['word_times']['identical'] for r in rows)} identical and "
             f"{sum(r['word_times'].get('within_20_ms', 0) for r in rows)} within 20 ms of {total}"
         )
-    destination = args.report or cohere.REPORTS_DIR / f"verify-{artifacts.name}.json"
+    report_name = artifacts.name if artifacts is not None else variant.name
+    destination = args.report or cohere.REPORTS_DIR / f"verify-{report_name}.json"
     cohere.write_json(destination, report)
     print(f"Wrote {destination}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -16,9 +16,11 @@ Without arguments, the script prints a table with no manifests, so that every va
 from a staged directory. Each argument pins one variant's published repository to a 40-character
 commit; omit `@<revision>` to resolve the repository's current `main` commit.
 The manifest lists the compiled models, the tokenizers, the configuration, and the license
-and notice files, which must match the repository's conversion.json. The script reads sizes and SHA-256 digests of Git LFS files from the
-Hugging Face API. It downloads only small non-LFS files to hash them and refuses files over
-8 MiB, so it never downloads model weights.
+and notice files, which must match the repository's conversion.json,
+and the conversion must have the tensor contract that the runtime reads.
+The script reads sizes and SHA-256 digests of Git LFS files from the Hugging Face API.
+It downloads only small non-LFS files to hash them and refuses files over 8 MiB,
+so it never downloads model weights.
 """
 
 import argparse
@@ -39,6 +41,8 @@ COMPONENTS = {
     "configuration": "cohere_transcribe_config.json",
 }
 LICENSE_FILES = ("LICENSE", "NOTICE")
+# The tensor interface that the runtime reads; it must match `CohereConfiguration.contractVersion`.
+CONTRACT_VERSION = 2
 PRESETS = {
     "2.0": {
         "case": "transcribe2",
@@ -145,6 +149,11 @@ def conversion_record(name, preset, revision, files):
     if different := recorded ^ set(files):
         paths = ", ".join(sorted({path for path, _, _ in different}))
         sys.exit(f"error: {repository}@{revision} does not match its conversion.json: {paths}")
+    if (version := record["conversion"].get("contract_version", 1)) != CONTRACT_VERSION:
+        sys.exit(
+            f"error: {repository}@{revision} has tensor contract {version}, "
+            f"and the runtime reads contract {CONTRACT_VERSION}"
+        )
     return record
 
 
@@ -180,7 +189,7 @@ def render(name, preset, revision):
         f"        identifier: {swift_string(preset['identifier'])},",
         f"        repository: {swift_string(repository)},",
         f"        revision: {swift_string(revision)},",
-        "        contractVersion: 1,",
+        f"        contractVersion: {CONTRACT_VERSION},",
         "        files: [",
     ]
     for path, size, sha256 in files:

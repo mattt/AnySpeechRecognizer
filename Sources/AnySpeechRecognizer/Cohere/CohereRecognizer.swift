@@ -82,11 +82,11 @@ final class CohereRecognizer {
         let text = tokenizers.text.decode(tokens)
         var words: [Word] = []
         if let aligner, !text.isEmpty, !reachedContextLimit || samples.count < CohereSegmenter.splitSamples {
-            words = aligner.align(
+            words = try aligner.align(
                 text,
                 language: language,
-                logits: try engine.alignmentLogits(),
-                frameCount: frameCount
+                frameCount: frameCount,
+                logits: engine.alignmentLogits(classes:)
             ).map {
                 let hop = ParakeetMelFrontend.hopLength
                 return Word(
