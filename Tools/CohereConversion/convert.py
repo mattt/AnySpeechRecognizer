@@ -281,9 +281,8 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
     path = cohere.snapshot(variant, args.cache_dir)
     model, processor = cohere.load_reference(path)
-    cohere.write_json(output / cohere.CONFIG_FILE, model_config(model, processor, path, weights))
+    config = model_config(model, processor, path, weights)
     tokenizers = json.dumps(cohere.tokenizers(path), ensure_ascii=False, separators=(",", ":"))
-    (output / cohere.TOKENIZERS_FILE).write_text(tokenizers)
     print(f"Loaded {variant.repo}@{variant.revision} ({time.monotonic() - started:.0f} s)")
 
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
@@ -300,6 +299,8 @@ def main() -> None:
             gc.collect()
             print(f"Exported {name} ({time.monotonic() - started:.0f} s)")
 
+    cohere.write_json(output / cohere.CONFIG_FILE, config)
+    (output / cohere.TOKENIZERS_FILE).write_text(tokenizers)
     record = {
         "source": {"repository": variant.repo, "revision": variant.revision},
         "created": datetime.now(UTC).isoformat(timespec="seconds"),
