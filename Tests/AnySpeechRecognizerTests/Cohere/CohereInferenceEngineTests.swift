@@ -292,7 +292,7 @@ struct CoreMLCohereEngineTests {
         let config = T.configuration(windows: [501, 1501, 3501], encoderHiddenSize: 768)
         let classes = config.alignment.classes
 
-        let cases: [(description: String, aligner: Interface, expectedFeature: String)] = [
+        let cases: [(description: String, aligner: Interface, expected: [String])] = [
             (
                 "contract 1 aligner without classes or class_logits",
                 Interface(
@@ -304,27 +304,27 @@ struct CoreMLCohereEngineTests {
                     ],
                     outputs: ["ctc_logits", "boundary_logits"]
                 ),
-                "classes"
+                ["classes"]
             ),
             (
                 "classes upper limit smaller than configuration",
                 Self.contract2Aligner(configuration: config, classes: .range([1 ... (classes - 1)])),
-                "classes"
+                ["classes", "\(classes - 1)", "\(classes)"]
             ),
             (
                 "classes upper limit larger than configuration",
                 Self.contract2Aligner(configuration: config, classes: .range([1 ... (classes + 1)])),
-                "classes"
+                ["classes", "\(classes + 1)", "\(classes)"]
             ),
             (
                 "classes fixed shape instead of range",
                 Self.contract2Aligner(configuration: config, classes: .fixed([16])),
-                "classes"
+                ["classes"]
             ),
             (
                 "classes lower bound above 1",
                 Self.contract2Aligner(configuration: config, classes: .range([2 ... classes])),
-                "classes"
+                ["classes"]
             ),
             (
                 "timestamp_states wrong hidden size",
@@ -332,7 +332,7 @@ struct CoreMLCohereEngineTests {
                     configuration: config,
                     timestampStates: .range([1 ... 1, 1 ... 438, 1280 ... 1280])
                 ),
-                "timestamp_states"
+                ["timestamp_states"]
             ),
             (
                 "timestamp_states fixed 35 s window with multi-window config",
@@ -340,7 +340,7 @@ struct CoreMLCohereEngineTests {
                     configuration: config,
                     timestampStates: .fixed([1, 438, 768])
                 ),
-                "timestamp_states"
+                ["timestamp_states"]
             ),
             (
                 "boundary_states wrong hidden size",
@@ -348,12 +348,12 @@ struct CoreMLCohereEngineTests {
                     configuration: config,
                     boundaryStates: .range([1 ... 1, 1 ... 438, 1280 ... 1280])
                 ),
-                "boundary_states"
+                ["boundary_states"]
             ),
             (
                 "mel does not accept short windows",
                 Self.contract2Aligner(configuration: config, mel: .fixed([1, 128, 3501])),
-                "mel"
+                ["mel"]
             ),
             (
                 "missing class_logits output",
@@ -361,12 +361,12 @@ struct CoreMLCohereEngineTests {
                     configuration: config,
                     outputs: ["ctc_logits", "boundary_logits"]
                 ),
-                "class_logits"
+                ["class_logits"]
             ),
             (
                 "missing boundary_logits output",
                 Self.contract2Aligner(configuration: config, outputs: ["class_logits"]),
-                "boundary_logits"
+                ["boundary_logits"]
             ),
         ]
 
@@ -378,10 +378,12 @@ struct CoreMLCohereEngineTests {
                 try CoreMLCohereEngine.validateAligner(testCase.aligner, configuration: config)
             }
             #expect(error?.kind == .missingAssets, "\(testCase.description)")
-            #expect(
-                error?.message.contains(testCase.expectedFeature) == true,
-                "\(testCase.description): \(error?.message ?? "nil")"
-            )
+            for substring in testCase.expected {
+                #expect(
+                    error?.message.contains(substring) == true,
+                    "\(testCase.description): missing '\(substring)' in \(error?.message ?? "nil")"
+                )
+            }
         }
     }
 

@@ -282,12 +282,18 @@ final class CoreMLCohereEngine: CohereInferenceEngine {
         guard
             case .range(let classRanges) = aligner.inputs["classes"],
             classRanges.count == 1,
-            classRanges[0].lowerBound <= 1,
-            classRanges[0].upperBound == classes
+            classRanges[0].lowerBound <= 1
         else {
             throw SpeechRecognitionError.missingAssets(
-                "The Cohere Transcribe \(Self.alignerName) input classes does not accept "
-                    + "1...\(classes) classes as \(Self.configurationName) requires."
+                "The Cohere Transcribe \(Self.alignerName) input classes does not declare a "
+                    + "1...\(classes) range as \(Self.configurationName) requires."
+            )
+        }
+        let declaredClasses = classRanges[0].upperBound
+        guard declaredClasses == classes else {
+            throw SpeechRecognitionError.missingAssets(
+                "The Cohere Transcribe \(Self.alignerName) input classes has upper bound "
+                    + "\(declaredClasses), and \(Self.configurationName) requires \(classes)."
             )
         }
         for name in ["timestamp_states", "boundary_states"] {
