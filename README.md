@@ -813,7 +813,7 @@ For a provider written for version 0.3,
 [Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
 shows the changes to preparation, availability, and asset installation.
 
-## Migrating to the next version
+## Migrating to 0.5.0
 
 - `CohereSpeechModel` requires Core ML conversions with tensor contract 2.
   For staged directories passed with `assets: .directory(url)`,
