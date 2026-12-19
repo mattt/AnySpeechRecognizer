@@ -28,6 +28,27 @@ struct CohereModelConfiguration: Decodable, Sendable, Equatable {
         let subsamplingFactor: Int
         /// The scale of the noise that is added to the samples.
         let dither: Float
+
+        private enum CodingKeys: CodingKey {
+            case sampleRate, melBins, frames, tokens, windows, subsamplingFactor, dither
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            sampleRate = try container.decode(Int.self, forKey: .sampleRate)
+            melBins = try container.decode(Int.self, forKey: .melBins)
+            frames = try container.decode(Int.self, forKey: .frames)
+            tokens = try container.decode(Int.self, forKey: .tokens)
+            guard let windows = try container.decodeIfPresent([Int].self, forKey: .windows) else {
+                throw SpeechRecognitionError.missingAssets(
+                    "The Cohere Transcribe configuration is missing audio.windows; expected "
+                        + "increasing positive frame counts ending at \(frames)."
+                )
+            }
+            self.windows = windows
+            subsamplingFactor = try container.decode(Int.self, forKey: .subsamplingFactor)
+            dither = try container.decode(Float.self, forKey: .dither)
+        }
     }
 
     struct Alignment: Decodable, Sendable, Equatable {
@@ -156,10 +177,14 @@ struct CohereModelFiles: Sendable {
             audio.melBins == ParakeetMelFrontend.melBinCount,
             audio.frames
                 == ParakeetMelFrontend(windowSamples: CohereSegmenter.maximumSamples).frameCount,
-            audio.tokens == configuration.tokenCount(frames: audio.frames),
-            audio.windows.last == audio.frames, audio.windows.first.map({ $0 > 0 }) == true,
-            zip(audio.windows, audio.windows.dropFirst()).allSatisfy({ $0 < $1 })
+            audio.tokens == configuration.tokenCount(frames: audio.frames)
         else { return "the audio settings are not supported" }
+        guard audio.windows.last == audio.frames, audio.windows.first.map({ $0 > 0 }) == true,
+            zip(audio.windows, audio.windows.dropFirst()).allSatisfy({ $0 < $1 })
+        else {
+            return
+                "audio.windows must be increasing positive frame counts ending at \(audio.frames)"
+        }
         let tokens =
             prompt.prefix + prompt.modes.values + prompt.languages.values
             + [prompt.automaticLanguage, configuration.endToken]

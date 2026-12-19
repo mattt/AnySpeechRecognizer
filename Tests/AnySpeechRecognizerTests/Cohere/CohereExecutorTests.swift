@@ -564,9 +564,10 @@ struct CohereModelFilesTests {
         Change("prompt", "modes", value: ["clean": -1], "vocabulary"),
         Change("prompt", "languages", value: ["en": T.endToken + 1], "vocabulary"),
         Change("prompt", "automatic_language", value: -1, "vocabulary"),
-        Change("audio", "windows", value: [501, 1501], "audio"),
-        Change("audio", "windows", value: [1501, 501, 3501], "audio"),
-        Change("audio", "windows", value: [0, 3501], "audio"),
+        Change("audio", "windows", value: [501, 1501], "audio.windows"),
+        Change("audio", "windows", value: [1501, 501, 3501], "audio.windows"),
+        Change("audio", "windows", value: [0, 3501], "audio.windows"),
+        Change("audio", "windows", value: [Int](), "audio.windows"),
         Change("contract_version", value: 1, "tensor contract 1"),
         Change("context_length", value: 3, "context"),
         Change("alignment", "blank", value: 1 << 20, "class"),
@@ -578,8 +579,11 @@ struct CohereModelFilesTests {
         Change("alignment", "minimum_frames", value: Int.max, "alignment settings"),
     ]
 
-    /// Loads the test configuration and tokenizers, with a change, from a directory.
-    func load(_ change: Change? = nil) throws {
+    /// Loads the test configuration and tokenizers, with an optional mutation, from a directory.
+    func load(
+        _ change: Change? = nil,
+        mutateConfiguration: ((inout [String: Any]) throws -> Void)? = nil
+    ) throws {
         let directory = FileManager.default.temporaryDirectory.appending(
             path: "anyspeech-cohere-\(UUID())"
         )
@@ -616,6 +620,9 @@ struct CohereModelFilesTests {
             if let change, change.file == name {
                 try set(change.value, at: change.path[...], in: &contents)
             }
+            if let mutateConfiguration, name == CoreMLCohereEngine.configurationName {
+                try mutateConfiguration(&contents)
+            }
             try JSONSerialization.data(withJSONObject: contents)
                 .write(to: directory.appending(path: name))
         }
@@ -629,5 +636,39 @@ struct CohereModelFilesTests {
         let error = #expect(throws: SpeechRecognitionError.self) { try load(change) }
         #expect(error?.kind == .missingAssets)
         #expect(error?.message.contains(change.problem) == true)
+        if change.path == ["audio", "windows"] {
+            #expect(error?.message.contains("3501") == true)
+        }
+    }
+
+    /// A contract 2 configuration without `audio.windows` names the missing key and expected size.
+    @Test func rejectsMissingAudioWindows() throws {
+        let error = #expect(throws: SpeechRecognitionError.self) {
+            try load { configuration in
+                var audio = try #require(configuration["audio"] as? [String: Any])
+                #expect(audio.removeValue(forKey: "windows") != nil)
+                configuration["audio"] = audio
+            }
+        }
+        #expect(error?.kind == .missingAssets)
+        #expect(error?.message.contains("audio.windows") == true)
+        #expect(error?.message.contains("3501") == true)
+    }
+
+    /// A real contract 1 configuration (omitting `contract_version` and `audio.windows`, as
+    /// `9ad3eba:Tools/CohereConversion/convert.py` writes it) reports the contract mismatch before
+    /// decoding `audio.windows`.
+    @Test func rejectsRealContract1Configuration() throws {
+        let error = #expect(throws: SpeechRecognitionError.self) {
+            try load { configuration in
+                #expect(configuration.removeValue(forKey: "contract_version") != nil)
+                var audio = try #require(configuration["audio"] as? [String: Any])
+                #expect(audio.removeValue(forKey: "windows") != nil)
+                configuration["audio"] = audio
+            }
+        }
+        #expect(error?.kind == .missingAssets)
+        #expect(error?.message.contains("tensor contract 1") == true)
+        #expect(error?.message.contains("audio.windows") == false)
     }
 }
