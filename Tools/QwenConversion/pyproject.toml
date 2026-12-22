@@ -13,11 +13,12 @@ dependencies = [
     "numpy==2.3.5",
     "safetensors",
     "soundfile",
-    # transformers 5.20 imports torch.distributed.checkpoint.hf_storage, which PyTorch 2.7 lacks.
+    # The published conversions used PyTorch 2.8, which transformers 5.20 needed;
+    # transformers 5.27 also loads the model with PyTorch 2.7.
     # coremltools 9.0 is tested with PyTorch 2.7 and warns about 2.8.
     "torch==2.8.0",
     # Qwen3ASRForConditionalGeneration first shipped in transformers 5.13.0.
-    "transformers==5.20.0",
+    "transformers==5.27.0",
 ]
 
 [tool.uv]
