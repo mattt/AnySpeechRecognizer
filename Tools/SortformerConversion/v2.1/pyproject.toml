@@ -19,9 +19,11 @@ dependencies = [
 [tool.uv]
 package = false
 override-dependencies = [
-    # NeMo caps hydra-core at 1.3.2 and pins fsspec==2024.12.0; both versions are affected by security advisories.
+    # NeMo caps hydra-core at 1.3.2 and transformers below 4.58, and pins fsspec==2024.12.0;
+    # these versions are affected by security advisories.
     "fsspec[http]>=2026.6.0",
     "hydra-core>=1.3.6",
+    "transformers>=5.25.0",
 ]
 
 [tool.ruff]

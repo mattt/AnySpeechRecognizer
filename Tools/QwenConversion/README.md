@@ -104,12 +104,13 @@ cd Tools/QwenConversion
 uv sync
 ```
 
-The lock file pins Python 3.12, PyTorch 2.8.0, transformers 5.20.0,
+The lock file pins Python 3.12, PyTorch 2.8.0, transformers 5.27.0,
 coremltools 9.0, and NumPy 2.3.5.
-transformers 5.20 imports `torch.distributed.checkpoint.hf_storage`,
-which PyTorch 2.7 lacks,
-so the tool uses PyTorch 2.8,
-which coremltools 9.0 warns that it has not tested.
+The published conversions used transformers 5.20,
+which needs PyTorch 2.8 for `torch.distributed.checkpoint.hf_storage`.
+transformers 5.27 also loads the model with PyTorch 2.7,
+but the tool keeps the PyTorch version of the published conversions.
+coremltools 9.0 warns that it has not tested PyTorch 2.8.
 Set `QWEN_BUILD_DIR` to keep checkpoints, outputs, fixtures, and reports
 outside `build/`.
 
