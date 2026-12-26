@@ -81,6 +81,8 @@ public final actor SpeechAnalyzer {
     private var failure: (any Error)?
     private var cleanup: Task<Void, Never>?
     private var finishing = false
+    /// The time that the current finish waits for, or `nil` for the end of input.
+    private var finishTime: CMTime?
     /// The wait of a finish for its modules, which cleanup ends.
     private var finishWait: CancellableWait?
     /// The last finish's work on its modules, for tests.
@@ -565,6 +567,11 @@ public final actor SpeechAnalyzer {
     /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
         guard finishAfter, case .success = result else { return }
+        // A finish that the caller has started ends the session,
+        // unless it waits for audio after the end of the file, which does not come.
+        if finishing, finishTime.map({ time in timeline.lastEnd.map { time <= $0 } ?? false }) ?? true {
+            return
+        }
         do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = fail(error) }
     }
 
@@ -916,6 +923,7 @@ public final actor SpeechAnalyzer {
             throw SpeechRecognitionError.invalidSessionState("The analyzer is already finishing.")
         }
         finishing = true
+        finishTime = time
         defer { finishing = false }
         if finalizing, let active = input.withLock({ $0 }) {
             _ = await active.result
