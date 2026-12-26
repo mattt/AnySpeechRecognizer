@@ -42,6 +42,17 @@ struct ModelOptionsTests {
         #expect(parakeet.reportingOptions(results) == [.volatileResults])
     }
 
+    /// `prepare` loads what `transcribe` needs, such as Cohere Transcribe's word aligner,
+    /// which only a request for word times loads.
+    @Test(arguments: [["cohere"], ["qwen"], ["parakeet", "--live"]])
+    func preparesTheRequestThatTranscribeAnalyzes(arguments: [String]) throws {
+        let prepare = try Prepare.parse(["--backend"] + arguments)
+        let model = prepare.model.model()
+        let prepared = prepare.transcriber(for: model).configuration
+        let analyzed = prepare.model.transcriber(for: model, results: prepare.results).configuration
+        #expect(prepared == analyzed)
+    }
+
     /// Speaker turns from an OpenAI-compatible server need `--word-times`,
     /// and fail before any audio is sent without it.
     /// Plain transcription and JSON output need no word times.

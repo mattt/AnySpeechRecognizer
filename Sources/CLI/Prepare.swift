@@ -16,15 +16,16 @@ struct Prepare: CancellableCommand {
     @OptionGroup var results: ResultOptions
     @OptionGroup(title: "Diarization Options") var diarizer: DiarizerOptions
 
+    /// The transcriber that `transcribe` analyzes with, whose options select
+    /// what is installed and loaded, such as Parakeet's live encoder.
+    func transcriber(for speechModel: any SpeechRecognitionModel) -> SpeechTranscriber {
+        model.transcriber(for: speechModel, results: results)
+    }
+
     @concurrent func execute() async throws {
-        let options = model
         let model = model.model()
         let diarizer = diarizer.diarizer(live: results.live)
-        // The transcriber's options select the assets, such as Parakeet's live encoder.
-        let transcriber = SpeechTranscriber(
-            model: model,
-            reportingOptions: options.reportingOptions(results)
-        )
+        let transcriber = transcriber(for: model)
         let modules: [any SpeechModule] = [transcriber] + (diarizer.map { [$0] } ?? [])
         if let request = try await AssetInventory.assetInstallationRequest(supporting: modules) {
             let download = Task { try await request.downloadAndInstall() }
