@@ -807,7 +807,9 @@ public final actor SpeechAnalyzer {
 
     /// Finalizes results through a time, waiting until input reaches it.
     /// - Parameter time: The inclusive source time, or `nil` for the last consumed input.
-    /// - Throws: `CancellationError` if the session ends before input reaches the time.
+    /// - Throws: The session's error if the session fails, also when its input fails
+    ///   before it reaches the time, or `CancellationError` if the session is cancelled
+    ///   or finishes, or the call is cancelled, before input reaches the time.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -888,10 +890,12 @@ public final actor SpeechAnalyzer {
     /// without an error. A module can read audio after the time before the session finishes.
     /// A session whose preparation has not started finishes at once, and no module reads audio.
     /// A session that is preparing or prepared waits, also when it has received no input,
-    /// until every module has read through the time or the session ends.
+    /// until the modules have read through the time or the session ends.
+    /// These are the modules that are installed when the wait starts:
+    /// the finish does not wait for a module that ``setModules(_:)`` installs later.
     /// - Parameter time: The requested source time.
     ///   A session that is preparing or prepared finishes
-    ///   when every module has read through this time.
+    ///   when the modules that the finish waits for have read through this time.
     /// - Throws: The session's error if the session fails before it finishes,
     ///   or `CancellationError` if the session is cancelled before it finishes,
     ///   also after input has passed the time.
