@@ -69,6 +69,9 @@ struct HostedResponse {
         )
     }
 
+    /// The body for an error, without the secret, or `nil` when it cannot be kept.
+    var redactedBody: Data? { Self.keptBody(data, redactor: redactor) }
+
     /// Decodes the body as JSON.
     /// - Throws: ``HostedRequestFailure`` of the kind ``HostedRequestFailure/Kind/decodingError``.
     func decode<Value: Decodable>(_ type: Value.Type) throws -> Value {
@@ -79,7 +82,7 @@ struct HostedResponse {
                 kind: .decodingError,
                 statusCode: statusCode,
                 headerFields: headerFields,
-                body: Self.keptBody(data, redactor: redactor),
+                body: redactedBody,
                 underlyingError: error
             )
         }

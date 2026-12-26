@@ -12,6 +12,13 @@ protocol HostedSpeechModel: SpeechRecognitionModel {
     var maximumSegmentSamples: Int { get }
     /// Throws when the model's options cannot be used.
     func validateOptions() throws
+    /// Throws when a request cannot send these contextual strings.
+    /// The default implementation accepts any.
+    func validate(contextualStrings: [String]) throws
+}
+
+extension HostedSpeechModel {
+    func validate(contextualStrings: [String]) throws {}
 }
 
 /// Sends one segment of audio to a server and reads the answer.

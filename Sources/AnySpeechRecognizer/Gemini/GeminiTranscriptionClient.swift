@@ -1,0 +1,238 @@
+import Foundation
+
+/// Sends one segment of audio to `POST {baseURL}/{apiVersion}/interactions`
+/// and reads the answer.
+struct GeminiTranscriptionClient: HostedTranscriptionClient {
+    let url: URL
+    let apiKey: @Sendable () -> String
+    let session: URLSession
+    let model: String
+    /// The BCP-47 code of the audio's language, or `nil` to let the server detect it.
+    let language: String?
+
+    /// Sends 16 kHz mono samples and returns their transcription.
+    ///
+    /// - Parameters:
+    ///   - samples: The segment's samples.
+    ///   - contextualStrings: The terms of the request's `custom_vocabulary`.
+    ///   - timesWords: Whether to ask for word times.
+    /// - Throws: `URLError` for a request that fails on the way, `CancellationError`,
+    ///   or ``GeminiSpeechModelError``.
+    func transcribe(_ samples: [Float], contextualStrings: [String], timesWords: Bool) async throws
+        -> HostedTranscription
+    {
+        let key = apiKey()
+        let request = try makeRequest(
+            samples,
+            vocabulary: contextualStrings,
+            timesWords: timesWords,
+            key: key
+        )
+        do {
+            let response = try await HostedResponse.response(
+                to: request,
+                session: session,
+                secret: key
+            )
+            let interaction = try response.decode(Interaction.self)
+            guard interaction.status == Interaction.completed else {
+                throw Self.failure(of: interaction, in: response)
+            }
+            return HostedTranscription(
+                text: interaction.text,
+                words: timesWords ? interaction.words : nil
+            )
+        } catch let failure as HostedRequestFailure {
+            throw GeminiSpeechModelError(failure)
+        }
+    }
+
+    /// The JSON request for one segment.
+    func makeRequest(_ samples: [Float], vocabulary: [String], timesWords: Bool, key: String) throws
+        -> URLRequest
+    {
+        let body = RequestBody(
+            model: model,
+            input: [
+                .init(data: WAVEncoding.encode(samples, sampleRate: AudioSegmenter.sampleRate))
+            ],
+            generationConfig: .init(
+                transcriptionConfig: .init(
+                    languageCodes: language.map { [$0] },
+                    customVocabulary: vocabulary.isEmpty ? nil : vocabulary,
+                    mode: .init(timestampGranularities: timesWords ? ["word"] : nil)
+                )
+            )
+        )
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        // Base64 has slashes, and escaping them makes the body larger.
+        encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !key.isEmpty { request.setValue(key, forHTTPHeaderField: "x-goog-api-key") }
+        request.httpBody = try encoder.encode(body)
+        return request
+    }
+
+    /// The error for an interaction that the server answered but did not complete,
+    /// with the first error that the interaction lists.
+    private static func failure(of interaction: Interaction, in response: HostedResponse)
+        -> GeminiSpeechModelError
+    {
+        let error = interaction.errors?.first
+        let message = error?.message ?? "The interaction's status is \(interaction.status)."
+        return GeminiSpeechModelError(
+            kind: .incompleteInteraction,
+            statusCode: response.statusCode,
+            headerFields: response.headerFields,
+            message: response.redactor.text(message),
+            code: error?.code.flatMap(response.redactor.text),
+            body: response.redactedBody
+        )
+    }
+}
+
+extension GeminiTranscriptionClient {
+    /// The body of a request, whose keys are encoded in snake case.
+    private struct RequestBody: Encodable {
+        struct Audio: Encodable {
+            let type = "audio"
+            /// The WAV file, which is encoded as base64.
+            let data: Data
+            let mimeType = "audio/wav"
+        }
+
+        struct GenerationConfig: Encodable {
+            let transcriptionConfig: TranscriptionConfig
+        }
+
+        struct TranscriptionConfig: Encodable {
+            let languageCodes: [String]?
+            let customVocabulary: [String]?
+            let mode: Mode
+        }
+
+        struct Mode: Encodable {
+            let type = "verbatim"
+            let timestampGranularities: [String]?
+        }
+
+        let model: String
+        let input: [Audio]
+        let generationConfig: GenerationConfig
+        /// Google stores interactions by default, and the model never reads one again.
+        let store = false
+    }
+
+    /// The server's answer.
+    struct Interaction: Decodable {
+        /// The status of an interaction that has its whole output.
+        static let completed = "completed"
+
+        struct Failure: Decodable {
+            let code: String?
+            let message: String?
+        }
+
+        /// A step, whose content is read only when it is the model's output.
+        struct Step: Decodable {
+            let content: [Content]
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let isOutput =
+                    try container.decode(String.self, forKey: .type) == "model_output"
+                content =
+                    isOutput
+                    ? try container.decodeIfPresent([Content].self, forKey: .content) ?? [] : []
+            }
+
+            private enum CodingKeys: String, CodingKey { case type, content }
+        }
+
+        struct Content: Decodable {
+            let type: String
+            let text: String?
+            /// The annotations, or `nil` when there is no array of them.
+            let annotations: [Annotation]?
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                type = try container.decode(String.self, forKey: .type)
+                text = try container.decodeIfPresent(String.self, forKey: .text)
+                annotations = try? container.decode([Annotation].self, forKey: .annotations)
+            }
+
+            private enum CodingKeys: String, CodingKey { case type, text, annotations }
+        }
+
+        /// An annotation of the text, which has a word when it is a `word_info` that can be read.
+        struct Annotation: Decodable {
+            let word: HostedTranscription.Word?
+
+            /// Reads a word, and each offset that can be read.
+            /// An annotation without a `text` string, or of another type, has no word.
+            init(from decoder: any Decoder) throws {
+                guard let container = try? decoder.container(keyedBy: CodingKeys.self),
+                    (try? container.decode(String.self, forKey: .type)) == "word_info",
+                    let text = try? container.decode(String.self, forKey: .text)
+                else {
+                    word = nil
+                    return
+                }
+                func seconds(_ key: CodingKeys) -> Double? {
+                    (try? container.decode(String.self, forKey: key))
+                        .flatMap(Interaction.seconds(in:))
+                }
+                word = HostedTranscription.Word(
+                    word: text,
+                    start: seconds(.startOffset),
+                    end: seconds(.endOffset)
+                )
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case type, text
+                case startOffset = "start_offset"
+                case endOffset = "end_offset"
+            }
+        }
+
+        let status: String
+        let steps: [Step]
+        let errors: [Failure]?
+
+        /// Reads the status, and the steps, which only a completed interaction must have.
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            status = try container.decode(String.self, forKey: .status)
+            steps =
+                status == Self.completed
+                ? try container.decode([Step].self, forKey: .steps) : []
+            errors = try? container.decode([Failure].self, forKey: .errors)
+        }
+
+        private enum CodingKeys: String, CodingKey { case status, steps, errors }
+
+        /// The text contents of the model's output, in order.
+        private var output: [Content] {
+            steps.flatMap(\.content).filter { $0.type == "text" }
+        }
+
+        var text: String { output.compactMap(\.text).joined() }
+
+        /// The words of the output that could be read, in order.
+        var words: [HostedTranscription.Word] {
+            output.flatMap { $0.annotations ?? [] }.compactMap(\.word)
+        }
+
+        /// The seconds in an offset such as `0.100s`, or `nil` for text of another form.
+        static func seconds(in offset: String) -> Double? {
+            guard offset.hasSuffix("s") else { return nil }
+            return Double(offset.dropLast())
+        }
+    }
+}

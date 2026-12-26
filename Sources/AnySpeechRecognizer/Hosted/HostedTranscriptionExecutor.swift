@@ -79,20 +79,23 @@ actor HostedTranscriptionExecutor<Model: HostedSpeechModel>: SpeechRecognitionEx
         try model.validateOptions()
         guard !cancelled else { throw CancellationError() }
         timesWords = configuration.attributeOptions.contains(.audioTimeRange)
-        contextualStrings = Self.contextualStrings(in: preparation.context)
+        contextualStrings = try contextualStrings(in: preparation.context)
     }
 
     /// Uses the new contextual strings in later requests.
     func setContext(_ context: AnalysisContext) async throws {
-        contextualStrings = Self.contextualStrings(in: context)
+        contextualStrings = try contextualStrings(in: context)
     }
 
     /// The contextual strings that are not empty, in the order of their tags.
-    private static func contextualStrings(in context: AnalysisContext) -> [String] {
-        context.contextualStrings
+    /// - Throws: An error if the model cannot send them.
+    private func contextualStrings(in context: AnalysisContext) throws -> [String] {
+        let strings = context.contextualStrings
             .sorted { $0.key.rawValue < $1.key.rawValue }
             .flatMap(\.value)
             .filter { !$0.isEmpty }
+        try model.validate(contextualStrings: strings)
+        return strings
     }
 
     /// Analysis throws the error of the first upload that fails, when the upload fails,

@@ -11,7 +11,8 @@ Create a ``SpeechTranscriber-4hzdf`` with a locale for Apple Speech,
 or with a ``SpeechRecognitionModel`` such as ``ParakeetSpeechModel``.
 The models that run on Core ML take Core ML's `MLComputeUnits`,
 which the package re-exports, so setting compute units needs no `import CoreML`.
-``OpenAISpeechModel`` sends audio to a server with OpenAI's transcription API.
+``OpenAISpeechModel`` sends audio to a server with OpenAI's transcription API,
+and ``GeminiSpeechModel`` sends it to Google's Gemini API.
 Use ``AssetInventory-enum`` to install assets explicitly;
 analysis never downloads.
 A model's ``SpeechRecognitionModel/availability(for:)`` reports whether analysis of a request
@@ -80,6 +81,8 @@ If input or result consumption stops early, call
 - ``CohereSpeechModel``
 - ``OpenAISpeechModel``
 - ``OpenAISpeechModelError``
+- ``GeminiSpeechModel``
+- ``GeminiSpeechModelError``
 
 ### Custom providers
 
