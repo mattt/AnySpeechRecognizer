@@ -19,7 +19,8 @@ and runtimes for Alibaba's [Qwen3-ASR](#qwen3-asr)
 and Cohere's [Transcribe 2](#cohere-transcribe) models, which transcribe files.
 `OpenAISpeechModel` sends audio instead to a server
 with [OpenAI's transcription API](#openai-compatible-servers),
-such as OpenAI, OpenRouter, Groq, or a local server.
+such as OpenAI, OpenRouter, Groq, or a local server,
+and `GeminiSpeechModel` sends it to Google's [Gemini API](#gemini).
 To use Parakeet, pass a model instead of a locale when you create the transcriber:
 
 ```diff
@@ -263,18 +264,18 @@ The package does not provide the OS 27 capture and asset input providers.
 
 ## Backends
 
-| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe | OpenAI-compatible server |
-| --- | --- | --- | --- | --- | --- |
-| `SpeechTranscriber` | Yes | Yes | Yes | Yes | Yes |
-| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No | No |
-| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment | No; live input gives final results per segment |
-| Fast results | Yes | Yes, with less right context | No | No | No |
-| Alternatives, etiquette replacement | Yes | No | No | No | No |
-| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them |
-| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No |
-| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` |
-| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set |
-| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server |
+| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe | OpenAI-compatible server | Gemini |
+| --- | --- | --- | --- | --- | --- | --- |
+| `SpeechTranscriber` | Yes | Yes | Yes | Yes | Yes | Yes |
+| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No | No | No |
+| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment | No; live input gives final results per segment | No; live input gives final results per segment |
+| Fast results | Yes | Yes, with less right context | No | No | No | No |
+| Alternatives, etiquette replacement | Yes | No | No | No | No | No |
+| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them | Yes, the server's word times |
+| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No | No |
+| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` | Yes, up to 1,000, as the request's `custom_vocabulary` |
+| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set | Detected by the server, not reported; a language you give is a hint |
+| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server | None; audio goes to Google |
 
 For a model other than Apple's, the analyzer rejects a module or an option
 that the model does not support before the model processes audio.
@@ -567,8 +568,76 @@ fails the session when analysis sends audio,
 with the `URLError` of a request that failed on the way,
 or an `OpenAISpeechModelError` with the server's status, message, and headers,
 such as `Retry-After`.
+The model does not follow a redirect to another scheme, host, or port:
+the session fails with an error that names the other server, which gets no audio or key.
+To use that server, set `baseURL` to it.
 The model does not retry a request, and sends none after a request fails.
 Cancelling the analyzer cancels the request in flight.
+
+### Gemini
+
+`GeminiSpeechModel` sends audio to Google's
+[Gemini API](https://ai.google.dev/gemini-api/docs/transcribe)
+for the model `gemini-transcribe-1`,
+which recognizes up to 93 languages.
+
+> [!IMPORTANT]
+> This model sends the audio that the analyzer reads to Google.
+> On the free tier of the Gemini API,
+> Google uses the content to improve its products.
+> Google says that it does not do this on the paid tier,
+> or on either tier in the European Economic Area, Switzerland, and the United Kingdom.
+> An app that you make available to users there must use the paid tier.
+> Read Google's [terms](https://ai.google.dev/gemini-api/terms)
+> and [prices](https://ai.google.dev/gemini-api/docs/pricing) before you send audio.
+
+```swift
+let transcriber = SpeechTranscriber(
+    model: GeminiSpeechModel(
+        apiKey: ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? "",
+        model: "gemini-transcribe-1",
+        language: Locale.Language(identifier: "en-US")  // a hint, or nil for none
+    ),
+    transcriptionOptions: [],
+    reportingOptions: [],
+    attributeOptions: [.audioTimeRange]  // or [] without word times
+)
+```
+
+The model sends each segment to `POST {baseURL}/{apiVersion}/interactions`
+as an inline 16 kHz mono 16-bit WAV file, with the key in the `x-goog-api-key` header.
+Google stores the requests and answers of this API by default,
+so each request sets `store` to `false`.
+The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for word times.
+It does not ask for Google's speaker labels;
+use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
+
+Segments, results, finalization, and the handling of the key in errors
+are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
+These points are different:
+
+- `Options.maximumSegmentDuration` accepts 10 to 1,800 seconds, and the default is 60.
+  Google limits the number of requests per minute and per day,
+  and longer segments need fewer requests.
+  For long segments, pass a `session` whose `timeoutIntervalForRequest` is longer
+  than the default of 60 seconds.
+- Each word's time goes on the text at the byte indices that Google sends,
+  whatever the word's spelling, so "ten" gives "10" a time.
+  A word without usable indices is matched by its spelling,
+  as for `OpenAISpeechModel`.
+- The analysis context's contextual strings become the request's `custom_vocabulary`,
+  which takes up to 1,000 terms.
+  With more, preparation or `setContext(_:)`
+  throws `SpeechRecognitionError.unsupportedConfiguration`.
+- The model sends the language's BCP-47 code, such as `en-US`.
+  Google takes it as a hint and can answer in another language,
+  so `capabilities.languageControl` is `false`.
+  Google [lists](https://ai.google.dev/gemini-api/docs/transcribe#supported-languages)
+  Mandarin Chinese as `cmn-Hans-CN`.
+- A failed request throws a `GeminiSpeechModelError`, or the `URLError`
+  of a request that failed on the way.
+  An answer that Google did not complete also throws,
+  because its transcript can be cut short.
 
 ## Speaker diarization
 
@@ -924,7 +993,7 @@ and sends none when the variable is not set.
 It asks for plain text (`json`) unless `--word-times` asks for `verbose_json`
 with word times, which not every model supports.
 Speaker turns from `transcribe --diarize` need word times,
-so that command requires `--word-times` with `--backend openai`
+so that command requires `--word-times` with `--backend openai` or `gemini`
 unless `--json` writes speaker segments and results separately.
 With `--live`, it reads the file in 100 ms blocks
 and gives final results, one per segment:
@@ -934,9 +1003,19 @@ $ swift run hear transcribe recording.wav --backend openai \
     --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en --word-times
 ```
 
+`--backend gemini` sends the audio to Google's Gemini API
+and reads the API key from the `GEMINI_API_KEY` environment variable.
+Its `--model` defaults to `gemini-transcribe-1`,
+and it takes `--locale`, `--word-times`, and `--live` as `--backend openai` does:
+
+```console
+$ swift run hear transcribe recording.wav --backend gemini --locale en-US --word-times
+```
+
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 `--live` reads the file in 100 ms blocks with volatile results,
+which `--backend openai` and `gemini` do not give for the transcript,
 and `--diarize` adds a Sortformer diarizer
 and prints one line for each speaker turn.
 `--json` writes one record per line with word ranges, speaker segments,
@@ -1059,6 +1138,8 @@ was 25.73% for v2 and 23.42% for v2.1.
   with only two short recordings of synthetic speech.
   It has not been run against OpenRouter, Groq, or a local server,
   and the opt-in integration tests have not been run.
+- `GeminiSpeechModel` has not been run against Google's server.
+  Its tests use answers written from the examples in Google's documentation.
 - With Apple's analyzer, `finalize(through:)` for the newest audio
   can wait until more input arrives while the input stream stays open.
 - Removing an Apple-backed module with `setModules(_:)`
