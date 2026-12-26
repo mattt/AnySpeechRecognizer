@@ -246,8 +246,9 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         (try? request.validate(for: capabilities)) == nil ? .unsupported : .installed
     }
 
-    /// Reports the server, the model, the language, and the segment length,
+    /// Reports the server, the model, the language hint, and the segment length,
     /// without the API key.
+    /// The effective locale is `nil`, because Google can answer in another language.
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
         var settings = [
             "segments of up to \(options.maximumSegmentDuration)",
@@ -262,7 +263,6 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
             modelRepository: baseURL.withoutCredentials,
             computeConfiguration: settings.joined(separator: "; "),
             requestedLocale: language?.minimalIdentifier,
-            effectiveLocale: languageCode,
             capabilities: capabilities
         )
     }

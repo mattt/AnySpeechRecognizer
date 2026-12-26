@@ -543,7 +543,8 @@ struct GeminiSpeechModelTests: HostedModelTests {
         let diagnostics = await model.diagnostics()
         #expect(diagnostics.modelID == "gemini-transcribe-1")
         #expect(diagnostics.modelRepository == "https://example.com/")
-        #expect(diagnostics.effectiveLocale == "fr-CA")
+        // Google can answer in another language, so the hint is not the language in effect.
+        #expect(diagnostics.effectiveLocale == nil)
         let encoded = String(decoding: try JSONEncoder().encode(diagnostics), as: UTF8.self)
         #expect(!encoded.contains("secret"))
         #expect(!encoded.contains(Self.key))
