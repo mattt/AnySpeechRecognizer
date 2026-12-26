@@ -810,6 +810,8 @@ public final actor SpeechAnalyzer {
     /// - Throws: The session's error if the session fails, also when its input fails
     ///   before it reaches the time, or `CancellationError` if the session is cancelled
     ///   or finishes, or the call is cancelled, before input reaches the time.
+    ///   The call also throws `CancellationError`, and the session continues,
+    ///   if a module change removes a module before its input reaches the time.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -878,6 +880,8 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
+    ///   If a module change removes a module before its input reaches the time,
+    ///   the call throws `CancellationError` without finishing the session.
     public func finalizeAndFinish(through time: CMTime) async throws {
         try await finalize(through: time)
         try await finish(after: time)
