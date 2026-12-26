@@ -1015,6 +1015,8 @@ public final actor SpeechAnalyzer {
             // A module change can add modules after the finish took its slots above.
             for slot in self.slots { slot.input.branch.finish() }
             for binding in bindings { binding.finish(nil, false) }
+            engineRanges.removeAll()
+            reportVolatileRange()
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
@@ -1087,6 +1089,8 @@ public final actor SpeechAnalyzer {
             _ = await active?.result
         }
         cleanup = task
+        engineRanges.removeAll()
+        reportVolatileRange()
         return task
     }
 
@@ -1255,6 +1259,9 @@ public final actor SpeechAnalyzer {
             }
         }
         slots.removeAll { $0.engine.id != native?.id && !$0.moduleIDs.isDisjoint(with: removedIDs) }
+        let remainingIDs = Set(slots.filter { !$0.moduleIDs.isEmpty }.map(\.engine.id))
+        engineRanges = engineRanges.filter { remainingIDs.contains($0.key) }
+        reportVolatileRange()
     }
 
     /// Gives a module the frames that its converter holds, before a change removes the module.
@@ -1306,7 +1313,15 @@ public final actor SpeechAnalyzer {
     }
 
     private func updateVolatileRange(_ id: ObjectIdentifier, _ range: CMTimeRange?) {
+        // An engine can report a range after its module or the session has ended.
+        guard cleanup == nil, state != .finished, slots.contains(where: { $0.engine.id == id })
+        else { return }
         engineRanges[id] = range
+        reportVolatileRange()
+    }
+
+    /// Updates the range that covers every engine's range, and reports a change.
+    private func reportVolatileRange() {
         let ranges = engineRanges.values
         let union = ranges.reduce(nil as CMTimeRange?) { union, range in
             guard let union else { return range }

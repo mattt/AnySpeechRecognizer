@@ -464,3 +464,28 @@ func finishingAFileThatFinishesByItselfKeepsItsResults() async throws {
     #expect(await executor.contexts.last?.contextualStrings[.general] == ["Zinsser"])
     await analyzer.cancelAndFinishNow()
 }
+
+/// Ways that a module with a volatile range can end.
+enum VolatileEnd: CaseIterable, Sendable { case finish, cancel, removal }
+
+/// No range stays volatile after the module that reported it has ended.
+@Test(.timeLimit(.minutes(1)), arguments: VolatileEnd.allCases)
+func theVolatileRangeEndsWithItsModule(end: VolatileEnd) async throws {
+    let executor = FakeExecutor()
+    let removed = SpeechTranscriber(model: FakeModel(executor: executor))
+    let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [removed, kept])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    await eventually { await executor.pulled.count == 1 }
+    await executor.reportVolatile(CMTimeRange(start: .zero, end: time(16_000)))
+    await eventually { await analyzer.volatileRange != nil }
+    switch end {
+    case .finish: try await completing { try await analyzer.finish(after: time(16_000)) }
+    case .cancel: await analyzer.cancelAndFinishNow()
+    case .removal: try await completing { try await analyzer.setModules([kept]) }
+    }
+    #expect(await analyzer.volatileRange == nil)
+    await analyzer.cancelAndFinishNow()
+}
