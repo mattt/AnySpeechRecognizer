@@ -347,6 +347,118 @@ private struct InputFailure: Error, Equatable { let id: Int }
         await #expect(throws: InputFailure(id: 3)) { try await collect(transcriber) }
     }
 
+    /// The input's own `CancellationError` ends the session, as the input's other errors do,
+    /// whether or not a caller waits for the input operation.
+    /// The session was left open only for input that the analyzer reads by itself.
+    @Test(.timeLimit(.minutes(1)), arguments: Entry.allCases, [0, 1])
+    func anInputThatThrowsCancellationCancelsTheSession(entry: Entry, buffers: Int) async throws {
+        let transcriber = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let (stream, continuation) = AsyncThrowingStream<AnalyzerInput, any Error>.makeStream()
+        for _ in 0 ..< buffers { continuation.yield(input(frames: 16_000)) }
+        continuation.finish(throwing: CancellationError())
+        let analyzer: SpeechAnalyzer
+        switch entry {
+        case .initializer:
+            analyzer = SpeechAnalyzer(inputSequence: stream, modules: [transcriber])
+        case .start:
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            try await analyzer.start(inputSequence: stream)
+        case .analyzeSequence:
+            analyzer = SpeechAnalyzer(modules: [transcriber])
+            await #expect(throws: CancellationError.self) {
+                try await analyzer.analyzeSequence(stream)
+            }
+        }
+        // The input's task records the cancellation before it ends.
+        _ = await analyzer.input.withLock { $0 }?.result
+        #expect(await analyzer.state == .cancelled)
+        // Results that stay open do not end, so the wait for them has a limit.
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(5)) { try await collect(transcriber) }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+        }
+        // This also ends a wait for results that reached its limit.
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// A finish that still waits for a module's input ends when the input throws
+    /// `CancellationError`, also after another module has read through the time.
+    @Test(.timeLimit(.minutes(1))) func anInputThatThrowsCancellationEndsAWaitingFinish()
+        async throws
+    {
+        let first = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let (stream, continuation) = AsyncThrowingStream<AnalyzerInput, any Error>.makeStream()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
+        // The added module has received no input, so the finish waits for it.
+        let added = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        try await analyzer.setModules([first, added])
+        let finish = Task { try await analyzer.finish(after: seconds(1)) }
+        await eventually { await analyzer.inputs.first?.branch.isFinished == true }
+        continuation.finish(throwing: CancellationError())
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(5)) { try await finish.value }
+        }
+        #expect(await analyzer.state == .cancelled)
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// An input that gives one buffer, then waits, and throws `CancellationError`
+    /// when the analyzer cancels the task that reads it.
+    private struct CooperativeInput: AsyncSequence, AsyncIteratorProtocol, Sendable {
+        let waiting: Gate
+        var sent = false
+        func makeAsyncIterator() -> Self { self }
+        mutating func next() async throws -> AnalyzerInput? {
+            if !sent {
+                sent = true
+                return input(frames: 16_000)
+            }
+            await waiting.open()
+            try await Task.sleep(for: .seconds(60))
+            return nil
+        }
+    }
+
+    /// A finish cancels the input's task. An input that answers with `CancellationError`
+    /// leaves the session finished, and the results end without an error.
+    @Test(.timeLimit(.minutes(1))) func anInputThatAFinishCancelsLeavesTheSessionFinished()
+        async throws
+    {
+        let transcriber = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let waiting = Gate()
+        try await analyzer.start(inputSequence: CooperativeInput(waiting: waiting))
+        try await completing { await waiting.wait() }
+        try await completing { try await analyzer.finish(after: seconds(1)) }
+        _ = await analyzer.input.withLock { $0 }?.result
+        #expect(await analyzer.state == .finished)
+        #expect(try await completing { try await collect(transcriber) }.isEmpty)
+    }
+
+    /// Cancelling the caller of an input operation ends the results without an error,
+    /// also when the input answers the cancellation with `CancellationError`.
+    @Test(.timeLimit(.minutes(1))) func aCancelledCallerOfACooperativeInputEndsTheResults()
+        async throws
+    {
+        let transcriber = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let waiting = Gate()
+        let analysis = Task {
+            try await analyzer.analyzeSequence(CooperativeInput(waiting: waiting))
+        }
+        try await completing { await waiting.wait() }
+        analysis.cancel()
+        await #expect(throws: CancellationError.self) { try await analysis.value }
+        await analyzer.cancelAndFinishNow()
+        #expect(await analyzer.state == .cancelled)
+        #expect(try await completing { try await collect(transcriber) }.isEmpty)
+    }
+
     /// A cancelled installation reports cancellation, as URLSession reports it in another way.
     @Test func aCancelledInstallationThrowsCancellation() async throws {
         let entered = Gate()

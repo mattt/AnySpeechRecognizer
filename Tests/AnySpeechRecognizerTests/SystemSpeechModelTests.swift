@@ -35,11 +35,12 @@ struct SystemSpeechModelTests {
         /// and report them installed, so the modules differ only in kind.
         var native: NativeSpeechQueries {
             NativeSpeechQueries(
-                supportedLocale: { $0 },
+                supportedLocale: { locale, _ in locale },
                 status: { [self] modules in
                     record(modules)
                     return .installed
                 },
+                installedLocales: { _ in [] },
                 installationRequest: { [self] modules in
                     record(modules)
                     return AssetInstallationRequest(progress: Progress(totalUnitCount: 1)) {}
@@ -70,5 +71,61 @@ struct SystemSpeechModelTests {
         #expect(recorder.recorded == [["transcription", "dictation"]])
         #expect(try await model.assetInstallationRequest(supporting: []) == nil)
         #expect(recorder.recorded.count == 1)
+    }
+
+    /// Speech reports hardware support for its transcriber only,
+    /// so a device without it can still support dictation.
+    @Test func checksTheHardwareForTranscriptionOnly() async throws {
+        let recorder = Recorder()
+        var native = recorder.native
+        native.isTranscriptionAvailable = { false }
+        let model = SystemSpeechModel(locale: locale, native: native)
+        #expect(await model.availability(for: dictation) == .available)
+        #expect(await model.availability(for: transcription) == .unavailable(.unsupportedHardware))
+        #expect(try await model.assetInstallationRequest(supporting: [dictation]) != nil)
+        for requests in [[transcription], [dictation, transcription]] {
+            let error = await #expect(throws: SpeechRecognitionError.self) {
+                try await model.assetInstallationRequest(supporting: requests)
+            }
+            #expect(error?.kind == .unavailableProvider)
+        }
+        #expect(recorder.recorded == [["dictation"], ["dictation"]])
+    }
+
+    /// Speech reports `supported` for assets that are on the device
+    /// while the app holds no reservation for their locale.
+    @Test func reportsInstalledAssetsWithoutAReservationAsAvailable() async {
+        let installed = Mutex<[Locale]>([Locale(identifier: "en_US")])
+        let model = SystemSpeechModel(
+            locale: Locale(identifier: "en-US"),
+            native: NativeSpeechQueries(
+                supportedLocale: { _, _ in Locale(identifier: "en_US") },
+                status: { _ in .supported },
+                installedLocales: { _ in installed.withLock { $0 } },
+                installationRequest: { _ in nil }
+            )
+        )
+        for request in [transcription, dictation] {
+            #expect(await model.availability(for: request) == .available)
+            #expect(await model.assetStatus(for: request) == .installed)
+        }
+        installed.withLock { $0 = [Locale(identifier: "en_GB")] }
+        for request in [transcription, dictation] {
+            #expect(await model.availability(for: request) == .unavailable(.assetsNotInstalled))
+            #expect(await model.assetStatus(for: request) == .supported)
+        }
+    }
+
+    /// Speech supports dictation in locales that it does not support for transcription,
+    /// such as `pl_PL` in OS 26.
+    @Test func checksADictationLocaleAgainstDictation() async {
+        let polish = Locale(identifier: "pl_PL")
+        guard await Speech.SpeechTranscriber.supportedLocale(equivalentTo: polish) == nil,
+            await Speech.DictationTranscriber.supportedLocale(equivalentTo: polish) != nil
+        else { return }
+        let model = SystemSpeechModel(locale: polish)
+        #expect(await model.availability(for: dictation) != .unavailable(.unsupportedLanguage))
+        #expect(await model.availability(for: transcription) == .unavailable(.unsupportedLanguage))
+        #expect(await model.diagnostics().effectiveLocale == "pl_PL")
     }
 }

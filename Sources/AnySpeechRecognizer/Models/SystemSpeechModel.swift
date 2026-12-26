@@ -70,11 +70,27 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     public func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        guard Speech.SpeechTranscriber.isAvailable else { return .unavailable(.unsupportedHardware) }
-        guard await native.supportedLocale(locale) != nil else {
+        if case .transcription = request, !native.isTranscriptionAvailable() {
+            return .unavailable(.unsupportedHardware)
+        }
+        guard let supported = await native.supportedLocale(locale, request) else {
             return .unavailable(.unsupportedLanguage)
         }
-        return Self.availability(await native.status([nativeModule(for: request)]))
+        let status = await native.status([nativeModule(for: request)])
+        // Speech reports `supported` for assets that are on the device
+        // while the app holds no reservation for their locale.
+        if status == .supported, await isInstalled(supported, for: request) { return .available }
+        return Self.availability(status)
+    }
+
+    /// Whether the assets of a supported locale for a request's kind of module are on the device.
+    private func isInstalled(_ supported: Locale, for request: SpeechRecognitionRequest) async
+        -> Bool
+    {
+        let identifier = supported.identifier(.bcp47)
+        return await native.installedLocales(request).contains {
+            $0.identifier(.bcp47) == identifier
+        }
     }
 
     static func availability(_ status: Speech.AssetInventory.Status)
@@ -92,7 +108,10 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     public func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
         async throws -> AssetInstallationRequest?
     {
-        guard Speech.SpeechTranscriber.isAvailable else {
+        let transcribes = requests.contains { request in
+            if case .transcription = request { true } else { false }
+        }
+        if transcribes, !native.isTranscriptionAvailable() {
             throw SpeechRecognitionError.unavailableProvider(
                 "Apple Speech is unavailable on this device."
             )
@@ -103,7 +122,11 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     }
 
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
-        let effective = await native.supportedLocale(locale)
+        // A locale that Speech supports only for dictation still has an effective locale.
+        var effective = await native.supportedLocale(locale, .transcription(.init()))
+        if effective == nil {
+            effective = await native.supportedLocale(locale, .dictation(.init()))
+        }
         return .init(
             provider: "Apple Speech",
             modelID: modelID,
@@ -118,17 +141,36 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
 /// The native locale and asset inventory queries that ``SystemSpeechModel`` makes.
 /// Tests replace them to record the native modules without asking Speech.
 struct NativeSpeechQueries: Sendable {
-    /// Returns the supported transcription locale that is equivalent to a locale, if any.
-    let supportedLocale: @Sendable (Locale) async -> Locale?
+    /// Whether the device supports Speech's transcriber.
+    /// Speech has no such query for its dictation transcriber.
+    var isTranscriptionAvailable: @Sendable () -> Bool = { Speech.SpeechTranscriber.isAvailable }
+    /// Returns the locale that a request's kind of module supports
+    /// and that is equivalent to a locale, if any.
+    let supportedLocale: @Sendable (Locale, SpeechRecognitionRequest) async -> Locale?
     /// Reports the combined status of native modules without downloading.
     let status: @Sendable ([any Speech.SpeechModule]) async -> Speech.AssetInventory.Status
+    /// Returns the locales whose assets for a request's kind of module are on the device.
+    let installedLocales: @Sendable (SpeechRecognitionRequest) async -> [Locale]
     /// Creates one installation request for native modules, or returns `nil`.
     let installationRequest: @Sendable ([any Speech.SpeechModule]) async throws -> AssetInstallationRequest?
 
     /// Apple's Speech framework.
     static let speech = NativeSpeechQueries(
-        supportedLocale: { await Speech.SpeechTranscriber.supportedLocale(equivalentTo: $0) },
+        supportedLocale: { locale, request in
+            switch request {
+            case .transcription:
+                await Speech.SpeechTranscriber.supportedLocale(equivalentTo: locale)
+            case .dictation:
+                await Speech.DictationTranscriber.supportedLocale(equivalentTo: locale)
+            }
+        },
         status: { await Speech.AssetInventory.status(forModules: $0) },
+        installedLocales: { request in
+            switch request {
+            case .transcription: await Speech.SpeechTranscriber.installedLocales
+            case .dictation: await Speech.DictationTranscriber.installedLocales
+            }
+        },
         installationRequest: { modules in
             try await Speech.AssetInventory.assetInstallationRequest(supporting: modules)
                 .map(AssetInstallationRequest.init(native:))

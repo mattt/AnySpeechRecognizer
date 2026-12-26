@@ -198,9 +198,10 @@ If the session already failed, it keeps the original error.
 Keep a reference to an analyzer that reads input by itself.
 Releasing it ends the input and closes every module's results,
 and the results that are already published can still be read.
-Two operations delay the release until they end:
+Three operations delay the release until they end:
 the preparation of the modules for the first buffer,
-and, after the last buffer, the wait until each module has read its input.
+after the last buffer, the wait until each module has read its input,
+and, after an input without audio, the check that each model is available.
 An analyzer that you start with `finishAfterFile: true`
 finishes its file without a reference.
 
@@ -803,6 +804,12 @@ the session's first preparation happens at its first buffer,
 so for the modules that it prepares, an unavailable model, missing required assets,
 and a configuration that only the executor's `prepare(_:)` rejects
 fail after the analyzer has read that buffer.
+An input operation that reads no audio starts no preparation.
+If no preparation has started when that operation ends,
+the analyzer calls `availability(for:)` for each module that runs a model's executor.
+For `.unavailable`, the operation throws the same error and the session fails.
+The analyzer does not call the executor's `prepare(_:)` there,
+so a configuration that only `prepare(_:)` rejects does not fail with empty input.
 Callers who need these errors before any input can call `prepareToAnalyze(in:)` first.
 After that, `setModules(_:)` prepares an added module during the change.
 The error's kind is `.missingAssets` for `.assetsNotInstalled` and `.assetsInstalling`,
@@ -1064,10 +1071,11 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
-- After you remove the last Apple-backed module during live input,
+- If you remove the last Apple-backed module during live input
+  and add another Apple-backed module after the last audio has arrived,
   `finalize(through:)`, `finalizeAndFinish(through:)`,
   and `finalizeAndFinishThroughEndOfInput()` wait until you cancel the session.
-  To avoid this, add another Apple-backed module before the last audio arrives.
+  To avoid this, add the module before the last audio arrives.
   `finish(after:)` returns, but it does not finalize the other modules.
 - An interrupted download keeps the files that finished,
   but a partial file starts over

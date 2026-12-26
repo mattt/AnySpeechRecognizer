@@ -175,26 +175,7 @@ final class AudioBranch: Sendable {
     func send(_ item: Item) async throws -> Int {
         let capacity = capacity
         while true {
-            let mark: Int? = try withState { state, resumptions in
-                if let error = state.error { throw error }
-                guard !state.finished else { throw CancellationError() }
-                if state.queue.isEmpty, let consumer = state.consumer {
-                    state.consumer = nil
-                    state.isProcessing = true
-                    state.sent += 1
-                    state.pulled += 1
-                    Self.markPulled(item.sourceEnd, in: &state, &resumptions)
-                    Self.resumeMarkWaiters(in: &state, &resumptions)
-                    resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
-                    return state.sent
-                }
-                guard state.queuedItems < capacity else { return nil }
-                state.queue.append(.item(item))
-                state.queuedItems += 1
-                state.sent += 1
-                return state.sent
-            }
-            if let mark { return mark }
+            if let mark = try accept(item, capacity: capacity) { return mark }
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
                 withState { state, resumptions in
@@ -209,6 +190,39 @@ final class AudioBranch: Sendable {
                     }
                 }
             }
+        }
+    }
+
+    /// Sends a buffer without waiting, also when the queue is full.
+    /// - Returns: The mark after the buffer.
+    func sendNow(_ item: Item) throws -> Int {
+        guard let mark = try accept(item, capacity: .max) else {
+            preconditionFailure("A queue without a limit accepts every buffer.")
+        }
+        return mark
+    }
+
+    /// Gives a buffer to the waiting consumer, or to the queue if it has room.
+    /// - Returns: The mark after the buffer, or `nil` when the queue is full.
+    private func accept(_ item: Item, capacity: Int) throws -> Int? {
+        try withState { state, resumptions in
+            if let error = state.error { throw error }
+            guard !state.finished else { throw CancellationError() }
+            if state.queue.isEmpty, let consumer = state.consumer {
+                state.consumer = nil
+                state.isProcessing = true
+                state.sent += 1
+                state.pulled += 1
+                Self.markPulled(item.sourceEnd, in: &state, &resumptions)
+                Self.resumeMarkWaiters(in: &state, &resumptions)
+                resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
+                return state.sent
+            }
+            guard state.queuedItems < capacity else { return nil }
+            state.queue.append(.item(item))
+            state.queuedItems += 1
+            state.sent += 1
+            return state.sent
         }
     }
 

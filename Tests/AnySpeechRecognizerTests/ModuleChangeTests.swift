@@ -385,3 +385,226 @@ func aRejectedChangeClaimsNoModule(rejection: ModuleRejection, prepared: Bool) a
     #expect(await added.prepareCount == 0)
     #expect(await removed.cancelCount == 1)
 }
+
+/// A native engine without a module, as after the removal of the last Apple-backed module,
+/// has no results to finalize. It answers a finalization and a finish through the end of input
+/// without Speech's analyzer, whose finalization does not return without a module.
+/// The engine holds an analyzer of Speech that has no module, which needs no assets.
+@Test(.enabled(if: SpeechTranscriber.isAvailable), .timeLimit(.minutes(1)))
+func aNativeEngineWithoutModulesFinalizesWithoutSpeech() async throws {
+    let engine = NativeEngine(
+        members: [],
+        options: nil,
+        events: .init(fail: { _ in }, volatileRangeChanged: { _, _ in })
+    )
+    let format = AudioFormats.monoFloat16k
+    try await engine.prepare(format: format, context: AnalysisContext())
+    // These stand for Speech's finalization, which does not return without a module.
+    let entered = Gate()
+    let release = Gate()
+    await engine.use(
+        finalize: { _, _ in
+            await entered.open()
+            await release.wait()
+        },
+        finishThroughEndOfInput: { _ in
+            await entered.open()
+            await release.wait()
+        }
+    )
+    let branch = AudioBranch(format: format)
+    let run = Task<Void, Never> { _ = try? await engine.run(branch) }
+    let end = CMTime(value: 16_000, timescale: 16_000)
+    // The finalization waits until input reaches its time.
+    let returned = Gate()
+    let finalization = Task {
+        try await engine.finalize(through: end, branch: branch)
+        await returned.open()
+    }
+    #expect(await finishing(within: .milliseconds(200)) { await returned.wait() } == nil)
+    branch.advance(sourceEnd: end)
+    #expect(await finishing(within: .seconds(5)) { try await finalization.value } != nil)
+    let finish = await finishing(within: .seconds(5)) {
+        try await engine.finishThroughEndOfInput(end: end, branch: branch, run: run)
+    }
+    #expect(finish != nil)
+    #expect(await !entered.isOpen)
+    #expect(await engine.closed)
+    // A call that did not return ends here, so that the test leaves no task behind.
+    await release.open()
+    await engine.cancel(error: nil)
+    await run.value
+}
+
+/// A 48 kHz input buffer of one second, which a 16 kHz module receives through a converter
+/// that holds the last frames until it is flushed.
+private func highRateInput() throws -> AnalyzerInput {
+    let format = try #require(
+        AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: 48_000,
+            channels: 1,
+            interleaved: true
+        )
+    )
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
+    buffer.frameLength = 48_000
+    let samples = try #require(buffer.int16ChannelData)[0]
+    for frame in 0 ..< 48_000 { samples[frame] = 8_192 }
+    return AnalyzerInput(buffer: buffer)
+}
+
+/// A module that a change removes receives the last frames that its converter holds.
+@Test(.timeLimit(.minutes(1))) func aRemovedModuleReceivesTheFramesThatItsConverterHolds()
+    async throws
+{
+    let removed = FakeExecutor()
+    let kept = FakeExecutor()
+    let transcribers = [removed, kept].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: transcribers)
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(try highRateInput())
+    await eventually {
+        let inputs = await analyzer.inputs
+        return inputs.count == 2 && inputs.allSatisfy { $0.assignments == 1 && $0.pending == 0 }
+    }
+    try await completing { try await analyzer.setModules([transcribers[1]]) }
+    #expect(await removed.pulledFrames == 16_000)
+    // The other module's converter still holds its frames, and its input goes on without a gap.
+    #expect(await kept.pulledFrames < 16_000)
+    continuation.yield(try highRateInput())
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await kept.pulledFrames == 32_000)
+    #expect(await removed.pulledFrames == 16_000)
+}
+
+/// A removal during the delivery of a buffer waits until the module has the buffer,
+/// and then gives the module the frames that its converter holds.
+@Test(.timeLimit(.minutes(1))) func aModuleRemovedDuringADeliveryReceivesTheWholeBuffer()
+    async throws
+{
+    let gate = Gate()
+    // The first module does not read, so that its full queue holds the delivery
+    // before the buffer reaches the module to remove.
+    let held = FakeExecutor(analyzeGate: gate)
+    let removed = FakeExecutor()
+    let transcribers = [held, removed].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: transcribers)
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    // The first module's queue holds eight buffers.
+    for _ in 0 ..< 9 { continuation.yield(try highRateInput()) }
+    await eventually {
+        guard let input = await analyzer.inputs.last else { return false }
+        return input.pending == 1 && input.assignments == 9
+    }
+    let change = Task { try await analyzer.setModules([transcribers[0]]) }
+    await eventually { await analyzer.moduleChangeCount == 1 }
+    await gate.open()
+    try await completing { try await change.value }
+    #expect(await removed.pulledFrames == 9 * 16_000)
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await held.pulledFrames == 9 * 16_000)
+}
+
+/// An executor that takes time to process each buffer
+/// and records how much audio it has processed when it finalizes.
+private actor SlowExecutor: SpeechRecognitionExecutor {
+    private var processed = 0
+    private(set) var processedAtFinalization: [Int] = []
+
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {}
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        for try await buffer in input {
+            let frames = Int(buffer.buffer.frameLength)
+            try await Task.sleep(for: .milliseconds(50))
+            processed += frames
+        }
+    }
+    func finalize(through time: CMTime) async throws { processedAtFinalization.append(processed) }
+    func cancel() async {}
+}
+
+private struct SlowModel: SpeechRecognitionModel {
+    let modelID = "test/slow"
+    let capabilities = SpeechRecognitionCapabilities(transcription: .init(), liveInput: true)
+    let executor: SlowExecutor
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+}
+
+/// A removed module processes the frames that its converter held before it finalizes.
+@Test(.timeLimit(.minutes(1))) func aRemovedModuleFinalizesAfterTheFramesThatItsConverterHolds()
+    async throws
+{
+    let executor = SlowExecutor()
+    let removed = SpeechTranscriber(model: SlowModel(executor: executor), attributeOptions: [])
+    let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [removed, kept])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(try highRateInput())
+    await eventually {
+        guard let input = await analyzer.inputs.first else { return false }
+        return input.assignments == 1 && input.pending == 0
+            && input.branch.processed == input.branch.sent
+    }
+    try await completing { try await analyzer.setModules([kept]) }
+    #expect(await executor.processedAtFinalization == [16_000])
+    await analyzer.cancelAndFinishNow()
+}
+
+/// An executor that holds the short buffer that a converter's flush gives it.
+private actor TailHoldingExecutor: SpeechRecognitionExecutor {
+    let entered = Gate()
+    let gate = Gate()
+
+    func prepare(_ preparation: SpeechRecognitionPreparation) async throws {}
+    func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
+        for try await buffer in input where buffer.buffer.frameLength < 1_000 {
+            await entered.open()
+            await gate.wait()
+        }
+    }
+    func finalize(through time: CMTime) async throws {}
+    func cancel() async {}
+}
+
+private struct TailHoldingModel: SpeechRecognitionModel {
+    let modelID = "test/tail"
+    let capabilities = SpeechRecognitionCapabilities(transcription: .init(), liveInput: true)
+    let executor: TailHoldingExecutor
+    func makeExecutor() -> any SpeechRecognitionExecutor { executor }
+}
+
+/// A finish that closes a module while a change removes it does not cancel the session.
+@Test(.timeLimit(.minutes(1))) func aFinishThatClosesARemovedModuleKeepsTheSession() async throws {
+    let executor = TailHoldingExecutor()
+    let hold = Gate()
+    let behind = FakeExecutor(snapshots: [snapshot("Kept.")], analyzeGate: hold)
+    let removed = SpeechTranscriber(model: TailHoldingModel(executor: executor), attributeOptions: [])
+    let kept = SpeechTranscriber(model: FakeModel(executor: behind))
+    let analyzer = SpeechAnalyzer(modules: [removed, kept])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(try highRateInput())
+    await eventually {
+        guard let input = await analyzer.inputs.first else { return false }
+        return input.assignments == 1 && input.pending == 0
+            && input.branch.processed == input.branch.sent
+    }
+    let branch = try #require(await analyzer.inputs.first).branch
+    let change = Task { try await analyzer.setModules([kept]) }
+    try await completing { await executor.entered.wait() }
+    let finish = Task { try await analyzer.finish(after: CMTime(value: 1, timescale: 1)) }
+    // The finish has closed the removed module, and still waits for the other one.
+    await eventually { branch.isFinished }
+    await executor.gate.open()
+    try await completing { try await change.value }
+    await hold.open()
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    await analyzer.cancelAndFinishNow()
+}

@@ -291,32 +291,35 @@ struct QwenSpeechModelTests {
         "qwen3_asr_config.json",
     ]
 
-    @Test func reportsStagedAssets() async throws {
-        let complete = try stagedDirectory(Self.files)
-        let incomplete = try stagedDirectory(Array(Self.files.dropLast()))
-        defer {
-            try? FileManager.default.removeItem(at: complete)
-            try? FileManager.default.removeItem(at: incomplete)
+    #if arch(arm64)
+        @Test func reportsStagedAssets() async throws {
+            let complete = try stagedDirectory(Self.files)
+            let incomplete = try stagedDirectory(Array(Self.files.dropLast()))
+            defer {
+                try? FileManager.default.removeItem(at: complete)
+                try? FileManager.default.removeItem(at: incomplete)
+            }
+            #expect(
+                await QwenSpeechModel(assets: .directory(complete)).availability(for: .transcription(.init()))
+                    == .available
+            )
+            #expect(
+                try await QwenSpeechModel(assets: .directory(complete)).assetInstallationRequest(supporting: [
+                    .transcription(.init())
+                ])
+                    == nil
+            )
+            #expect(
+                await QwenSpeechModel(assets: .directory(incomplete)).availability(for: .transcription(.init()))
+                    == .unavailable(.assetsNotInstalled)
+            )
+            await #expect(throws: SpeechRecognitionError.self) {
+                _ = try await QwenSpeechModel(assets: .directory(incomplete)).assetInstallationRequest(supporting: [
+                    .transcription(.init())
+                ])
+            }
         }
-        #expect(
-            await QwenSpeechModel(assets: .directory(complete)).availability(for: .transcription(.init())) == .available
-        )
-        #expect(
-            try await QwenSpeechModel(assets: .directory(complete)).assetInstallationRequest(supporting: [
-                .transcription(.init())
-            ])
-                == nil
-        )
-        #expect(
-            await QwenSpeechModel(assets: .directory(incomplete)).availability(for: .transcription(.init()))
-                == .unavailable(.assetsNotInstalled)
-        )
-        await #expect(throws: SpeechRecognitionError.self) {
-            _ = try await QwenSpeechModel(assets: .directory(incomplete)).assetInstallationRequest(supporting: [
-                .transcription(.init())
-            ])
-        }
-    }
+    #endif
 
     /// Only the language code selects the forced language; unsupported codes are reported.
     @Test func checksTheForcedLanguage() async throws {
@@ -327,12 +330,18 @@ struct QwenSpeechModelTests {
             language: Locale.Language(identifier: "yue-Hant-HK")
         )
         #expect(cantonese.languageCode == "yue")
-        #expect(await cantonese.availability(for: .transcription(.init())) == .available)
         let klingon = QwenSpeechModel(
             assets: .directory(directory),
             language: Locale.Language(identifier: "tlh")
         )
-        #expect(await klingon.availability(for: .transcription(.init())) == .unavailable(.unsupportedLanguage))
+        // Without Apple silicon, the model reports unsupported hardware first.
+        #if arch(arm64)
+            #expect(await cantonese.availability(for: .transcription(.init())) == .available)
+            #expect(await klingon.availability(for: .transcription(.init())) == .unavailable(.unsupportedLanguage))
+        #else
+            #expect(await cantonese.availability(for: .transcription(.init())) == .unavailable(.unsupportedHardware))
+            #expect(await klingon.availability(for: .transcription(.init())) == .unavailable(.unsupportedHardware))
+        #endif
         #expect(QwenSpeechModel(assets: .directory(directory)).languageCode == nil)
     }
 

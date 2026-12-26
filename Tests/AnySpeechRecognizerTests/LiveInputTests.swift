@@ -350,3 +350,76 @@ private func finalizationCount(of analyzer: SpeechAnalyzer, engine index: Int) a
     if let engine = engines[index] as? DiarizationEngine { return await engine.queue.count }
     return 0
 }
+
+/// A live input sequence that reports when the analyzer asks it for an element.
+private struct FirstRequestSequence: AsyncSequence, Sendable {
+    typealias Element = AnalyzerInput
+    let base: AsyncStream<AnalyzerInput>
+    /// Opens when the analyzer asks for an element.
+    let requested = Gate()
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var base: AsyncStream<AnalyzerInput>.Iterator
+        let requested: Gate
+        mutating func next() async throws -> AnalyzerInput? {
+            await requested.open()
+            return await base.next()
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(base: base.makeAsyncIterator(), requested: requested)
+    }
+}
+
+/// Finishing after a time, before the first buffer has prepared the modules,
+/// ends an input operation that waits for that buffer.
+/// The operation throws `CancellationError`, and the session finishes without an error.
+@Test(.timeLimit(.minutes(1)))
+func finishingAfterATimeBeforeTheFirstBufferEndsTheInputOperation() async throws {
+    let executor = FakeExecutor()
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    let (stream, continuation) = liveInput()
+    // An operation that the finish did not end waits until the stream ends.
+    defer { continuation.finish() }
+    let sequence = FirstRequestSequence(base: stream)
+    let feeding = Task { try await analyzer.analyzeSequence(sequence) }
+    // The operation has started to read, so only a buffer, the end of the stream,
+    // or its cancellation ends its wait.
+    try await completing { await sequence.requested.wait() }
+
+    try await completing { try await analyzer.finish(after: time(16_000)) }
+    #expect(await analyzer.state == .finished)
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await feeding.value }
+    }
+    // The interrupted operation does not fail the session, and no module was prepared.
+    #expect(await analyzer.state == .finished)
+    #expect(await !analyzer.isInputReserved)
+    #expect(await executor.prepareCount == 0)
+    #expect(try await completing { try await collect(transcriber) }.isEmpty)
+}
+
+/// The same finish ends input that the analyzer reads by itself:
+/// the stream learns that its reader stopped, and the analyzer frees its input slot.
+@Test(.timeLimit(.minutes(1)))
+func finishingAfterATimeBeforeTheFirstBufferEndsAutonomousInput() async throws {
+    let analyzer = SpeechAnalyzer(
+        modules: [SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))]
+    )
+    let (stream, continuation) = liveInput()
+    let terminated = Latch()
+    continuation.onTermination = { _ in terminated.open() }
+    // A reader that the finish did not end waits until the stream ends.
+    defer { continuation.finish() }
+    let sequence = FirstRequestSequence(base: stream)
+    try await analyzer.start(inputSequence: sequence)
+    try await completing { await sequence.requested.wait() }
+
+    try await completing { try await analyzer.finish(after: time(16_000)) }
+    let stopped = await finishing(within: .seconds(10)) { await terminated.wait() }
+    #expect(stopped != nil)
+    await eventually { await !analyzer.isInputReserved }
+    #expect(await analyzer.state == .finished)
+}
