@@ -421,7 +421,10 @@ struct GeminiSpeechModelTests: HostedModelTests {
         #expect(!String(decoding: try #require(failed.body), as: UTF8.self).contains(Self.key))
     }
 
-    @Test(arguments: [#"{"text": "Hello."}"#, #"{"status": "completed"}"#, "Hello."])
+    @Test(arguments: [
+        #"{"text": "Hello."}"#, #"{"status": "completed"}"#, "Hello.",
+        #"{"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text"}]}]}"#,
+    ])
     func reportsAnUnreadableAnswer(body: String) async throws {
         let server = StubServer()
         server.enqueueJSON(body)

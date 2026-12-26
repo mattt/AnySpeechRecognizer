@@ -155,6 +155,7 @@ extension GeminiTranscriptionClient {
 
         struct Content: Decodable {
             let type: String
+            /// The text, which a content of the type `text` must have.
             let text: String?
             /// The annotations, or `nil` when there is no array of them.
             let annotations: [Annotation]?
@@ -162,7 +163,8 @@ extension GeminiTranscriptionClient {
             init(from decoder: any Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 type = try container.decode(String.self, forKey: .type)
-                text = try container.decodeIfPresent(String.self, forKey: .text)
+                text =
+                    type == "text" ? try container.decode(String.self, forKey: .text) : nil
                 annotations = try? container.decode([Annotation].self, forKey: .annotations)
             }
 
