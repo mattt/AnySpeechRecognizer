@@ -150,10 +150,17 @@ struct ModelOptions: ParsableArguments {
     }
 
     /// Checks that speaker turns can be printed: they need word times,
-    /// which a server sends only with `--word-times`.
+    /// which a server sends only with `--word-times`,
+    /// and which Qwen3-ASR does not give.
     /// Without word times, every word would print as one turn of an unknown speaker.
     func validateSpeakerTurns(diarize: Bool) throws {
-        guard backend.isHosted, diarize, !wordTimes else { return }
+        guard diarize, !attributeOptions(for: model()).contains(.audioTimeRange) else { return }
+        guard backend.isHosted else {
+            throw ValidationError(
+                "Speaker turns need word times, which --backend \(backend.rawValue) does not give. "
+                    + "--json writes speaker segments and the transcript separately."
+            )
+        }
         throw ValidationError(
             "Speaker turns with --backend \(backend) require --word-times"
                 + (backend == .openai

@@ -102,6 +102,17 @@ struct ModelOptionsTests {
         _ = try Transcribe.parse(gemini + ["--word-times"])
     }
 
+    /// Qwen3-ASR gives no word times, so speaker turns fail before the analysis,
+    /// with an error that names the JSON output.
+    @Test func rejectsSpeakerTurnsFromAModelWithoutWordTimes() throws {
+        let qwen = ["recording.wav", "--backend", "qwen"]
+        let error = #expect(throws: (any Error).self) { try Transcribe.parse(qwen + ["--diarize"]) }
+        let message = error.map { Transcribe.message(for: $0) } ?? ""
+        #expect(message.contains("--backend qwen") && message.contains("--json"))
+        _ = try Transcribe.parse(qwen + ["--diarize", "--json"])
+        _ = try Transcribe.parse(qwen)
+    }
+
     /// `--diarizer-compute-units` accepts Core ML's case names and passes the units to the model.
     @Test func mapsDiarizerComputeUnitsToCoreML() throws {
         let cases: [(String, MLComputeUnits)] = [
