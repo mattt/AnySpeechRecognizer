@@ -1034,6 +1034,41 @@ struct OpenAISpeechModelTests: HostedModelTests {
         #expect(kept == "100% used, 5%2 é%C3")
     }
 
+    /// A slow server has five times the longest segment to answer, and at least 60 seconds.
+    @Test(arguments: [(10, 60.0), (60, 300), (780, 3900)])
+    func waitsLongerForLongerSegments(segment: Int, timeout: Double) async throws {
+        let server = StubServer()
+        let options = OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(segment))
+        _ = try await transcribe(model(server, options: options), [input(frames: 16_000)])
+        #expect(server.requests.map(\.timeout) == [timeout])
+    }
+
+    /// The caller's timeout applies, and without one, so does a longer timeout of the session.
+    /// A timeout outside the limits fails before the model sends audio.
+    @Test func usesTheCallersTimeout() async throws {
+        let server = StubServer()
+        let short = OpenAISpeechModel.Options(requestTimeout: .seconds(20))
+        _ = try await transcribe(model(server, options: short), [input(frames: 16_000)])
+        #expect(server.requests.map(\.timeout) == [20])
+
+        for timeout in [Duration.zero, .seconds(-1), .seconds(Int64.max)] {
+            let error = await #expect(throws: SpeechRecognitionError.self) {
+                try await transcribe(
+                    model(server, options: .init(requestTimeout: timeout)),
+                    [input(frames: 16_000)]
+                )
+            }
+            #expect(error?.kind == .unsupportedConfiguration)
+        }
+        #expect(server.requests.count == 1)
+
+        let configuration = server.session.configuration
+        configuration.timeoutIntervalForRequest = 900
+        let patient = URLSession(configuration: configuration)
+        let samples = AudioSegmenter.sampleRate * 60
+        #expect(HostedRequestTimeout.seconds(nil, maximumSegmentSamples: samples, session: patient) == 900)
+    }
+
     /// The audio does not follow a redirect to another origin.
     @Test func refusesARedirectToAnotherOrigin() async throws {
         let other = StubServer()

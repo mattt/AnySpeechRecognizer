@@ -9,6 +9,8 @@ struct GeminiTranscriptionClient: HostedTranscriptionClient {
     let model: String
     /// The BCP-47 code of the audio's language, or `nil` to let the server detect it.
     let language: String?
+    /// How long a request waits for data, in seconds.
+    let timeout: TimeInterval
 
     /// Sends 16 kHz mono samples and returns their transcription.
     ///
@@ -68,7 +70,7 @@ struct GeminiTranscriptionClient: HostedTranscriptionClient {
         encoder.keyEncodingStrategy = .convertToSnakeCase
         // Base64 has slashes, and escaping them makes the body larger.
         encoder.outputFormatting = [.withoutEscapingSlashes, .sortedKeys]
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

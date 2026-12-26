@@ -88,18 +88,33 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         /// before this length.
         /// Longer segments need fewer requests, which Google limits per minute and per day,
         /// but the server takes longer to answer each one.
-        /// For long segments, use a session whose configuration has a longer
-        /// `timeoutIntervalForRequest` than the default of 60 seconds.
         /// A value outside ``supportedSegmentDurations`` fails analysis
         /// before the model processes audio.
         public var maximumSegmentDuration: Duration
 
+        /// How long a request waits while the server sends no data,
+        /// or `nil`, the default, to wait five times ``maximumSegmentDuration``,
+        /// at least 60 seconds,
+        /// or the `timeoutIntervalForRequest` of the model's session when that is longer.
+        ///
+        /// A server sends nothing until it has transcribed a segment.
+        /// A request that waits longer fails the session with `URLError.timedOut`.
+        /// A value that is not 1 second to 24 hours fails analysis
+        /// before the model processes audio.
+        public var requestTimeout: Duration?
+
         /// Creates request options.
         ///
-        /// - Parameter maximumSegmentDuration: The longest segment of audio
-        ///   that one request sends.
-        public init(maximumSegmentDuration: Duration = defaultMaximumSegmentDuration) {
+        /// - Parameters:
+        ///   - maximumSegmentDuration: The longest segment of audio that one request sends.
+        ///   - requestTimeout: How long a request waits while the server sends no data,
+        ///     or `nil` for a time that depends on the longest segment.
+        public init(
+            maximumSegmentDuration: Duration = defaultMaximumSegmentDuration,
+            requestTimeout: Duration? = nil
+        ) {
             self.maximumSegmentDuration = maximumSegmentDuration
+            self.requestTimeout = requestTimeout
         }
     }
 
@@ -189,8 +204,10 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     /// Why the options cannot be used, or `nil` when they can.
     private var optionsProblem: String? {
         let duration = options.maximumSegmentDuration
-        guard !Options.supportedSegmentDurations.contains(duration) else { return nil }
-        return "The longest segment must be 10 to 1,800 seconds, not \(duration)."
+        guard Options.supportedSegmentDurations.contains(duration) else {
+            return "The longest segment must be 10 to 1,800 seconds, not \(duration)."
+        }
+        return HostedRequestTimeout.problem(with: options.requestTimeout)
     }
 
     /// The longest segment, in samples at 16 kHz,
@@ -209,7 +226,12 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
             apiKey: tokenProvider,
             session: session,
             model: model,
-            language: languageCode
+            language: languageCode,
+            timeout: HostedRequestTimeout.seconds(
+                options.requestTimeout,
+                maximumSegmentSamples: maximumSegmentSamples,
+                session: session
+            )
         )
     }
 

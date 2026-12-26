@@ -14,6 +14,8 @@ final class StubServer: Sendable {
         let url: URL
         let headers: [String: String]
         let body: Data
+        /// How long the client waits for data, in seconds.
+        let timeout: TimeInterval
 
         /// The body's form fields, in order.
         var fields: [MultipartField] { MultipartField.parse(body, contentType: headers["Content-Type"]) }
@@ -95,7 +97,8 @@ final class StubServer: Sendable {
                     method: request.httpMethod ?? "GET",
                     url: request.url!,
                     headers: request.allHTTPHeaderFields ?? [:],
-                    body: body
+                    body: body,
+                    timeout: request.timeoutInterval
                 )
             )
             guard !state.responses.isEmpty else { return Self.defaultResponse }
