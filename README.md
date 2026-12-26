@@ -540,6 +540,7 @@ when the server sends no data for five times the longest segment,
 which is 5 minutes with the default of 60 seconds, and never less than 60 seconds.
 `Options.requestTimeout` changes this time,
 and a longer `timeoutIntervalForRequest` of the model's `session` also applies.
+A shorter one does not.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
 A cancelled finalization stops waiting, but the request continues,

@@ -105,7 +105,7 @@ struct GeminiSpeechModelTests: HostedModelTests {
     }
 
     /// A slow server has five times the longest segment to answer, and at least 60 seconds.
-    @Test(arguments: [(10, 60.0), (60, 300), (1800, 9000)])
+    @Test(arguments: [(10, 60.001), (60, 300), (1800, 9000)])
     func waitsLongerForLongerSegments(segment: Int, timeout: Double) async throws {
         let server = server("Hello.")
         let options = GeminiSpeechModel.Options(maximumSegmentDuration: .seconds(segment))
@@ -120,6 +120,14 @@ struct GeminiSpeechModelTests: HostedModelTests {
         let short = GeminiSpeechModel.Options(requestTimeout: .seconds(20))
         _ = try await transcribe(model(server, options: short), [input(frames: 16_000)])
         #expect(server.requests.map(\.timeout) == [20])
+        // URLSession ignores a request's timeout of exactly 60 seconds.
+        #expect(
+            HostedRequestTimeout.seconds(
+                .seconds(60),
+                maximumSegmentSamples: AudioSegmenter.sampleRate * 60,
+                session: server.session
+            ) == 60.001
+        )
 
         for timeout in [Duration.zero, .seconds(-1), .seconds(Int64.max)] {
             let error = await #expect(throws: SpeechRecognitionError.self) {

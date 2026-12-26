@@ -16,9 +16,16 @@ enum HostedRequestTimeout {
         maximumSegmentSamples: Int,
         session: URLSession
     ) -> TimeInterval {
-        if let timeout, supported.contains(timeout) { return timeout / .seconds(1) }
-        let segment = Double(maximumSegmentSamples) / Double(AudioSegmenter.sampleRate)
-        return max(60, 5 * segment, session.configuration.timeoutIntervalForRequest)
+        let seconds: TimeInterval
+        if let timeout, supported.contains(timeout) {
+            seconds = timeout / .seconds(1)
+        } else {
+            let segment = Double(maximumSegmentSamples) / Double(AudioSegmenter.sampleRate)
+            seconds = max(60, 5 * segment, session.configuration.timeoutIntervalForRequest)
+        }
+        // URLSession reads a request's timeout of exactly 60 seconds, the default,
+        // as not set, and uses the session's timeout instead.
+        return seconds == 60 ? 60.001 : seconds
     }
 
     /// Why a timeout cannot be used, or `nil` when it can.
