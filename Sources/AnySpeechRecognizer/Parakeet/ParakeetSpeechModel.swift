@@ -11,6 +11,8 @@ import Speech
 /// It supports file and live input, volatile results, word timing,
 /// and word confidence derived from token probabilities.
 /// It does not support alternatives, etiquette replacement, or dictation.
+/// Volatile results arrive only for requests with the reporting option `volatileResults`;
+/// `fastResults` alone gives final results with less delay.
 ///
 /// Built-in assets install on demand.
 /// Every request needs the 15-second encoder, decoder, joint, and vocabulary.
@@ -416,6 +418,8 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
     }
 
     /// Serves a validated request with a loaded engine and recognizer configuration.
+    /// The request, not the configuration, decides whether results can be volatile,
+    /// because fast results alone are final.
     /// Tests call this method directly with a fake engine.
     func use(
         _ engine: sending any ParakeetInferenceEngine,
@@ -427,6 +431,7 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
         self.vocabulary = vocabulary
         self.request = request
         self.configuration = configuration
+        self.configuration.reportsVolatileResults = request.includesVolatileResults
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
