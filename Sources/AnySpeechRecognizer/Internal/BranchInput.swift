@@ -44,12 +44,37 @@ final class BranchInput: @unchecked Sendable {
         var coverageWaiters: [CoverageWaiter] = []
         /// The error that terminated the records, which rejects new waits.
         var termination: (any Error)?
+        /// Whether a module change is removing the branch's module.
+        var isRemoved = false
     }
     private let records = Mutex(Records())
 
     init(format: AVAudioFormat) {
         branch = AudioBranch(format: format)
         converter = StreamConverter(output: format)
+    }
+
+    // MARK: Removal
+
+    /// Records that a module change is removing the branch's module,
+    /// which ends the branch while an input operation can still send to it.
+    func markRemoved() { records.withLock { $0.isRemoved = true } }
+
+    /// Performs work on the branch, which the removal of its module can end.
+    ///
+    /// The other modules continue, so the `CancellationError` of a removed module's branch
+    /// ends only the work on that branch.
+    /// - Returns: Whether the work completed, or `false` if the removal ended it.
+    /// - Throws: The error of the work, or `CancellationError` if the caller is cancelled.
+    @discardableResult
+    func untilRemoved(_ work: () async throws -> Void) async throws -> Bool {
+        do {
+            try await work()
+            return true
+        } catch is CancellationError where records.withLock({ $0.isRemoved }) {
+            try Task.checkCancellation()
+            return false
+        }
     }
 
     // MARK: Assignment and settlement
@@ -128,7 +153,7 @@ final class BranchInput: @unchecked Sendable {
     ) async throws {
         for (index, input) in inputs.enumerated() {
             do {
-                try await work(input)
+                try await input.untilRemoved { try await work(input) }
             } catch {
                 for input in inputs[index...] { input.settle() }
                 throw error

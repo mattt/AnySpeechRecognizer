@@ -423,3 +423,69 @@ func finishingAfterATimeBeforeTheFirstBufferEndsAutonomousInput() async throws {
     await eventually { await !analyzer.isInputReserved }
     #expect(await analyzer.state == .finished)
 }
+
+/// A caller can wait for the end of a file that the analyzer finishes by itself.
+@Test(.timeLimit(.minutes(1)))
+func finishingAFileThatFinishesByItselfKeepsItsResults() async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let gate = Gate()
+    let executor = FakeExecutor(snapshots: [snapshot("Kept.")], finalizeGate: gate)
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    // The first finish starts before the file ends, and holds its finalization
+    // until the automatic finish has started.
+    let finish = Task {
+        try await analyzer.start(inputAudioFile: file, finishAfterFile: true)
+        try await analyzer.finalizeAndFinishThroughEndOfInput()
+    }
+    try await completing { await executor.finalizeEntered.wait() }
+    try await Task.sleep(for: .milliseconds(50))
+    await gate.open()
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
+}
+
+/// A context that is set while the modules prepare reaches them when they are prepared.
+@Test(.timeLimit(.minutes(1))) func contextSetDuringPreparationReachesTheExecutor() async throws {
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let analyzer = SpeechAnalyzer(
+        modules: [SpeechTranscriber(model: FakeModel(executor: executor))]
+    )
+    let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    try await completing { await executor.prepareEntered.wait() }
+    let context = AnalysisContext()
+    context.contextualStrings[.general] = ["Zinsser"]
+    try await analyzer.setContext(context)
+    await gate.open()
+    try await completing { try await preparation.value }
+    #expect(await executor.contexts.last?.contextualStrings[.general] == ["Zinsser"])
+    await analyzer.cancelAndFinishNow()
+}
+
+/// Ways that a module with a volatile range can end.
+enum VolatileEnd: CaseIterable, Sendable { case finish, cancel, removal }
+
+/// No range stays volatile after the module that reported it has ended.
+@Test(.timeLimit(.minutes(1)), arguments: VolatileEnd.allCases)
+func theVolatileRangeEndsWithItsModule(end: VolatileEnd) async throws {
+    let executor = FakeExecutor()
+    let removed = SpeechTranscriber(model: FakeModel(executor: executor))
+    let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [removed, kept])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    await eventually { await executor.pulled.count == 1 }
+    await executor.reportVolatile(CMTimeRange(start: .zero, end: time(16_000)))
+    await eventually { await analyzer.volatileRange != nil }
+    switch end {
+    case .finish: try await completing { try await analyzer.finish(after: time(16_000)) }
+    case .cancel: await analyzer.cancelAndFinishNow()
+    case .removal: try await completing { try await analyzer.setModules([kept]) }
+    }
+    #expect(await analyzer.volatileRange == nil)
+    await analyzer.cancelAndFinishNow()
+}

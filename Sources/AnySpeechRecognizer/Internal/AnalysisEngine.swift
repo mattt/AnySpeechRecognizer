@@ -418,13 +418,23 @@ actor NativeEngine: AnalysisEngine {
     /// A new native sequence starts only when audio arrives.
     func run(_ branch: AudioBranch) async throws {
         guard let analyzer else { throw CancellationError() }
+        var hasSequence = false
         while true {
             let first: TimedAudioBuffer
             switch try await branch.pull(observingBoundaries: true) {
             case .audio(let audio): first = audio
-            case .boundary: continue
+            case .boundary:
+                // An input operation ended without audio. Speech's analyzer does not finish
+                // until it has read a sequence, so it receives an empty one.
+                if !hasSequence, !members.isEmpty {
+                    hasSequence = true
+                    _ = try await analyzer.analyzeSequence(AsyncStream<AnalyzerInput> { $0.finish() })
+                }
+                if let end = branch.pulledThrough { markConsumed(through: end) }
+                continue
             case .end: return
             }
+            hasSequence = true
             let segment = NativeInput(branch: branch, first: first)
             _ = try await analyzer.analyzeSequence(segment)
             markConsumed(through: segment.end)

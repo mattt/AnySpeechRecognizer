@@ -64,6 +64,9 @@ public final actor SpeechAnalyzer {
 
     private let options: Options?
     private var contextValue: AnalysisContext
+    /// The number of context changes. A caller can change a context and set it again,
+    /// so its identity does not tell whether it changed.
+    private var contextChangeCount = 0
     private var volatileHandler: ((CMTimeRange, Bool, Bool) -> Void)?
     private var bindings: [ModuleBinding] = []
     private var configurationError: (any Error)?
@@ -81,6 +84,8 @@ public final actor SpeechAnalyzer {
     private var failure: (any Error)?
     private var cleanup: Task<Void, Never>?
     private var finishing = false
+    /// The time that the current finish waits for, or `nil` for the end of input.
+    private var finishTime: CMTime?
     /// The wait of a finish for its modules, which cleanup ends.
     private var finishWait: CancellableWait?
     /// The last finish's work on its modules, for tests.
@@ -437,6 +442,7 @@ public final actor SpeechAnalyzer {
             }
         }
         let context = contextValue
+        var appliedContextChange = contextChangeCount
         // If preparation throws, these engines stay here until cleanup takes them.
         // No suspension separates the last check of the session from this line,
         // so cleanup has not started yet and takes these engines when it does.
@@ -463,6 +469,13 @@ public final actor SpeechAnalyzer {
             return formats
         }
         try checkUsable()
+        // The engines are not in `slots` yet, so a context that was set
+        // during their preparation has not reached them.
+        while appliedContextChange != contextChangeCount {
+            appliedContextChange = contextChangeCount
+            for (engine, _) in engines { try await engine.setContext(contextValue) }
+            try checkUsable()
+        }
         for (index, format) in prepared.sorted(by: { $0.0 < $1.0 }) {
             let (engine, ids) = engines[index]
             let input = BranchInput(format: format)
@@ -565,6 +578,11 @@ public final actor SpeechAnalyzer {
     /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
         guard finishAfter, case .success = result else { return }
+        // A finish that the caller has started ends the session,
+        // unless it waits for audio after the end of the file, which does not come.
+        if finishing, finishTime.map({ time in timeline.lastEnd.map { time <= $0 } ?? false }) ?? true {
+            return
+        }
         do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = fail(error) }
     }
 
@@ -717,12 +735,15 @@ public final actor SpeechAnalyzer {
             for slot in slots {
                 // Converted buffers can end a fraction of a frame before the source.
                 let converted = last - CMTime(value: 1, timescale: 1000)
-                try await slot.engine.waitUntilConsumed(
-                    through: converted,
-                    branch: slot.input.branch
-                )
+                try await slot.input.untilRemoved {
+                    try await slot.engine.waitUntilConsumed(
+                        through: converted,
+                        branch: slot.input.branch
+                    )
+                }
             }
         } else {
+            for slot in slots { slot.input.branch.sendBoundary() }
             try await checkAvailabilityWithoutPreparation()
         }
         try checkUsable()
@@ -810,8 +831,10 @@ public final actor SpeechAnalyzer {
     /// - Throws: The session's error if the session fails, also when its input fails
     ///   before it reaches the time, or `CancellationError` if the session is cancelled
     ///   or finishes, or the call is cancelled, before input reaches the time.
-    ///   The call also throws `CancellationError`, and the session continues,
-    ///   if a module change removes a module before its input reaches the time.
+    ///   If a module change removes a module during the call,
+    ///   the call goes on with the other modules.
+    ///   If none of them remains, the call throws `CancellationError`
+    ///   and the session continues.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -841,17 +864,22 @@ public final actor SpeechAnalyzer {
     private func finalizeEngines(through time: CMTime) async throws {
         let slots = slots
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: Bool.self) { group in
                 for slot in slots {
                     group.addTask {
-                        try await slot.engine.finalize(through: time, branch: slot.input.branch)
+                        try await slot.input.untilRemoved {
+                            try await slot.engine.finalize(through: time, branch: slot.input.branch)
+                        }
                     }
                 }
                 // A cancelled call leaves the session as it is; another error fails it,
                 // as the same error would during analysis, before the group waits for
                 // the other modules.
                 do {
-                    while try await group.next() != nil {}
+                    var completed = slots.isEmpty
+                    while let result = try await group.next() { completed = completed || result }
+                    // A change removed every module, so none reached the time.
+                    guard completed else { throw CancellationError() }
                 } catch {
                     if error is CancellationError { throw error }
                     throw fail(error)
@@ -880,8 +908,8 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
-    ///   If a module change removes a module before its input reaches the time,
-    ///   the call throws `CancellationError` without finishing the session.
+    ///   If a module change removes every module before one finalizes through the time,
+    ///   the call throws `CancellationError` and the session continues.
     public func finalizeAndFinish(through time: CMTime) async throws {
         try await finalize(through: time)
         try await finish(after: time)
@@ -914,6 +942,7 @@ public final actor SpeechAnalyzer {
             throw SpeechRecognitionError.invalidSessionState("The analyzer is already finishing.")
         }
         finishing = true
+        finishTime = time
         defer { finishing = false }
         if finalizing, let active = input.withLock({ $0 }) {
             _ = await active.result
@@ -941,28 +970,35 @@ public final actor SpeechAnalyzer {
             // The work holds the analyzer weakly, so that a module that is slow to stop
             // does not keep a session that has ended alive.
             let work = Task<Void, any Error> { [weak self] in
-                try await withThrowingTaskGroup(of: Void.self) { group in
+                try await withThrowingTaskGroup(of: Bool.self) { group in
                     for slot in slots {
                         group.addTask {
-                            if let time {
-                                try await slot.engine.finish(
-                                    after: time,
-                                    branch: slot.input.branch,
-                                    run: slot.run
-                                )
-                            } else {
-                                try await slot.engine.finishThroughEndOfInput(
-                                    end: end,
-                                    branch: slot.input.branch,
-                                    run: slot.run
-                                )
+                            try await slot.input.untilRemoved {
+                                if let time {
+                                    try await slot.engine.finish(
+                                        after: time,
+                                        branch: slot.input.branch,
+                                        run: slot.run
+                                    )
+                                } else {
+                                    try await slot.engine.finishThroughEndOfInput(
+                                        end: end,
+                                        branch: slot.input.branch,
+                                        run: slot.run
+                                    )
+                                }
                             }
                         }
                     }
                     // The first error ends the session, and cleanup then ends the other modules,
                     // which could otherwise wait for input that does not come.
                     do {
-                        while try await group.next() != nil {}
+                        var completed = slots.isEmpty
+                        while let result = try await group.next() {
+                            completed = completed || result
+                        }
+                        // A change removed every module, so none reached the time.
+                        guard completed || time == nil else { throw CancellationError() }
                     } catch {
                         throw await self?.fail(error) ?? error
                     }
@@ -991,6 +1027,8 @@ public final actor SpeechAnalyzer {
             // A module change can add modules after the finish took its slots above.
             for slot in self.slots { slot.input.branch.finish() }
             for binding in bindings { binding.finish(nil, false) }
+            engineRanges.removeAll()
+            reportVolatileRange()
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
@@ -1063,6 +1101,8 @@ public final actor SpeechAnalyzer {
             _ = await active?.result
         }
         cleanup = task
+        engineRanges.removeAll()
+        reportVolatileRange()
         return task
     }
 
@@ -1197,6 +1237,11 @@ public final actor SpeechAnalyzer {
 
     private func removeEngines(for removed: [ModuleBinding]) async throws {
         let removedIDs = Set(removed.map(\.id))
+        // An input operation can send to a module until its slot is removed below.
+        for slot in slots
+        where slot.engine.id != native?.id && !slot.moduleIDs.isDisjoint(with: removedIDs) {
+            slot.input.markRemoved()
+        }
         if let native, let index = slots.firstIndex(where: { $0.engine.id == native.id }) {
             let remaining = slots[index].moduleIDs.subtracting(removedIDs)
             if remaining.count != slots[index].moduleIDs.count {
@@ -1226,6 +1271,9 @@ public final actor SpeechAnalyzer {
             }
         }
         slots.removeAll { $0.engine.id != native?.id && !$0.moduleIDs.isDisjoint(with: removedIDs) }
+        let remainingIDs = Set(slots.filter { !$0.moduleIDs.isEmpty }.map(\.engine.id))
+        engineRanges = engineRanges.filter { remainingIDs.contains($0.key) }
+        reportVolatileRange()
     }
 
     /// Gives a module the frames that its converter holds, before a change removes the module.
@@ -1263,6 +1311,7 @@ public final actor SpeechAnalyzer {
     public func setContext(_ newContext: AnalysisContext) async throws {
         try checkUsable()
         contextValue = newContext
+        contextChangeCount += 1
         for slot in slots { try await slot.engine.setContext(newContext) }
     }
 
@@ -1276,7 +1325,15 @@ public final actor SpeechAnalyzer {
     }
 
     private func updateVolatileRange(_ id: ObjectIdentifier, _ range: CMTimeRange?) {
+        // An engine can report a range after its module or the session has ended.
+        guard cleanup == nil, state != .finished, slots.contains(where: { $0.engine.id == id })
+        else { return }
         engineRanges[id] = range
+        reportVolatileRange()
+    }
+
+    /// Updates the range that covers every engine's range, and reports a change.
+    private func reportVolatileRange() {
         let ranges = engineRanges.values
         let union = ranges.reduce(nil as CMTimeRange?) { union, range in
             guard let union else { return range }

@@ -166,6 +166,8 @@ final class AudioBranch: Sendable {
     var pulled: Int { state.withLock { $0.pulled } }
     /// The number of buffers that the consumer processed.
     var processed: Int { state.withLock { $0.processed } }
+    /// The number of waits for a source time, for tests.
+    var timeWaiterCount: Int { state.withLock { $0.waiters.count } }
     /// The number of waits for a mark, for tests.
     var markWaiterCount: Int { state.withLock { $0.markWaiters.count } }
 
