@@ -86,6 +86,29 @@ struct ParakeetExecutorTests {
         #expect(finalText(fast) == finalText(both))
     }
 
+    /// A finalization can end inside the duration of the last committed token.
+    /// A preview then decodes the frames inside that duration, and a word that it finds there
+    /// ends before the finalized time. The word is final only when it is committed.
+    @Test func aPreviewInsideTheLastTokenIsNotFinal() async throws {
+        // "one" starts at frame 10 and lasts four frames; "two" is inside it.
+        var samples = [Float](repeating: 0, count: 40 * 1280)
+        ToneSpeech.write(token: 1, frames: 10 ..< 11, into: &samples, offset: 0)
+        ToneSpeech.write(token: 2, frames: 11 ..< 12, into: &samples, offset: 0)
+        let received = try await results(
+            of: FakeParakeetEngine(tokenDurations: [1: 4]),
+            reportingOptions: [.volatileResults],
+            configuration: ParakeetRecognizerTests.live,
+            [
+                // Finalize through the end of frame 10.
+                (samples[..<(15 * 1280)], CMTime(value: 11 * 1280 - 1, timescale: 16_000)),
+                (samples[(15 * 1280) ..< (19 * 1280)], nil),
+                (samples[(19 * 1280)...], CMTime(value: 40 * 1280, timescale: 16_000)),
+            ]
+        )
+        let finals = received.filter(\.isFinal).map { String($0.text.characters) }
+        #expect(finals == ["one", " two"])
+    }
+
     /// A finalization can run while the executor waits to emit the results of an append.
     /// The results of both must still arrive in source order.
     @Test func finalizationDuringEmissionKeepsResultsInOrder() async throws {
