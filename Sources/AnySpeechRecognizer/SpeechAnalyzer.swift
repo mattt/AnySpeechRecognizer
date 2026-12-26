@@ -1204,13 +1204,41 @@ public final actor SpeechAnalyzer {
         let end = timeline.lastEnd
         for slot in slots
         where slot.engine.id != native?.id && !slot.moduleIDs.isDisjoint(with: removedIDs) {
-            try await slot.engine.finishThroughEndOfInput(
-                end: end,
-                branch: slot.input.branch,
-                run: slot.run
-            )
+            do {
+                if let end { try await flushConverter(of: slot.input, through: end) }
+                try await slot.engine.finishThroughEndOfInput(
+                    end: end,
+                    branch: slot.input.branch,
+                    run: slot.run
+                )
+            } catch is CancellationError where finishing && slot.input.branch.isFinished {
+                // A finish closed the module first, and still waits for the other modules.
+                try checkUsable()
+                try Task.checkCancellation()
+            }
         }
         slots.removeAll { $0.engine.id != native?.id && !$0.moduleIDs.isDisjoint(with: removedIDs) }
+    }
+
+    /// Gives a module the frames that its converter holds, before a change removes the module.
+    ///
+    /// An input operation can still be sending to the module, and it uses the converter,
+    /// so the flush waits until the assigned work has settled.
+    /// The flush itself does not suspend, so no input operation can start work during it.
+    /// The method returns when the module has processed the frames.
+    private func flushConverter(of input: BranchInput, through end: CMTime) async throws {
+        // Later input also pushes out the held frames, so a feeder that is always ahead
+        // of this method does not extend the wait.
+        while input.assignedEnd != nil, input.pending > 0, input.coverage(of: end) == nil,
+            let settlement = input.captureSettlement()
+        {
+            _ = try await settlement.value()
+        }
+        // The frames have the source end of the buffer before them,
+        // so the finalization's wait for that time does not include them.
+        if input.pending == 0, let mark = try input.flushNow() {
+            try await input.branch.waitUntilProcessed(mark: mark)
+        }
     }
 
     /// The analysis context for the modules.
