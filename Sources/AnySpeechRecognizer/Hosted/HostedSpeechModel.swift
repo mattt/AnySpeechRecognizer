@@ -42,6 +42,9 @@ struct HostedTranscription: Sendable, Equatable {
         let word: String
         let start: Double?
         let end: Double?
+        /// The word's place in the transcription's text, in UTF-8 bytes,
+        /// or `nil` when the server sent none.
+        var textRange: Range<Int>? = nil
     }
 
     let text: String

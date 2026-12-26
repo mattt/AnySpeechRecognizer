@@ -220,10 +220,24 @@ actor HostedTranscriptionExecutor<Model: HostedSpeechModel>: SpeechRecognitionEx
             } ?? false
         lastCharacter = last
         endsWithSeparator = response.last?.isWhitespace == true
+        // The words' places count the whitespace that the text no longer starts with.
+        let trimmed = String(
+            String.UnicodeScalarView(
+                response.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }
+            )
+        ).utf8.count
+        let words = (transcription.words ?? []).map { word in
+            var word = word
+            word.textRange = word.textRange.flatMap { range in
+                range.lowerBound < trimmed
+                    ? nil : range.lowerBound - trimmed ..< range.upperBound - trimmed
+            }
+            return word
+        }
         var attributed = AttributedString(separated ? " " : "")
         attributed += HostedWordTiming.attributedText(
             text,
-            words: transcription.words ?? [],
+            words: words,
             range: segment.range
         )
         try await results.emit(

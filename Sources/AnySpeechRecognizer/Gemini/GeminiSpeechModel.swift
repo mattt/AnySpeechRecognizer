@@ -34,7 +34,8 @@ import Speech
 ///
 /// Requests ask for a `verbatim` transcript.
 /// The attribute option `audioTimeRange` also asks for word times,
-/// and puts each word's time on the matching run of the result's text.
+/// and puts each word's time on the run of the result's text that Google names,
+/// or on the matching run when Google names none.
 /// A word that does not match the text keeps its text without a time.
 /// The model does not support volatile or fast results, confidence, alternatives,
 /// or dictation; requests for them fail before the model processes audio.

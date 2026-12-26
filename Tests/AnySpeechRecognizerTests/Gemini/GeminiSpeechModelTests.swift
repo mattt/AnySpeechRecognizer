@@ -271,6 +271,55 @@ struct GeminiSpeechModelTests: HostedModelTests {
         #expect(timedWords(results[1].text).isEmpty)
     }
 
+    /// Google's byte indices place a word in its text block, whatever its spelling,
+    /// and a word without usable indices is found by its spelling.
+    @Test func placesWordsByTheirByteIndices() async throws {
+        func word(_ text: String, _ time: Int, _ indices: String = "") -> String {
+            #"{"type": "word_info", "text": "\#(text)", "start_offset": "0.\#(time)s", "end_offset": "0.\#(time)5s"\#(indices)}"#
+        }
+        func indices(_ start: Int, _ end: Int) -> String {
+            #", "start_index": \#(start), "end_index": \#(end)"#
+        }
+        func block(_ text: String, _ words: String...) -> String {
+            #"{"type": "text", "text": "\#(text)", "annotations": [\#(words.joined(separator: ","))]}"#
+        }
+        func timed(_ blocks: String...) async throws -> [String] {
+            let server = StubServer()
+            server.enqueueJSON(
+                #"{"status": "completed", "steps": [{"type": "model_output", "content": [\#(blocks.joined(separator: ","))]}]}"#
+            )
+            let results = try await transcribe(
+                model(server),
+                attributeOptions: [.audioTimeRange],
+                [input(frames: 16_000)]
+            )
+            let text = try #require(results.first).text
+            return text.runs.compactMap { run in
+                run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self].map {
+                    let start = text.characters.distance(
+                        from: text.startIndex,
+                        to: run.range.lowerBound
+                    )
+                    return "\(start) \(String(text[run.range].characters)) \($0.start.seconds)"
+                }
+            }
+        }
+        #expect(try await timed(block("go go", word("go", 3, indices(3, 5)))) == ["3 go 0.3"])
+        // Leading spaces are trimmed, "é" has two bytes, and "ten" is written "10".
+        #expect(
+            try await timed(
+                block("  é go ", word("go", 1, indices(5, 7))),
+                block("go 10 go", word("ten", 2, indices(3, 5)), word("go", 3, indices(6, 8)))
+            ) == ["2 go 0.1", "8 10 0.2", "11 go 0.3"]
+        )
+        // Indices outside the text, inside a character, or in the wrong order are not used.
+        #expect(
+            try await timed(
+                block("é a b", word("a", 1, indices(3, 90)), word("b", 2, indices(1, 3)))
+            ) == ["2 a 0.1", "4 b 0.2"]
+        )
+    }
+
     /// The transcript is the text of the model's output, in order;
     /// other steps and other content are not part of it.
     @Test func readsOnlyTheTextOfTheModelsOutput() async throws {

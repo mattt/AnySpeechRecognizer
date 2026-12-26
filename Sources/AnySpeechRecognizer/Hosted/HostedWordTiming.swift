@@ -4,7 +4,8 @@ import Foundation
 /// Puts the times of a server's words on the matching runs of its text.
 ///
 /// Servers return words without the punctuation of the text,
-/// so each word is found in the text after the previous match.
+/// so each word is found in the text after the previous match,
+/// unless the server also sent the word's place in the text.
 enum HostedWordTiming {
     /// How many words of the text a match can skip, such as words that the server
     /// wrote differently in `text` and in `words`.
@@ -22,7 +23,8 @@ enum HostedWordTiming {
     ) -> AttributedString {
         var timed: [(range: Range<String.Index>, time: CMTimeRange)] = []
         var lastStart = CMTime.zero
-        for (word, match) in zip(words, matches(of: words.map(\.word), in: text)) {
+        let matches = matches(of: words.map(\.word), places: words.map(\.textRange), in: text)
+        for (word, match) in zip(words, matches) {
             guard let match, let time = time(of: word, in: range.duration),
                 time.start >= lastStart
             else { continue }
@@ -40,10 +42,25 @@ enum HostedWordTiming {
     /// does not start or end inside a word of a script that separates words with spaces,
     /// and skips at most ``maximumSkippedWords`` words of the text,
     /// and two more for each word that did not match since the last match.
-    static func matches(of words: [String], in text: String) -> [Range<String.Index>?] {
+    ///
+    /// A word with a place, in UTF-8 bytes, matches the text there, whatever its spelling.
+    /// A place that is outside the text, divides a character,
+    /// or starts before the end of the last match is not used.
+    static func matches(
+        of words: [String],
+        places: [Range<Int>?] = [],
+        in text: String
+    ) -> [Range<String.Index>?] {
         var cursor = text.startIndex
         var misses = 0
-        return words.map { word in
+        return words.enumerated().map { index, word in
+            if index < places.count, let place = places[index],
+                let match = range(at: place, in: text), match.lowerBound >= cursor
+            {
+                cursor = match.upperBound
+                misses = 0
+                return match
+            }
             let word = word.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !word.isEmpty else { return nil }
             let skippable = maximumSkippedWords + 2 * misses
@@ -66,6 +83,23 @@ enum HostedWordTiming {
             misses += 1
             return nil
         }
+    }
+
+    /// The text at a range of UTF-8 bytes,
+    /// or `nil` when the range is empty, is outside the text, or divides a character.
+    private static func range(at bytes: Range<Int>, in text: String) -> Range<String.Index>? {
+        let utf8 = text.utf8
+        guard !bytes.isEmpty, bytes.lowerBound >= 0, bytes.upperBound <= utf8.count,
+            let start = String.Index(
+                utf8.index(utf8.startIndex, offsetBy: bytes.lowerBound),
+                within: text
+            ),
+            let end = String.Index(
+                utf8.index(utf8.startIndex, offsetBy: bytes.upperBound),
+                within: text
+            )
+        else { return nil }
+        return start ..< end
     }
 
     /// Whether a match can start or end at an index: not between two letters or digits

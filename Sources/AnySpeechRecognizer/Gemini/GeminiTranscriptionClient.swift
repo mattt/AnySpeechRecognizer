@@ -173,13 +173,25 @@ extension GeminiTranscriptionClient {
         struct Annotation: Decodable {
             let word: HostedTranscription.Word?
 
-            /// Reads a word, and each offset that can be read.
-            /// An annotation without a `text` string, or of another type, has no word.
+            /// Reads a word, each offset that can be read, and the word's place
+            /// in the text of its content, in UTF-8 bytes.
+            /// An annotation of another type, or without a `text` string or a place, has no word.
             init(from decoder: any Decoder) throws {
                 guard let container = try? decoder.container(keyedBy: CodingKeys.self),
-                    (try? container.decode(String.self, forKey: .type)) == "word_info",
-                    let text = try? container.decode(String.self, forKey: .text)
+                    (try? container.decode(String.self, forKey: .type)) == "word_info"
                 else {
+                    word = nil
+                    return
+                }
+                let text = try? container.decode(String.self, forKey: .text)
+                var place: Range<Int>?
+                if let start = try? container.decode(Int.self, forKey: .startIndex),
+                    let end = try? container.decode(Int.self, forKey: .endIndex),
+                    start >= 0, start < end
+                {
+                    place = start ..< end
+                }
+                guard text != nil || place != nil else {
                     word = nil
                     return
                 }
@@ -188,9 +200,10 @@ extension GeminiTranscriptionClient {
                         .flatMap(Interaction.seconds(in:))
                 }
                 word = HostedTranscription.Word(
-                    word: text,
+                    word: text ?? "",
                     start: seconds(.startOffset),
-                    end: seconds(.endOffset)
+                    end: seconds(.endOffset),
+                    textRange: place
                 )
             }
 
@@ -198,6 +211,8 @@ extension GeminiTranscriptionClient {
                 case type, text
                 case startOffset = "start_offset"
                 case endOffset = "end_offset"
+                case startIndex = "start_index"
+                case endIndex = "end_index"
             }
         }
 
@@ -224,9 +239,23 @@ extension GeminiTranscriptionClient {
 
         var text: String { output.compactMap(\.text).joined() }
 
-        /// The words of the output that could be read, in order.
+        /// The words of the output that could be read, in order,
+        /// each with its place in ``text`` when its content has that place.
         var words: [HostedTranscription.Word] {
-            output.flatMap { $0.annotations ?? [] }.compactMap(\.word)
+            var words: [HostedTranscription.Word] = []
+            var offset = 0
+            for content in output {
+                let count = content.text?.utf8.count ?? 0
+                for var word in (content.annotations ?? []).compactMap(\.word) {
+                    word.textRange = word.textRange.flatMap { place in
+                        place.upperBound <= count
+                            ? place.lowerBound + offset ..< place.upperBound + offset : nil
+                    }
+                    words.append(word)
+                }
+                offset += count
+            }
+            return words
         }
 
         /// The seconds in an offset such as `0.100s`, or `nil` for text of another form.
