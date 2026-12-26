@@ -700,3 +700,42 @@ private func sessionWithReadInput(
     #expect(await analyzer.state == .finished)
     await analyzer.cancelAndFinishNow()
 }
+
+/// Replacing the only module ends a finalization that waits for later audio with an error,
+/// because no module reached the time, and the session goes on with the new module.
+@Test(.timeLimit(.minutes(1))) func replacingTheOnlyModuleDoesNotCompleteAFinalization()
+    async throws
+{
+    let (analyzer, _, continuation) = try await sessionWithReadInput([FakeExecutor()])
+    let branch = try #require(await analyzer.inputs.first).branch
+    let end = CMTime(value: 2, timescale: 1)
+    let finish = Task { try await analyzer.finalizeAndFinish(through: end) }
+    await eventually { branch.timeWaiterCount == 1 }
+    let executor = FakeExecutor()
+    let added = SpeechTranscriber(model: FakeModel(executor: executor))
+    try await completing { try await analyzer.setModules([added]) }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await finish.value }
+    }
+    #expect(await analyzer.state == .analyzing)
+    continuation.yield(input(frames: 16_000))
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await executor.pulledFrames == 16_000)
+    #expect(await analyzer.state == .finished)
+}
+
+/// A finish after a time that no module reached does not succeed.
+@Test(.timeLimit(.minutes(1))) func removingTheOnlyModuleDoesNotCompleteAFinishAfterATime()
+    async throws
+{
+    let (analyzer, _, _) = try await sessionWithReadInput([FakeExecutor()])
+    let branch = try #require(await analyzer.inputs.first).branch
+    let finish = Task { try await analyzer.finish(after: CMTime(value: 2, timescale: 1)) }
+    await eventually { branch.timeWaiterCount == 1 }
+    _ = try? await completing { try await analyzer.setModules([]) }
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await finish.value }
+    }
+    #expect(await analyzer.state == .cancelled)
+}

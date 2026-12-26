@@ -833,6 +833,8 @@ public final actor SpeechAnalyzer {
     ///   or finishes, or the call is cancelled, before input reaches the time.
     ///   If a module change removes a module during the call,
     ///   the call goes on with the other modules.
+    ///   If none of them remains, the call throws `CancellationError`
+    ///   and the session continues.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -862,7 +864,7 @@ public final actor SpeechAnalyzer {
     private func finalizeEngines(through time: CMTime) async throws {
         let slots = slots
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: Bool.self) { group in
                 for slot in slots {
                     group.addTask {
                         try await slot.input.untilRemoved {
@@ -874,7 +876,10 @@ public final actor SpeechAnalyzer {
                 // as the same error would during analysis, before the group waits for
                 // the other modules.
                 do {
-                    while try await group.next() != nil {}
+                    var completed = slots.isEmpty
+                    while let result = try await group.next() { completed = completed || result }
+                    // A change removed every module, so none reached the time.
+                    guard completed else { throw CancellationError() }
                 } catch {
                     if error is CancellationError { throw error }
                     throw fail(error)
@@ -903,6 +908,8 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
+    ///   If a module change removes every module before one finalizes through the time,
+    ///   the call throws `CancellationError` and the session continues.
     public func finalizeAndFinish(through time: CMTime) async throws {
         try await finalize(through: time)
         try await finish(after: time)
@@ -963,7 +970,7 @@ public final actor SpeechAnalyzer {
             // The work holds the analyzer weakly, so that a module that is slow to stop
             // does not keep a session that has ended alive.
             let work = Task<Void, any Error> { [weak self] in
-                try await withThrowingTaskGroup(of: Void.self) { group in
+                try await withThrowingTaskGroup(of: Bool.self) { group in
                     for slot in slots {
                         group.addTask {
                             try await slot.input.untilRemoved {
@@ -986,7 +993,12 @@ public final actor SpeechAnalyzer {
                     // The first error ends the session, and cleanup then ends the other modules,
                     // which could otherwise wait for input that does not come.
                     do {
-                        while try await group.next() != nil {}
+                        var completed = slots.isEmpty
+                        while let result = try await group.next() {
+                            completed = completed || result
+                        }
+                        // A change removed every module, so none reached the time.
+                        guard completed || time == nil else { throw CancellationError() }
                     } catch {
                         throw await self?.fail(error) ?? error
                     }

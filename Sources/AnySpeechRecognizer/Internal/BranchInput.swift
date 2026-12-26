@@ -64,12 +64,16 @@ final class BranchInput: @unchecked Sendable {
     ///
     /// The other modules continue, so the `CancellationError` of a removed module's branch
     /// ends only the work on that branch.
+    /// - Returns: Whether the work completed, or `false` if the removal ended it.
     /// - Throws: The error of the work, or `CancellationError` if the caller is cancelled.
-    func untilRemoved(_ work: () async throws -> Void) async throws {
+    @discardableResult
+    func untilRemoved(_ work: () async throws -> Void) async throws -> Bool {
         do {
             try await work()
+            return true
         } catch is CancellationError where records.withLock({ $0.isRemoved }) {
             try Task.checkCancellation()
+            return false
         }
     }
 
