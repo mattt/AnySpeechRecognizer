@@ -608,3 +608,42 @@ private struct TailHoldingModel: SpeechRecognitionModel {
     #expect(await analyzer.state == .finished)
     await analyzer.cancelAndFinishNow()
 }
+
+/// How a test feeds audio while it removes a module.
+enum Feed: CaseIterable, Sendable { case analyzeSequence, start }
+
+/// Removing a module while the analyzer reads input does not end the input:
+/// the module that stays receives all of the audio.
+@Test(.timeLimit(.minutes(1)), arguments: Feed.allCases)
+func aRemovalWhileInputIsReadKeepsTheInput(feed: Feed) async throws {
+    let hold = Gate()
+    // The first module does not read, so its full queue suspends the delivery of a buffer
+    // before the buffer reaches the module to remove.
+    let kept = FakeExecutor(analyzeGate: hold)
+    let finalize = Gate()
+    let removed = FakeExecutor(finalizeGate: finalize)
+    let transcribers = [kept, removed].map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: transcribers)
+    let (stream, continuation) = liveInput()
+    var analysis: Task<CMTime?, any Error>?
+    switch feed {
+    case .analyzeSequence: analysis = Task { try await analyzer.analyzeSequence(stream) }
+    case .start: try await analyzer.start(inputSequence: stream)
+    }
+    for _ in 0 ..< 8 { continuation.yield(input(frames: 1_600)) }
+    await eventually { await removed.pulled.count == 8 }
+    let change = Task { try await analyzer.setModules([transcribers[0]]) }
+    try await completing { await removed.finalizeEntered.wait() }
+    // The analyzer assigns this buffer to both modules while the removal waits.
+    for _ in 0 ..< 4 { continuation.yield(input(frames: 1_600)) }
+    continuation.finish()
+    await eventually { await analyzer.inputs.last?.assignments == 9 }
+    await finalize.open()
+    try await completing { try await change.value }
+    await hold.open()
+    if let analysis { _ = try await completing { try await analysis.value } }
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await analyzer.state == .finished)
+    #expect(await kept.pulledFrames == 12 * 1_600)
+    await analyzer.cancelAndFinishNow()
+}

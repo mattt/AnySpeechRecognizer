@@ -717,10 +717,12 @@ public final actor SpeechAnalyzer {
             for slot in slots {
                 // Converted buffers can end a fraction of a frame before the source.
                 let converted = last - CMTime(value: 1, timescale: 1000)
-                try await slot.engine.waitUntilConsumed(
-                    through: converted,
-                    branch: slot.input.branch
-                )
+                try await slot.input.untilRemoved {
+                    try await slot.engine.waitUntilConsumed(
+                        through: converted,
+                        branch: slot.input.branch
+                    )
+                }
             }
         } else {
             try await checkAvailabilityWithoutPreparation()
@@ -1197,6 +1199,11 @@ public final actor SpeechAnalyzer {
 
     private func removeEngines(for removed: [ModuleBinding]) async throws {
         let removedIDs = Set(removed.map(\.id))
+        // An input operation can send to a module until its slot is removed below.
+        for slot in slots
+        where slot.engine.id != native?.id && !slot.moduleIDs.isDisjoint(with: removedIDs) {
+            slot.input.markRemoved()
+        }
         if let native, let index = slots.firstIndex(where: { $0.engine.id == native.id }) {
             let remaining = slots[index].moduleIDs.subtracting(removedIDs)
             if remaining.count != slots[index].moduleIDs.count {
