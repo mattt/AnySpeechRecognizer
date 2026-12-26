@@ -996,6 +996,7 @@ $ swift run hear transcribe recording.wav --backend gemini --locale en-US --word
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 `--live` reads the file in 100 ms blocks with volatile results,
+which `--backend openai` and `gemini` do not give for the transcript,
 and `--diarize` adds a Sortformer diarizer
 and prints one line for each speaker turn.
 `--json` writes one record per line with word ranges, speaker segments,
