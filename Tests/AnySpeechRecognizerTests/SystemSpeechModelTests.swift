@@ -73,6 +73,25 @@ struct SystemSpeechModelTests {
         #expect(recorder.recorded.count == 1)
     }
 
+    /// Speech reports hardware support for its transcriber only,
+    /// so a device without it can still support dictation.
+    @Test func checksTheHardwareForTranscriptionOnly() async throws {
+        let recorder = Recorder()
+        var native = recorder.native
+        native.isTranscriptionAvailable = { false }
+        let model = SystemSpeechModel(locale: locale, native: native)
+        #expect(await model.availability(for: dictation) == .available)
+        #expect(await model.availability(for: transcription) == .unavailable(.unsupportedHardware))
+        #expect(try await model.assetInstallationRequest(supporting: [dictation]) != nil)
+        for requests in [[transcription], [dictation, transcription]] {
+            let error = await #expect(throws: SpeechRecognitionError.self) {
+                try await model.assetInstallationRequest(supporting: requests)
+            }
+            #expect(error?.kind == .unavailableProvider)
+        }
+        #expect(recorder.recorded == [["dictation"], ["dictation"]])
+    }
+
     /// Speech reports `supported` for assets that are on the device
     /// while the app holds no reservation for their locale.
     @Test func reportsInstalledAssetsWithoutAReservationAsAvailable() async {

@@ -70,7 +70,9 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     public func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        guard Speech.SpeechTranscriber.isAvailable else { return .unavailable(.unsupportedHardware) }
+        if case .transcription = request, !native.isTranscriptionAvailable() {
+            return .unavailable(.unsupportedHardware)
+        }
         guard let supported = await native.supportedLocale(locale, request) else {
             return .unavailable(.unsupportedLanguage)
         }
@@ -106,7 +108,10 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     public func assetInstallationRequest(supporting requests: [SpeechRecognitionRequest])
         async throws -> AssetInstallationRequest?
     {
-        guard Speech.SpeechTranscriber.isAvailable else {
+        let transcribes = requests.contains { request in
+            if case .transcription = request { true } else { false }
+        }
+        if transcribes, !native.isTranscriptionAvailable() {
             throw SpeechRecognitionError.unavailableProvider(
                 "Apple Speech is unavailable on this device."
             )
@@ -136,6 +141,9 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
 /// The native locale and asset inventory queries that ``SystemSpeechModel`` makes.
 /// Tests replace them to record the native modules without asking Speech.
 struct NativeSpeechQueries: Sendable {
+    /// Whether the device supports Speech's transcriber.
+    /// Speech has no such query for its dictation transcriber.
+    var isTranscriptionAvailable: @Sendable () -> Bool = { Speech.SpeechTranscriber.isAvailable }
     /// Returns the locale that a request's kind of module supports
     /// and that is equivalent to a locale, if any.
     let supportedLocale: @Sendable (Locale, SpeechRecognitionRequest) async -> Locale?
