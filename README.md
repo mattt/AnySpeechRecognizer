@@ -568,6 +568,9 @@ fails the session when analysis sends audio,
 with the `URLError` of a request that failed on the way,
 or an `OpenAISpeechModelError` with the server's status, message, and headers,
 such as `Retry-After`.
+The model does not follow a redirect to another scheme, host, or port:
+the session fails with an error that names the other server, which gets no audio or key.
+To use that server, set `baseURL` to it.
 The model does not retry a request, and sends none after a request fails.
 Cancelling the analyzer cancels the request in flight.
 

@@ -62,6 +62,7 @@ import Speech
 /// with the `URLError` of a request that failed on the way,
 /// or an ``OpenAISpeechModelError`` with the server's status and message.
 /// After a failed request, the model sends no more requests.
+/// A redirect to another origin also fails the session, and that origin gets no audio.
 /// The model does not retry a request.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer

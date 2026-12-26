@@ -53,6 +53,7 @@ import Speech
 /// fails the session when analysis sends audio,
 /// with the `URLError` of a request that failed on the way,
 /// or a ``GeminiSpeechModelError`` with the server's status and message.
+/// A redirect to another origin also fails the session, and that origin gets no audio.
 /// The model does not retry a request, and sends none after a request fails.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer

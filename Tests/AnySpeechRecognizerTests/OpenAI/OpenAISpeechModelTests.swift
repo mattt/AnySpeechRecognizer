@@ -1016,6 +1016,21 @@ struct OpenAISpeechModelTests: HostedModelTests {
         expectNoSecret(failure)
     }
 
+    /// The audio does not follow a redirect to another origin.
+    @Test func refusesARedirectToAnotherOrigin() async throws {
+        let other = StubServer()
+        let server = StubServer()
+        server.enqueue(.redirect(other.baseURL))
+        let failure = try await #require(throws: OpenAISpeechModelError.self) {
+            // The placeholder key is also in the content type of a request.
+            try await transcribe(model(server, apiKey: "data"), [input(frames: 16_000)])
+        }
+        #expect(failure.kind == .httpError)
+        #expect(failure.statusCode == 307)
+        #expect(failure.message?.contains("https://\(other.host)") == true)
+        #expect(other.requests.isEmpty)
+    }
+
     /// A body that is not UTF-8 is left out, and its message has the key replaced.
     @Test func redactsTheKeyFromABodyThatIsNotUTF8() async throws {
         let body = Data([0xFF, 0xFE]) + Data("bad key \(Self.secret)".utf8)

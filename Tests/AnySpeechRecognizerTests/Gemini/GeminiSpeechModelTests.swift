@@ -104,18 +104,31 @@ struct GeminiSpeechModelTests: HostedModelTests {
         )
     }
 
-    /// The key follows a redirect on the same host, but not one to another host.
-    @Test func keepsTheKeyFromAnotherHost() async throws {
+    /// A redirect on the same origin is followed with the whole request.
+    /// One to another origin fails, and sends that origin nothing.
+    @Test func refusesARedirectToAnotherOrigin() async throws {
+        let same = server()
+        same.enqueue(.redirect(URL(string: "https://\(same.host):443/moved")!))
+        same.enqueueJSON(GeminiFixtures.segment("Hello."))
+        // This key is also in the content type of a request.
+        let results = try await transcribe(model(same, apiKey: "json"), [input(frames: 16_000)])
+        #expect(texts(results) == ["Hello."])
+        #expect(same.requests.map { $0.headers["x-goog-api-key"] } == ["json", "json"])
+        #expect(same.requests.map { $0.headers["Content-Type"] } == Array(repeating: "application/json", count: 2))
+
         let other = server("Hello.")
         let server = server()
-        server.enqueue(.redirect(URL(string: "https://\(server.host)/moved")!))
-        server.enqueue(.redirect(URL(string: "https://\(other.host)/v1beta/interactions")!))
-        _ = try await transcribe(model(server), [input(frames: 16_000)])
-        #expect(server.requests.map { $0.headers["x-goog-api-key"] } == [Self.key, Self.key])
-        #expect(other.requests.count == 1)
-        let request = try #require(other.requests.first)
-        #expect(request.headers["x-goog-api-key"] == nil)
-        #expect(!request.headers.values.contains { $0.contains(Self.key) })
+        server.enqueue(.redirect(URL(string: "https://\(other.host)/?key=\(Self.key)")!))
+        let failure = try await #require(throws: GeminiSpeechModelError.self) {
+            try await transcribe(model(server), [input(frames: 16_000)])
+        }
+        #expect(failure.kind == .httpError)
+        #expect(failure.statusCode == 307)
+        #expect(failure.message?.contains("https://\(other.host)") == true)
+        #expect(!String(describing: failure).contains(Self.key))
+        #expect(!failure.headerFields.values.contains { $0.contains(Self.key) })
+        #expect(server.requests.count == 1)
+        #expect(other.requests.isEmpty)
     }
 
     @Test func sendsNoKeyHeaderForAnEmptyKey() async throws {

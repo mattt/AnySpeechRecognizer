@@ -198,6 +198,9 @@ final class StubServerProtocol: URLProtocol, @unchecked Sendable {
                 headerFields: ["Location": url.absoluteString]
             )!
             client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: response)
+            // A client that refuses the redirect reads its answer instead.
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
         case .hold, .unfinished:
             break
         }

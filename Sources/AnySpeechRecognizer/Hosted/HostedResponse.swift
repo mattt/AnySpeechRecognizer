@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A server's successful answer to a request, with the secret of the request
 /// kept out of every failure that is made from it.
@@ -14,6 +15,7 @@ struct HostedResponse {
     let redactor: SecretRedactor
 
     /// Sends a request and reads the answer.
+    /// A redirect to another origin is not followed and fails the request.
     ///
     /// - Parameters:
     ///   - request: The request.
@@ -24,25 +26,25 @@ struct HostedResponse {
     static func response(to request: URLRequest, session: URLSession, secret: String?) async throws
         -> HostedResponse
     {
+        let redactor = SecretRedactor(secret: secret)
+        let delegate = RedirectDelegate()
         // The body is `nil` when it is larger than the limit.
         let data: Data?
         let response: URLResponse
         do {
             let bytes: URLSession.AsyncBytes
-            (bytes, response) = try await session.bytes(
-                for: request,
-                delegate: RedirectDelegate(secret: secret)
-            )
+            (bytes, response) = try await session.bytes(for: request, delegate: delegate)
             data = try await read(bytes, expectedLength: response.expectedContentLength)
         } catch {
             if Task.isCancelled { throw CancellationError() }
+            if let refusal = delegate.refusal { throw Self.failure(refusal, redactor: redactor) }
             throw error
         }
         try Task.checkCancellation()
+        if let refusal = delegate.refusal { throw Self.failure(refusal, redactor: redactor) }
         guard let response = response as? HTTPURLResponse else {
             throw HostedRequestFailure(kind: .invalidResponse)
         }
-        let redactor = SecretRedactor(secret: secret)
         let headers = redactor.headers(response.allHeaderFields)
         let succeeded = (200 ..< 300).contains(response.statusCode)
         guard let data else {
@@ -69,6 +71,22 @@ struct HostedResponse {
             statusCode: response.statusCode,
             headerFields: headers,
             redactor: redactor
+        )
+    }
+
+    /// The failure for a redirect that was not followed.
+    private static func failure(_ refusal: RedirectDelegate.Refusal, redactor: SecretRedactor)
+        -> HostedRequestFailure
+    {
+        let message =
+            "The server redirected the request to another origin, \(refusal.origin), "
+            + "which does not get the audio. To use that server, set the base URL to it."
+        return HostedRequestFailure(
+            kind: .httpError,
+            statusCode: refusal.response.statusCode,
+            headerFields: redactor.headers(refusal.response.allHeaderFields),
+            message: redactor.text(message)
+                ?? "The server redirected the request to another origin."
         )
     }
 
@@ -158,14 +176,18 @@ struct HostedResponse {
     }
 }
 
-/// Keeps the secret from another origin that a server redirects a request to.
-///
-/// `URLSession` removes the `Authorization` header from such a request,
-/// but not another header, such as `x-goog-api-key`.
+/// Refuses a redirect to another origin, which would get the audio and could get the secret.
 private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
-    let secret: String?
+    /// A redirect that was refused: its answer, and the origin that it names.
+    struct Refusal {
+        let response: HTTPURLResponse
+        let origin: String
+    }
 
-    init(secret: String?) { self.secret = secret }
+    private let state = Mutex<Refusal?>(nil)
+
+    /// The redirect that the request ended with, if one was refused.
+    var refusal: Refusal? { state.withLock { $0 } }
 
     func urlSession(
         _ session: URLSession,
@@ -174,11 +196,11 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        var request = request
-        if let secret, !secret.isEmpty, Self.origin(request.url) != Self.origin(response.url) {
-            for (name, value) in request.allHTTPHeaderFields ?? [:] where value.contains(secret) {
-                request.setValue(nil, forHTTPHeaderField: name)
-            }
+        let origin = Self.origin(request.url)
+        guard origin == Self.origin(response.url) else {
+            state.withLock { $0 = Refusal(response: response, origin: origin) }
+            completionHandler(nil)
+            return
         }
         // This delegate replaces the method of the session's delegate, which still decides.
         let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
@@ -191,8 +213,11 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
         if decided == nil { completionHandler(request) }
     }
 
-    private static func origin(_ url: URL?) -> [String?] {
-        [url?.scheme?.lowercased(), url?.host()?.lowercased(), url?.port.map(String.init)]
+    /// The scheme, the host, and the port of a URL, such as `https://example.com:443`.
+    private static func origin(_ url: URL?) -> String {
+        let scheme = url?.scheme?.lowercased() ?? ""
+        let port = url?.port ?? (scheme == "https" ? 443 : 80)
+        return "\(scheme)://\(url?.host()?.lowercased() ?? ""):\(port)"
     }
 }
 
