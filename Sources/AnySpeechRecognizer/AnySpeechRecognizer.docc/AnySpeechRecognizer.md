@@ -44,6 +44,9 @@ An unavailable model, missing required assets, and other configuration that a pr
 in its own preparation, such as an out-of-range value, fail when the analyzer prepares the module.
 If you do not call ``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)``,
 the session's first preparation happens at its first buffer.
+An input operation that reads no audio starts no preparation.
+If no preparation has started when it ends, the analyzer still asks the module's model
+whether it is available, and an unavailable model fails the operation and the session.
 Callers who need these errors before any input can call
 ``SpeechAnalyzer-15uy6/prepareToAnalyze(in:)`` first.
 After that, ``SpeechAnalyzer-15uy6/setModules(_:)`` prepares an added module

@@ -13,9 +13,10 @@ import Synchronization
 ///
 /// Keep a reference to an analyzer that reads input by itself.
 /// Releasing it ends the input and closes the modules' results.
-/// Two operations delay the release until they end:
+/// Three operations delay the release until they end:
 /// the preparation of the modules for the first buffer,
-/// and, after the last buffer, the wait until each module has read its input.
+/// after the last buffer, the wait until each module has read its input,
+/// and, after an input without audio, the check that each model is available.
 public final actor SpeechAnalyzer {
     /// Native analysis options: task priority, model retention, and resource limits.
     ///
@@ -701,6 +702,7 @@ public final actor SpeechAnalyzer {
     private func releaseInput() { inputActive = false }
 
     /// Flushes the modules after the last buffer, and waits until they have read their input.
+    /// After an input without audio, checks instead that each model is available.
     private func completeInput(through last: CMTime?) async throws -> CMTime? {
         defer { inputActive = false }
         // Each input operation delivers all of its audio, then ends its native segment.
@@ -720,12 +722,67 @@ public final actor SpeechAnalyzer {
                     branch: slot.input.branch
                 )
             }
+        } else {
+            try await checkAvailabilityWithoutPreparation()
         }
         try checkUsable()
         if state == .analyzing { state = .draining }
         guard let last else { return nil }
         let rate = CMTimeScale(lastInputFormat?.sampleRate ?? 16_000)
         return last - CMTime(value: 1, timescale: rate)
+    }
+
+    /// Checks that each provider module's model is available,
+    /// after an input operation that read no audio.
+    ///
+    /// The first buffer of a session starts the preparation that reports an unavailable model.
+    /// An input without audio starts no preparation, so the session could finish
+    /// without that error. This check reports it before the input operation returns.
+    /// It prepares no executor, and it does not check modules on Apple's native analyzer.
+    /// - Throws: The session's error if the session ends during the check,
+    ///   or the ``SpeechRecognitionError`` for an unavailable model.
+    private func checkAvailabilityWithoutPreparation() async throws {
+        // A session that has ended asks no model.
+        try checkUsable()
+        var checked: Set<ObjectIdentifier> = []
+        // A preparation that has started checks its modules, and each module change
+        // after it checks the modules that it adds, so the check stops for either.
+        // A module change during a query can add a module, which the next pass checks.
+        while !prepared, preparation == nil,
+            let binding = bindings.first(where: { !checked.contains($0.id) })
+        {
+            checked.insert(binding.id)
+            let query = Task { try await Self.checkAvailability(of: binding) }
+            do {
+                // Cancelling the input ends the wait, because cleanup waits for the input.
+                defer { query.cancel() }
+                try await CancellableWait.value(of: query)
+            } catch {
+                // The session can end during the query, and its error comes first.
+                try checkUsable()
+                try Task.checkCancellation()
+                // A module change can remove the module during the query.
+                if bindings.contains(where: { $0.id == binding.id }) { throw error }
+            }
+            try checkUsable()
+        }
+    }
+
+    /// Asks a provider module's model whether analysis of the module's request can start.
+    /// - Throws: The error that preparation throws for an unavailable model.
+    private static func checkAvailability(of binding: ModuleBinding) async throws {
+        switch binding.backend {
+        case .model(let model, let request):
+            if case .unavailable(let reason) = await model.availability(for: request) {
+                throw SpeechRecognitionError.unavailable(reason, modelID: model.modelID)
+            }
+        case .diarization(let member):
+            let model = member.model
+            if case .unavailable(let reason) = await model.availability(for: member.request) {
+                throw SpeechRecognitionError.unavailable(reason, modelID: model.modelID)
+            }
+        case .native: break
+        }
     }
 
     /// Stamps a buffer, prepares modules on first input, and assigns the buffer
