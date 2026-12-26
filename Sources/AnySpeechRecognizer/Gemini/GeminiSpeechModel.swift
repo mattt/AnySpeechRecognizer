@@ -7,8 +7,11 @@ import Speech
 /// `POST {baseURL}/{apiVersion}/interactions`, for `gemini-transcribe-1`.
 ///
 /// This model sends the audio that the analyzer reads to Google.
-/// On the free tier of the Gemini API, Google uses the content to improve its products;
-/// read Google's [terms](https://ai.google.dev/gemini-api/terms)
+/// On the free tier of the Gemini API, Google uses the content to improve its products,
+/// except in the European Economic Area, Switzerland, and the United Kingdom,
+/// where the data terms of the paid tier apply.
+/// An app that you make available to users there must use the paid tier.
+/// Read Google's [terms](https://ai.google.dev/gemini-api/terms)
 /// and [prices](https://ai.google.dev/gemini-api/docs/pricing) before you send audio.
 /// Google stores interactions by default, so each request sets `store` to `false`.
 ///

@@ -585,7 +585,9 @@ which recognizes up to 93 languages.
 > This model sends the audio that the analyzer reads to Google.
 > On the free tier of the Gemini API,
 > Google uses the content to improve its products.
-> Google says that it does not do this on the paid tier.
+> Google says that it does not do this on the paid tier,
+> or on either tier in the European Economic Area, Switzerland, and the United Kingdom.
+> An app that you make available to users there must use the paid tier.
 > Read Google's [terms](https://ai.google.dev/gemini-api/terms)
 > and [prices](https://ai.google.dev/gemini-api/docs/pricing) before you send audio.
 
