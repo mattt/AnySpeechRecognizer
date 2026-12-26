@@ -1016,6 +1016,24 @@ struct OpenAISpeechModelTests: HostedModelTests {
         expectNoSecret(failure)
     }
 
+    /// A percent sign that starts no escape does not hide an encoded key after it.
+    @Test func redactsAnEncodedKeyAfterAPercentSign() async throws {
+        let encoded = Self.secret.replacingOccurrences(of: "-", with: "%2D")
+        let text = "100% used for \(encoded), 5%"
+        let failure = try await failure(
+            from: .http(
+                status: 429,
+                headers: ["X-Encoded": text],
+                body: Data(#"{"error":{"message":"\#(text)"}}"#.utf8)
+            )
+        )
+        #expect(failure.message == nil)
+        #expect(failure.body == nil)
+        #expect(failure.headerFields["X-Encoded"] == nil)
+        let kept = SecretRedactor(secret: Self.secret).text("100% used, 5%2 é%C3")
+        #expect(kept == "100% used, 5%2 é%C3")
+    }
+
     /// The audio does not follow a redirect to another origin.
     @Test func refusesARedirectToAnotherOrigin() async throws {
         let other = StubServer()

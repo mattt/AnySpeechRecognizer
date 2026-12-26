@@ -49,8 +49,27 @@ struct SecretRedactor {
     /// Whether text contains the secret: as it is, percent-decoded,
     /// or with JSON string escapes decoded.
     private func contains(_ secret: String, decoding text: String) -> Bool {
-        text.contains(secret) || (text.removingPercentEncoding?.contains(secret) ?? false)
+        text.contains(secret) || Self.decodingPercents(text).contains(secret)
             || Self.decodingEscapes(text).contains(secret)
+    }
+
+    /// Text with each percent-encoded byte, such as `%2D`, replaced by the byte.
+    /// A percent sign that two hexadecimal digits do not follow stays as it is,
+    /// so that it does not hide an encoded secret elsewhere in the text.
+    private static func decodingPercents(_ text: String) -> String {
+        guard text.contains("%") else { return text }
+        var bytes = Array(text.utf8)[...]
+        var decoded: [UInt8] = []
+        while let byte = bytes.popFirst() {
+            let digits = bytes.prefix(2).compactMap { Character(Unicode.Scalar($0)).hexDigitValue }
+            if byte == UInt8(ascii: "%"), digits.count == 2 {
+                decoded.append(UInt8(digits[0] * 16 + digits[1]))
+                bytes.removeFirst(2)
+            } else {
+                decoded.append(byte)
+            }
+        }
+        return String(decoding: decoded, as: UTF8.self)
     }
 
     /// Text with each JSON string escape, such as `\u002d` or `\/`, replaced by its character.
