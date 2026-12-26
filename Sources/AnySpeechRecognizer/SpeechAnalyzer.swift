@@ -858,6 +858,8 @@ public final actor SpeechAnalyzer {
             if let preparation { try await settle(preparation) }
         }
         if !prepared {
+            // An input operation can still wait for its first buffer.
+            input.withLock { $0 }?.cancel()
             for binding in bindings { binding.finish(nil, false) }
             state = .finished
             // A finalization that waits for the first input cannot complete.
