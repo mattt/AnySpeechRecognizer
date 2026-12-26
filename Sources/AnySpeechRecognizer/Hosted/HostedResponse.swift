@@ -29,7 +29,10 @@ struct HostedResponse {
         let response: URLResponse
         do {
             let bytes: URLSession.AsyncBytes
-            (bytes, response) = try await session.bytes(for: request)
+            (bytes, response) = try await session.bytes(
+                for: request,
+                delegate: RedirectDelegate(secret: secret)
+            )
             data = try await read(bytes, expectedLength: response.expectedContentLength)
         } catch {
             if Task.isCancelled { throw CancellationError() }
@@ -152,6 +155,44 @@ struct HostedResponse {
         let start = String(String(decoding: cleared, as: UTF8.self).prefix(500))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (start.isEmpty ? nil : start, nil)
+    }
+}
+
+/// Keeps the secret from another origin that a server redirects a request to.
+///
+/// `URLSession` removes the `Authorization` header from such a request,
+/// but not another header, such as `x-goog-api-key`.
+private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
+    let secret: String?
+
+    init(secret: String?) { self.secret = secret }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        var request = request
+        if let secret, !secret.isEmpty, Self.origin(request.url) != Self.origin(response.url) {
+            for (name, value) in request.allHTTPHeaderFields ?? [:] where value.contains(secret) {
+                request.setValue(nil, forHTTPHeaderField: name)
+            }
+        }
+        // This delegate replaces the method of the session's delegate, which still decides.
+        let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: completionHandler
+        )
+        if decided == nil { completionHandler(request) }
+    }
+
+    private static func origin(_ url: URL?) -> [String?] {
+        [url?.scheme?.lowercased(), url?.host()?.lowercased(), url?.port.map(String.init)]
     }
 }
 

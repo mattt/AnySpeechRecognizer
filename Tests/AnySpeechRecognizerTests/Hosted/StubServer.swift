@@ -30,6 +30,8 @@ final class StubServer: Sendable {
         case http(status: Int, headers: [String: String], body: Data)
         /// A failure on the way, such as a dropped connection.
         case failure(URLError.Code)
+        /// A 307 redirect of the same request to another URL.
+        case redirect(URL)
         /// No answer until ``StubServer/release(_:)`` or until the request is stopped.
         case hold
         /// The start of an HTTP response whose body never ends:
@@ -162,7 +164,7 @@ final class StubServerProtocol: URLProtocol, @unchecked Sendable {
             )!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: body)
-        case .http, .failure: respond(response)
+        case .http, .failure, .redirect: respond(response)
         }
     }
 
@@ -186,6 +188,16 @@ final class StubServerProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         case .failure(let code):
             client?.urlProtocol(self, didFailWithError: URLError(code))
+        case .redirect(let url):
+            var redirected = request
+            redirected.url = url
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 307,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Location": url.absoluteString]
+            )!
+            client?.urlProtocol(self, wasRedirectedTo: redirected, redirectResponse: response)
         case .hold, .unfinished:
             break
         }

@@ -104,6 +104,20 @@ struct GeminiSpeechModelTests: HostedModelTests {
         )
     }
 
+    /// The key follows a redirect on the same host, but not one to another host.
+    @Test func keepsTheKeyFromAnotherHost() async throws {
+        let other = server("Hello.")
+        let server = server()
+        server.enqueue(.redirect(URL(string: "https://\(server.host)/moved")!))
+        server.enqueue(.redirect(URL(string: "https://\(other.host)/v1beta/interactions")!))
+        _ = try await transcribe(model(server), [input(frames: 16_000)])
+        #expect(server.requests.map { $0.headers["x-goog-api-key"] } == [Self.key, Self.key])
+        #expect(other.requests.count == 1)
+        let request = try #require(other.requests.first)
+        #expect(request.headers["x-goog-api-key"] == nil)
+        #expect(!request.headers.values.contains { $0.contains(Self.key) })
+    }
+
     @Test func sendsNoKeyHeaderForAnEmptyKey() async throws {
         let server = server("Hello.")
         _ = try await transcribe(model(server, apiKey: ""), [input(frames: 16_000)])
