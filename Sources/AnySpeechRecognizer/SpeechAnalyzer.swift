@@ -618,19 +618,30 @@ public final actor SpeechAnalyzer {
         } catch {
             if let failure { throw failure }
             if state == .cancelled || Task.isCancelled { throw CancellationError() }
-            // Finishing after a time ends the modules' input under this operation.
-            // That ends the operation, but it is not a session failure.
-            if finishing, error is CancellationError,
-                slots.contains(where: { $0.input.branch.isFinished })
-            {
-                throw error
-            }
+            if error is CancellationError, isFinishEndingInput { throw error }
             throw fail(error)
         }
     }
 
+    /// Whether finishing after a time has ended the modules' input under an input operation.
+    /// That ends the operation with a `CancellationError`, but it is not a session failure.
+    private var isFinishEndingInput: Bool {
+        finishing && slots.contains { $0.input.branch.isFinished }
+    }
+
+    /// Records a `CancellationError` that an input sequence threw as the session's failure,
+    /// unless a finish has ended the input of every module and needs no more of it.
+    private func recordCancellation(_ error: CancellationError) {
+        if finishing, !slots.isEmpty, slots.allSatisfy({ $0.input.branch.isFinished }) { return }
+        fail(error)
+    }
+
     /// Reads one source, and records its failure before the input's task ends,
     /// so that no finish that waits for the task, or starts after it, can miss the failure.
+    ///
+    /// A `CancellationError` is a failure only when the input sequence throws it.
+    /// The end of the session, a finish, and the release of the analyzer
+    /// end the input with the same error.
     /// - Parameters:
     ///   - source: The input.
     ///   - cancelled: Whether the caller of an input operation cancelled it.
@@ -643,6 +654,9 @@ public final actor SpeechAnalyzer {
     ) async throws -> CMTime? {
         do {
             return try await read(source, for: owner)
+        } catch let cancellation as SourceCancellation {
+            if !cancelled() { await owner()?.recordCancellation(cancellation.error) }
+            throw cancellation.error
         } catch {
             if !(error is CancellationError), !cancelled() { _ = await owner()?.fail(error) }
             throw error
@@ -1246,13 +1260,24 @@ enum InputIterator {
     mutating func next() async throws -> (AVAudioPCMBuffer, CMTime?)? {
         switch self {
         case .sequence(let iterator):
-            let input = try await iterator.next()
+            let input: AnalyzerInput?
+            do {
+                input = try await iterator.next()
+            } catch let error as CancellationError {
+                throw SourceCancellation(error: error)
+            }
             guard let input else { return nil }
             return (input.buffer, input.bufferStartTime)
         case .file(let source, let base, let start):
             return try source.read(base: base, start: start)
         }
     }
+}
+
+/// A `CancellationError` that an input sequence threw,
+/// marked to tell it from the one that the end of the session throws.
+private struct SourceCancellation: Error {
+    let error: CancellationError
 }
 
 /// A type-erased native input sequence.
