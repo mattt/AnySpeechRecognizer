@@ -967,7 +967,7 @@ and sends none when the variable is not set.
 It asks for plain text (`json`) unless `--word-times` asks for `verbose_json`
 with word times, which not every model supports.
 Speaker turns from `transcribe --diarize` need word times,
-so that command requires `--word-times` with `--backend openai`
+so that command requires `--word-times` with `--backend openai` or `gemini`
 unless `--json` writes speaker segments and results separately.
 With `--live`, it reads the file in 100 ms blocks
 and gives final results, one per segment:
@@ -975,6 +975,15 @@ and gives final results, one per segment:
 ```console
 $ swift run hear transcribe recording.wav --backend openai \
     --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en --word-times
+```
+
+`--backend gemini` sends the audio to Google's Gemini API
+and reads the API key from the `GEMINI_API_KEY` environment variable.
+Its `--model` defaults to `gemini-transcribe-1`,
+and it takes `--locale`, `--word-times`, and `--live` as `--backend openai` does:
+
+```console
+$ swift run hear transcribe recording.wav --backend gemini --locale en-US --word-times
 ```
 
 `prepare` is the only command that downloads;

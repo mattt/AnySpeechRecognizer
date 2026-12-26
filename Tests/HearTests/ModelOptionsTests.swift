@@ -1,4 +1,5 @@
 import AnySpeechRecognizer
+import Foundation
 import Testing
 
 @testable import hear
@@ -54,6 +55,36 @@ struct ModelOptionsTests {
         let plain = try Transcribe.parse(openai)
         #expect(plain.model.attributeOptions(for: plain.model.model()).isEmpty)
         _ = try Transcribe.parse(["recording.wav", "--backend", "cohere", "--diarize"])
+    }
+
+    /// `--backend gemini` has a default model, and otherwise takes the options of `openai`.
+    @Test func selectsGemini() throws {
+        let (options, results) = try parse(["--backend", "gemini", "--live"])
+        let model = try #require(options.model() as? GeminiSpeechModel)
+        #expect(model.model == "gemini-transcribe-1")
+        #expect(model.baseURL.host() == "generativelanguage.googleapis.com")
+        #expect(model.language == nil)
+        #expect(options.attributeOptions(for: model).isEmpty)
+        #expect(options.reportingOptions(results).isEmpty)
+
+        let (custom, _) = try parse([
+            "--backend", "gemini", "--model", "m", "--base-url", "http://127.0.0.1:8080",
+            "--locale", "de-DE", "--word-times",
+        ])
+        let customModel = try #require(custom.model() as? GeminiSpeechModel)
+        #expect(customModel.model == "m")
+        #expect(customModel.baseURL.host() == "127.0.0.1")
+        #expect(customModel.language == Locale.Language(identifier: "de-DE"))
+        #expect(custom.attributeOptions(for: customModel) == [.audioTimeRange])
+
+        for arguments in [["--model", ""], ["--version", "1"], ["--base-url", "/v1"]] {
+            #expect(throws: (any Error).self) {
+                try ModelOptions.parse(["--backend", "gemini"] + arguments)
+            }
+        }
+        let gemini = ["recording.wav", "--backend", "gemini", "--diarize"]
+        #expect(throws: (any Error).self) { try Transcribe.parse(gemini) }
+        _ = try Transcribe.parse(gemini + ["--word-times"])
     }
 
     /// `--diarizer-compute-units` accepts Core ML's case names and passes the units to the model.
