@@ -45,6 +45,8 @@ import Speech
 /// With more, preparation fails before the model processes audio,
 /// and ``SpeechAnalyzer-15uy6/setContext(_:)`` throws
 /// and later requests keep the strings that they had.
+/// The analyzer still keeps the context that failed for modules that it prepares later,
+/// so set a valid context before you change its modules.
 ///
 /// The model has no assets, and checks of its availability make no network request.
 /// A server that cannot be reached, or that answers with an error status,
@@ -165,16 +167,15 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
 
     /// The BCP-47 code to send, such as `en-US`, or `nil` to let the server detect the language.
     ///
-    /// `Locale.Language` reports a likely script that its identifier did not name,
-    /// so the code has a script only when the rest of the code implies another one,
-    /// or for Chinese, whose codes in Google's list name it.
+    /// `Locale.Language` reports a likely script when its identifier named none,
+    /// so the code has a script only when the language differs from the one without it.
     var languageCode: String? {
         guard let language, let code = language.languageCode?.identifier else { return nil }
         let region = language.region.map { "-\($0.identifier)" } ?? ""
-        guard let script = language.script else { return code + region }
-        let isImplied = Locale.Language(identifier: code + region).script == script
-        let isChinese = ["zh", "cmn", "yue"].contains(code)
-        return isImplied && !isChinese ? code + region : "\(code)-\(script.identifier)\(region)"
+        guard let script = language.script?.identifier,
+            language != Locale.Language(identifier: code + region)
+        else { return code + region }
+        return "\(code)-\(script)\(region)"
     }
 
     /// Why the options cannot be used, or `nil` when they can.

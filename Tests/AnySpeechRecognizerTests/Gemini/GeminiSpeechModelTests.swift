@@ -125,12 +125,12 @@ struct GeminiSpeechModelTests: HostedModelTests {
         #expect(request.headers["x-goog-api-key"] == nil)
     }
 
-    /// The language is sent as a BCP-47 code, with a script only when it is not implied
-    /// or when Google's list of languages names it.
+    /// The language is sent as a BCP-47 code, with a script only when the caller named one.
     @Test(arguments: [
         ("de", "de"), ("en-US", "en-US"), ("en_US", "en-US"), ("es-419", "es-419"),
         ("ja-JP", "ja-JP"), ("sd-Arab-IN", "sd-Arab-IN"), ("sr-Latn-RS", "sr-Latn-RS"),
         ("cmn-Hans-CN", "cmn-Hans-CN"), ("yue-Hant-HK", "yue-Hant-HK"), ("ceb", "ceb"),
+        ("pa-Guru-IN", "pa-Guru-IN"), ("pa-IN", "pa-IN"), ("zh", "zh"), ("yue-HK", "yue-HK"),
     ])
     func sendsTheLanguageCode(identifier: String, code: String) async throws {
         let server = server("Hello.")
