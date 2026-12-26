@@ -983,6 +983,7 @@ It asks for plain text (`json`) unless `--word-times` asks for `verbose_json`
 with word times, which not every model supports.
 Speaker turns from `transcribe --diarize` need word times,
 so that command requires `--word-times` with `--backend openai` or `gemini`
+and does not accept `--backend qwen`,
 unless `--json` writes speaker segments and results separately.
 With `--live`, it reads the file in 100 ms blocks
 and gives final results, one per segment:

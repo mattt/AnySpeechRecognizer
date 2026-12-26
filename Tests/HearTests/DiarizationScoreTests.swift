@@ -26,6 +26,29 @@ struct DiarizationScoreTests {
         #expect(try RTTM.read(url.path).map(\.speaker) == ["A", "B"])
     }
 
+    /// A time that cannot be scored fails when the file is read, before the analysis.
+    @Test(arguments: ["inf 1", "0 inf", "nan 1", "0 nan", "1e300 1", "0 1e9", "-1e300 1", "1 -1"])
+    func rejectsTimesThatCannotBeScored(times: String) throws {
+        let url = try writeReference("SPEAKER recording 1 \(times) <NA> <NA> A <NA> <NA>")
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(throws: CLIError.self) { try RTTM.read(url.path) }
+    }
+
+    @Test func rejectsACollarThatCannotBeScored() throws {
+        func parse(_ collar: String) throws {
+            _ = try Evaluate.parse([
+                "meeting.wav", "--backend", "parakeet", "--diarize", "--rttm", "meeting.rttm",
+                "--collar=\(collar)",
+            ])
+        }
+        for collar in ["inf", "nan", "1e300", "-1"] {
+            #expect(throws: (any Error).self, "\(collar)") { try parse(collar) }
+        }
+        for collar in ["0", "0.25", "3600"] {
+            #expect(throws: Never.self, "\(collar)") { try parse(collar) }
+        }
+    }
+
     private func writeReference(_ contents: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(UUID().uuidString).rttm")

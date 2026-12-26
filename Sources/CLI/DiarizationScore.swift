@@ -10,6 +10,10 @@ enum RTTM {
         let end: Double
     }
 
+    /// The latest time and the longest duration that a line can have: one week.
+    /// Scoring uses memory for each 10 ms frame up to the last time.
+    static let maximumSeconds = 604_800.0
+
     /// Reads `SPEAKER` lines: `SPEAKER <file> <channel> <start> <duration> ... <speaker> ...`.
     static func read(_ path: String) throws -> [Segment] {
         var recordingID: String?
@@ -18,7 +22,8 @@ enum RTTM {
                 let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
                 guard fields.first == "SPEAKER" else { return nil }
                 guard fields.count >= 8, let start = Double(fields[3]),
-                    let duration = Double(fields[4])
+                    let duration = Double(fields[4]),
+                    abs(start) <= maximumSeconds, (0 ... maximumSeconds).contains(duration)
                 else { throw CLIError("Malformed RTTM line: \(line)") }
                 if let recordingID, recordingID != fields[1] {
                     throw CLIError(
@@ -65,11 +70,15 @@ struct DiarizationScore: Encodable {
             hypothesis.map(\.range.end.seconds).max() ?? 0
         )
         let frames = Int((end / Self.frameSeconds).rounded(.up)) + 1
+        /// The frame at a time, from 0 through `frames`.
+        func frame(at seconds: Double) -> Int {
+            Int(min(max((seconds / Self.frameSeconds).rounded(), 0), Double(frames)))
+        }
         func activity(_ intervals: [(Int, Double, Double)], speakers: Int) -> [[Bool]] {
             var active = Array(repeating: [Bool](repeating: false, count: frames), count: speakers)
             for (speaker, start, stop) in intervals {
-                let first = max(0, Int((start / Self.frameSeconds).rounded()))
-                let last = min(frames, Int((stop / Self.frameSeconds).rounded()))
+                let first = frame(at: start)
+                let last = frame(at: stop)
                 for frame in first ..< max(first, last) { active[speaker][frame] = true }
             }
             return active
@@ -94,8 +103,8 @@ struct DiarizationScore: Encodable {
         var unscored = [Bool](repeating: false, count: frames)
         for segment in reference {
             for boundary in [segment.start, segment.end] {
-                let first = max(0, Int(((boundary - collar) / Self.frameSeconds).rounded()))
-                let last = min(frames, Int(((boundary + collar) / Self.frameSeconds).rounded()))
+                let first = frame(at: boundary - collar)
+                let last = frame(at: boundary + collar)
                 for frame in first ..< max(first, last) { unscored[frame] = true }
             }
         }
