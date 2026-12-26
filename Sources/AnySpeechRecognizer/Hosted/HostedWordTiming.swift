@@ -46,6 +46,7 @@ enum HostedWordTiming {
     /// A word with a place, in UTF-8 bytes, matches the text there, whatever its spelling.
     /// A place that is outside the text, divides a character,
     /// or starts before the end of the last match is not used.
+    /// A word without a usable place is found before the next later word that has one.
     static func matches(
         of words: [String],
         places: [Range<Int>?] = [],
@@ -53,10 +54,9 @@ enum HostedWordTiming {
     ) -> [Range<String.Index>?] {
         var cursor = text.startIndex
         var misses = 0
+        let placed = places.map { $0.flatMap { range(at: $0, in: text) } }
         return words.enumerated().map { index, word in
-            if index < places.count, let place = places[index],
-                let match = range(at: place, in: text), match.lowerBound >= cursor
-            {
+            if index < placed.count, let match = placed[index], match.lowerBound >= cursor {
                 cursor = match.upperBound
                 misses = 0
                 return match
@@ -65,10 +65,13 @@ enum HostedWordTiming {
             guard !word.isEmpty else { return nil }
             let skippable = maximumSkippedWords + 2 * misses
             var start = cursor
+            let next = placed.dropFirst(index + 1).lazy.compactMap { $0?.lowerBound }
+                .first { $0 >= cursor }
+            let end = next ?? text.endIndex
             while let match = text.range(
                 of: word,
                 options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-                range: start ..< text.endIndex
+                range: start ..< end
             ) {
                 guard wordCount(text[cursor ..< match.lowerBound]) <= skippable else { break }
                 if isBoundary(in: text, at: match.lowerBound),

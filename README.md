@@ -612,7 +612,7 @@ The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for wor
 It does not ask for Google's speaker labels;
 use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
 
-Segments, results, word matching, finalization, and the handling of the key in errors
+Segments, results, finalization, and the handling of the key in errors
 are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
 These points are different:
 
@@ -621,6 +621,10 @@ These points are different:
   and longer segments need fewer requests.
   For long segments, pass a `session` whose `timeoutIntervalForRequest` is longer
   than the default of 60 seconds.
+- Each word's time goes on the text at the byte indices that Google sends,
+  whatever the word's spelling, so "ten" gives "10" a time.
+  A word without usable indices is matched by its spelling,
+  as for `OpenAISpeechModel`.
 - The analysis context's contextual strings become the request's `custom_vocabulary`,
   which takes up to 1,000 terms.
   With more, preparation or `setContext(_:)`

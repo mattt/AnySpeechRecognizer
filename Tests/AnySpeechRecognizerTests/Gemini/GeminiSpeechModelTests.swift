@@ -312,6 +312,17 @@ struct GeminiSpeechModelTests: HostedModelTests {
                 block("go 10 go", word("ten", 2, indices(3, 5)), word("go", 3, indices(6, 8)))
             ) == ["2 go 0.1", "8 10 0.2", "11 go 0.3"]
         )
+        // A word without usable indices does not take the place of a later word that has them.
+        #expect(
+            try await timed(
+                block(
+                    "2 to two",
+                    word("two", 1, #", "end_index": 1"#),
+                    word("to", 3, indices(2, 4)),
+                    word("two", 5, indices(5, 8))
+                )
+            ) == ["2 to 0.3", "5 two 0.5"]
+        )
         // Indices outside the text, inside a character, or in the wrong order are not used.
         #expect(
             try await timed(
