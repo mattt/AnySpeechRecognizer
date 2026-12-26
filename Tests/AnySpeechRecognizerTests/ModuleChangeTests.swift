@@ -385,3 +385,48 @@ func aRejectedChangeClaimsNoModule(rejection: ModuleRejection, prepared: Bool) a
     #expect(await added.prepareCount == 0)
     #expect(await removed.cancelCount == 1)
 }
+
+/// A native engine without a module, as after the removal of the last Apple-backed module,
+/// has no results to finalize. It answers a finalization and a finish through the end of input
+/// without Speech's analyzer, whose finalization does not return without a module.
+/// The engine holds an analyzer of Speech that has no module, which needs no assets.
+@Test(.enabled(if: SpeechTranscriber.isAvailable), .timeLimit(.minutes(1)))
+func aNativeEngineWithoutModulesFinalizesWithoutSpeech() async throws {
+    let engine = NativeEngine(
+        members: [],
+        options: nil,
+        events: .init(fail: { _ in }, volatileRangeChanged: { _, _ in })
+    )
+    let format = AudioFormats.monoFloat16k
+    try await engine.prepare(format: format, context: AnalysisContext())
+    // These stand for Speech's finalization, which does not return without a module.
+    let entered = Gate()
+    let release = Gate()
+    await engine.use(
+        finalize: { _, _ in
+            await entered.open()
+            await release.wait()
+        },
+        finishThroughEndOfInput: { _ in
+            await entered.open()
+            await release.wait()
+        }
+    )
+    let branch = AudioBranch(format: format)
+    let run = Task<Void, Never> { _ = try? await engine.run(branch) }
+    let end = CMTime(value: 16_000, timescale: 16_000)
+    let finalization = await finishing(within: .seconds(5)) {
+        try await engine.finalize(through: end, branch: branch)
+    }
+    #expect(finalization != nil)
+    let finish = await finishing(within: .seconds(5)) {
+        try await engine.finishThroughEndOfInput(end: end, branch: branch, run: run)
+    }
+    #expect(finish != nil)
+    #expect(await !entered.isOpen)
+    #expect(await engine.closed)
+    // A call that did not return ends here, so that the test leaves no task behind.
+    await release.open()
+    await engine.cancel(error: nil)
+    await run.value
+}

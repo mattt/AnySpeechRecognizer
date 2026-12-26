@@ -736,6 +736,71 @@ struct AppleIntegration {
         #expect(await analyzer.state == .finished)
     }
 
+    /// Ways to finish a session after its last input.
+    enum Finish: CaseIterable, Sendable { case throughEndOfInput, throughTime }
+
+    /// After the last Apple-backed module is removed during live input,
+    /// both finalizing finishes end the session with the other module's results.
+    @Test(.timeLimit(.minutes(1)), arguments: Finish.allCases, [false, true])
+    func aFinishAfterTheLastAppleModuleIsRemovedDoesNotStall(
+        finish: Finish,
+        audioFollows: Bool
+    ) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let executor = FakeExecutor(snapshots: [snapshot("Kept.")])
+        let kept = SpeechTranscriber(model: FakeModel(executor: executor))
+        let blocks = try liveBlocks(url, seconds: 0.1)
+        let half = blocks.count / 2
+        let analyzer = SpeechAnalyzer(modules: [apple, kept])
+        let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+        try await analyzer.start(inputSequence: stream)
+        for block in blocks[..<half] { continuation.yield(block) }
+        await eventually { await !executor.pulled.isEmpty }
+        try await completing { try await analyzer.setModules([kept]) }
+        if audioFollows { for block in blocks[half...] { continuation.yield(block) } }
+        continuation.finish()
+        let last = audioFollows ? blocks[blocks.count - 1] : blocks[half - 1]
+        let end = last.bufferStartTime!
+        do {
+            switch finish {
+            case .throughEndOfInput:
+                try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+            case .throughTime:
+                try await completing { try await analyzer.finalizeAndFinish(through: end) }
+            }
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+        #expect(await analyzer.state == .finished)
+        #expect(texts(try await completing { try await collect(kept) }) == ["Kept."])
+    }
+
+    /// A finalization that waits in Speech ends when the last Apple-backed module is removed,
+    /// and then waits only for the module that remains.
+    @Test(.timeLimit(.minutes(1)))
+    func removingTheLastAppleModuleEndsItsPendingFinalization() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let executor = FakeExecutor()
+        let kept = SpeechTranscriber(model: FakeModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [apple, kept])
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 32_000))
+        await eventually { await !executor.pulled.isEmpty }
+        let native = try #require(await analyzer.native)
+        let finalization = Task { try await analyzer.finalize(through: seconds(3)) }
+        await eventually { await native.lastSpeechCall != nil }
+        try await completing { try await analyzer.setModules([kept]) }
+        #expect(await executor.finalizeTimes.isEmpty)
+        continuation.yield(input(frames: 32_000))
+        try await completing { try await finalization.value }
+        #expect(await executor.finalizeTimes == [seconds(3)])
+        continuation.finish()
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        #expect(await analyzer.state == .finished)
+    }
+
     @Test func assetStatusCoversNativeModules() async throws {
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         let detector = SpeechDetector()

@@ -1049,10 +1049,11 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
-- After you remove the last Apple-backed module during live input,
+- If you remove the last Apple-backed module during live input
+  and add another Apple-backed module after the last audio has arrived,
   `finalize(through:)`, `finalizeAndFinish(through:)`,
   and `finalizeAndFinishThroughEndOfInput()` wait until you cancel the session.
-  To avoid this, add another Apple-backed module before the last audio arrives.
+  To avoid this, add the module before the last audio arrives.
   `finish(after:)` returns, but it does not finalize the other modules.
 - An interrupted download keeps the files that finished,
   but a partial file starts over

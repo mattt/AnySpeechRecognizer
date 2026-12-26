@@ -329,6 +329,8 @@ actor NativeEngine: AnalysisEngine {
     /// The waits for Speech's finalizations and finishes, which end when the engine is cancelled.
     private var speechWaits: [Int: Task<Void, any Error>] = [:]
     private var speechWaitCount = 0
+    /// The waits in `speechWaits` that end without an error when the last module is removed.
+    private var finalizationWaits: Set<Int> = []
     /// The last call to Speech's analyzer, for tests.
     private(set) var lastSpeechCall: Task<Void, any Error>?
 
@@ -453,8 +455,10 @@ actor NativeEngine: AnalysisEngine {
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         // Speech answers a request for results that a finish has already finalized.
         guard let analyzer, !cancelled else { throw CancellationError() }
+        // Speech's analyzer does not answer without a module, and has no results to finalize.
+        guard !members.isEmpty else { return }
         let finalizeSpeech = finalizeSpeech
-        try await callSpeech { try await finalizeSpeech(analyzer, time) }
+        try await callSpeech(finalizing: true) { try await finalizeSpeech(analyzer, time) }
     }
 
     /// Calls Speech's analyzer.
@@ -463,7 +467,12 @@ actor NativeEngine: AnalysisEngine {
     /// so the wait ends when the caller or the session is cancelled, or the session fails.
     /// The call then reports a later failure, other than `CancellationError`,
     /// to the session itself.
-    private func callSpeech(_ body: @escaping @Sendable () async throws -> Void) async throws {
+    /// - Parameter finalizing: Whether the call only finalizes results,
+    ///   so that the wait also ends, without an error, when no module remains.
+    private func callSpeech(
+        finalizing: Bool = false,
+        _ body: @escaping @Sendable () async throws -> Void
+    ) async throws {
         guard !cancelled else { throw CancellationError() }
         try Task.checkCancellation()
         let events = events
@@ -476,8 +485,25 @@ actor NativeEngine: AnalysisEngine {
         speechWaitCount += 1
         let id = speechWaitCount
         speechWaits[id] = wait
-        defer { speechWaits[id] = nil }
-        try await FinalizationQueue.wait(for: wait)
+        if finalizing { finalizationWaits.insert(id) }
+        defer {
+            speechWaits[id] = nil
+            finalizationWaits.remove(id)
+        }
+        do {
+            try await FinalizationQueue.wait(for: wait)
+        } catch is CancellationError where finalizing && !finalizationWaits.contains(id) {
+            // The removal of the last module ended the wait.
+            guard !cancelled else { throw CancellationError() }
+            try Task.checkCancellation()
+        }
+    }
+
+    /// Ends the waits for Speech's finalizations, which Speech does not answer without a module.
+    private func endFinalizationWaits() {
+        let ids = finalizationWaits
+        finalizationWaits.removeAll()
+        for id in ids { speechWaits[id]?.cancel() }
     }
 
     func cancelAnalysis(before time: CMTime) async {
@@ -514,6 +540,7 @@ actor NativeEngine: AnalysisEngine {
         // and a later module can then have the same identifier.
         if !closed {
             members = newMembers
+            if members.isEmpty { endFinalizationWaits() }
             if analyzer != nil {
                 for (binding, member) in added { startForwarding(binding, member) }
             }
@@ -532,9 +559,10 @@ actor NativeEngine: AnalysisEngine {
     {
         branch.finish()
         await run.value
-        if let analyzer {
+        // Speech's analyzer does not answer without a module, and has no results to finalize.
+        if let analyzer, !members.isEmpty {
             let finish = finishSpeechThroughEndOfInput
-            try await callSpeech { try await finish(analyzer) }
+            try await callSpeech(finalizing: true) { try await finish(analyzer) }
         }
         await settle()
     }
