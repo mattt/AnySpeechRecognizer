@@ -732,6 +732,7 @@ public final actor SpeechAnalyzer {
                 }
             }
         } else {
+            for slot in slots { slot.input.branch.sendBoundary() }
             try await checkAvailabilityWithoutPreparation()
         }
         try checkUsable()

@@ -801,6 +801,26 @@ struct AppleIntegration {
         #expect(await analyzer.state == .finished)
     }
 
+    /// A prepared session whose input ends without audio finishes, as Speech's analyzer does.
+    @Test(.timeLimit(.minutes(1)), arguments: [[], [0]])
+    func aPreparedSessionFinishesAfterEmptyInput(buffers: [Int]) async throws {
+        let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let (stream, continuation) = liveInput()
+        for frames in buffers { continuation.yield(input(frames: frames)) }
+        continuation.finish()
+        do {
+            _ = try await completing { try await analyzer.analyzeSequence(stream) }
+            try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+        #expect(await analyzer.state == .finished)
+        #expect(try await completing { try await collect(transcriber) }.isEmpty)
+    }
+
     @Test func assetStatusCoversNativeModules() async throws {
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         let detector = SpeechDetector()
