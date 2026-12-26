@@ -71,7 +71,7 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
         -> SpeechRecognitionAvailability
     {
         guard Speech.SpeechTranscriber.isAvailable else { return .unavailable(.unsupportedHardware) }
-        guard let supported = await native.supportedLocale(locale) else {
+        guard let supported = await native.supportedLocale(locale, request) else {
             return .unavailable(.unsupportedLanguage)
         }
         let status = await native.status([nativeModule(for: request)])
@@ -117,7 +117,11 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
     }
 
     public func diagnostics() async -> SpeechRecognitionDiagnostics {
-        let effective = await native.supportedLocale(locale)
+        // A locale that Speech supports only for dictation still has an effective locale.
+        var effective = await native.supportedLocale(locale, .transcription(.init()))
+        if effective == nil {
+            effective = await native.supportedLocale(locale, .dictation(.init()))
+        }
         return .init(
             provider: "Apple Speech",
             modelID: modelID,
@@ -132,8 +136,9 @@ public struct SystemSpeechModel: SpeechRecognitionModel {
 /// The native locale and asset inventory queries that ``SystemSpeechModel`` makes.
 /// Tests replace them to record the native modules without asking Speech.
 struct NativeSpeechQueries: Sendable {
-    /// Returns the supported transcription locale that is equivalent to a locale, if any.
-    let supportedLocale: @Sendable (Locale) async -> Locale?
+    /// Returns the locale that a request's kind of module supports
+    /// and that is equivalent to a locale, if any.
+    let supportedLocale: @Sendable (Locale, SpeechRecognitionRequest) async -> Locale?
     /// Reports the combined status of native modules without downloading.
     let status: @Sendable ([any Speech.SpeechModule]) async -> Speech.AssetInventory.Status
     /// Returns the locales whose assets for a request's kind of module are on the device.
@@ -143,7 +148,14 @@ struct NativeSpeechQueries: Sendable {
 
     /// Apple's Speech framework.
     static let speech = NativeSpeechQueries(
-        supportedLocale: { await Speech.SpeechTranscriber.supportedLocale(equivalentTo: $0) },
+        supportedLocale: { locale, request in
+            switch request {
+            case .transcription:
+                await Speech.SpeechTranscriber.supportedLocale(equivalentTo: locale)
+            case .dictation:
+                await Speech.DictationTranscriber.supportedLocale(equivalentTo: locale)
+            }
+        },
         status: { await Speech.AssetInventory.status(forModules: $0) },
         installedLocales: { request in
             switch request {
