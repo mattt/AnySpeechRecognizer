@@ -104,6 +104,49 @@ struct GeminiSpeechModelTests: HostedModelTests {
         )
     }
 
+    /// A slow server has five times the longest segment to answer, and at least 60 seconds.
+    @Test(arguments: [(10, 60.001), (60, 300), (1800, 9000)])
+    func waitsLongerForLongerSegments(segment: Int, timeout: Double) async throws {
+        let server = server("Hello.")
+        let options = GeminiSpeechModel.Options(maximumSegmentDuration: .seconds(segment))
+        _ = try await transcribe(model(server, options: options), [input(frames: 16_000)])
+        #expect(server.requests.map(\.timeout) == [timeout])
+    }
+
+    /// The caller's timeout applies, and without one, so does a longer timeout of the session.
+    /// A timeout outside the limits fails before the model sends audio.
+    @Test func usesTheCallersTimeout() async throws {
+        let server = server("Hello.")
+        let short = GeminiSpeechModel.Options(requestTimeout: .seconds(20))
+        _ = try await transcribe(model(server, options: short), [input(frames: 16_000)])
+        #expect(server.requests.map(\.timeout) == [20])
+        // URLSession ignores a request's timeout of exactly 60 seconds.
+        #expect(
+            HostedRequestTimeout.seconds(
+                .seconds(60),
+                maximumSegmentSamples: AudioSegmenter.sampleRate * 60,
+                session: server.session
+            ) == 60.001
+        )
+
+        for timeout in [Duration.zero, .seconds(-1), .seconds(Int64.max)] {
+            let error = await #expect(throws: SpeechRecognitionError.self) {
+                try await transcribe(
+                    model(server, options: .init(requestTimeout: timeout)),
+                    [input(frames: 16_000)]
+                )
+            }
+            #expect(error?.kind == .unsupportedConfiguration)
+        }
+        #expect(server.requests.count == 1)
+
+        let configuration = server.session.configuration
+        configuration.timeoutIntervalForRequest = 900
+        let patient = URLSession(configuration: configuration)
+        let samples = AudioSegmenter.sampleRate * 60
+        #expect(HostedRequestTimeout.seconds(nil, maximumSegmentSamples: samples, session: patient) == 900)
+    }
+
     /// A redirect on the same origin is followed with the whole request.
     /// One to another origin fails, and sends that origin nothing.
     @Test func refusesARedirectToAnotherOrigin() async throws {

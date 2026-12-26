@@ -96,6 +96,19 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         /// before the model processes audio.
         public var maximumSegmentDuration: Duration
 
+        /// How long a request waits while the server sends no data,
+        /// or `nil`, the default, to wait five times ``maximumSegmentDuration``,
+        /// at least 60 seconds,
+        /// or the `timeoutIntervalForRequest` of the model's session when that is longer.
+        /// A shorter `timeoutIntervalForRequest` does not apply;
+        /// set this property to wait less.
+        ///
+        /// A server sends nothing until it has transcribed a segment.
+        /// A request that waits longer fails the session with `URLError.timedOut`.
+        /// A value that is not 1 second to 24 hours fails analysis
+        /// before the model processes audio.
+        public var requestTimeout: Duration?
+
         /// Additional form fields to send with every request,
         /// for parameters that this type does not model, such as vendor-specific options.
         ///
@@ -112,14 +125,18 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         ///   - temperature: The sampling temperature, or `nil` for the server's default.
         ///   - maximumSegmentDuration: The longest segment of audio that one request sends.
         ///   - extraFields: Additional form fields to send with every request.
+        ///   - requestTimeout: How long a request waits while the server sends no data,
+        ///     or `nil` for a time that depends on the longest segment.
         public init(
             temperature: Double? = nil,
             maximumSegmentDuration: Duration = defaultMaximumSegmentDuration,
-            extraFields: [String: String] = [:]
+            extraFields: [String: String] = [:],
+            requestTimeout: Duration? = nil
         ) {
             self.temperature = temperature
             self.maximumSegmentDuration = maximumSegmentDuration
             self.extraFields = extraFields
+            self.requestTimeout = requestTimeout
         }
     }
 
@@ -198,6 +215,9 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         guard Options.supportedSegmentDurations.contains(duration) else {
             return "The longest segment must be 10 to 780 seconds, not \(duration)."
         }
+        if let problem = HostedRequestTimeout.problem(with: options.requestTimeout) {
+            return problem
+        }
         if let temperature = options.temperature,
             !(temperature.isFinite && (0 ... 1).contains(temperature))
         {
@@ -240,7 +260,12 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
             session: session,
             model: model,
             language: languageCode,
-            options: options
+            options: options,
+            timeout: HostedRequestTimeout.seconds(
+                options.requestTimeout,
+                maximumSegmentSamples: maximumSegmentSamples,
+                session: session
+            )
         )
     }
 

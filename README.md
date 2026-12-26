@@ -535,6 +535,12 @@ the model cuts live input only when more than 64 seconds of audio wait.
 Each request also takes time, and the model reads no more input
 until a request that analysis sends is answered,
 so a slow server can delay later results further.
+A request fails the session with `URLError.timedOut`
+when the server sends no data for five times the longest segment,
+which is 5 minutes with the default of 60 seconds, and never less than 60 seconds.
+`Options.requestTimeout` changes this time,
+and a longer `timeoutIntervalForRequest` of the model's `session` also applies.
+A shorter one does not.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
 A cancelled finalization stops waiting, but the request continues,
@@ -619,8 +625,6 @@ These points are different:
 - `Options.maximumSegmentDuration` accepts 10 to 1,800 seconds, and the default is 60.
   Google limits the number of requests per minute and per day,
   and longer segments need fewer requests.
-  For long segments, pass a `session` whose `timeoutIntervalForRequest` is longer
-  than the default of 60 seconds.
 - Each word's time goes on the text at the byte indices that Google sends,
   whatever the word's spelling, so "ten" gives "10" a time.
   A word without usable indices is matched by its spelling,
@@ -999,6 +1003,9 @@ $ swift run hear transcribe recording.wav --backend gemini --locale en-US --word
 
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
+With either backend, `--request-timeout` sets how many seconds a request waits
+for a slow server, in place of the default of 300.
+
 `--live` reads the file in 100 ms blocks with volatile results,
 which `--backend openai` and `gemini` do not give for the transcript,
 and `--diarize` adds a Sortformer diarizer
