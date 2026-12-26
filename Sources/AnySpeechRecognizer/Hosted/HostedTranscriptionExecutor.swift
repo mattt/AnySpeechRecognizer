@@ -4,7 +4,7 @@ import Foundation
 import Speech
 import Synchronization
 
-/// Sends one module's input to an OpenAI-compatible server, one segment per request,
+/// Sends one module's input to a hosted model's server, one segment per request,
 /// and publishes one final result per segment that has text.
 ///
 /// Each segment is removed from the input once and becomes one upload,
@@ -15,7 +15,7 @@ import Synchronization
 /// Only ``cancel()`` cancels uploads.
 /// When an upload fails, analysis throws its error at once, also while it waits for input,
 /// so that the analyzer fails the session without more input or another call.
-actor OpenAIExecutor: SpeechRecognitionExecutor {
+actor HostedTranscriptionExecutor<Model: HostedSpeechModel>: SpeechRecognitionExecutor {
     /// A segment's upload and publication.
     private struct Upload {
         let id: Int
@@ -23,15 +23,15 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         let task: Task<Void, any Error>
     }
 
-    let model: OpenAISpeechModel
-    private let client: OpenAITranscriptionClient
+    let model: Model
+    private let client: Model.Client
     private var results: SpeechRecognitionResultSink?
     /// Input that no upload covers yet.
     private var audio: SegmentedAudio
     /// Whether requests ask for word times.
     private var timesWords = false
-    /// The prompt from the analysis context's contextual strings.
-    private var prompt: String?
+    /// The analysis context's contextual strings, which later requests send.
+    private(set) var contextualStrings: [String] = []
     /// The last character of the latest published text, for spacing between results.
     private var lastCharacter: Character?
     /// Whether the latest response ended with whitespace, which separates it from the next.
@@ -47,7 +47,7 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
     private var failureSignal: FailureSignal?
     private var cancelled = false
 
-    init(model: OpenAISpeechModel) {
+    init(model: Model) {
         self.model = model
         client = model.client
         audio = SegmentedAudio(
@@ -61,13 +61,10 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
     /// The end of the latest appended buffer, for tests.
     var inputEnd: CMTime? { audio.inputEnd }
 
-    /// The prompt of the next request, for tests.
-    var currentPrompt: String? { prompt }
-
     func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
         guard case .transcription(let configuration) = preparation.request else {
             throw SpeechRecognitionError.unsupportedConfiguration(
-                "OpenAISpeechModel does not support DictationTranscriber."
+                "\(Model.self) does not support DictationTranscriber."
             )
         }
         try preparation.request.validate(for: model.capabilities)
@@ -76,28 +73,26 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
             format.commonFormat == .pcmFormatFloat32, !format.isInterleaved
         else {
             throw SpeechRecognitionError.unsupportedConfiguration(
-                "OpenAISpeechModel requires 16 kHz mono Float32 input."
+                "\(Model.self) requires 16 kHz mono Float32 input."
             )
         }
         try model.validateOptions()
         guard !cancelled else { throw CancellationError() }
         timesWords = configuration.attributeOptions.contains(.audioTimeRange)
-        prompt = Self.prompt(from: preparation.context)
+        contextualStrings = Self.contextualStrings(in: preparation.context)
     }
 
-    /// Uses the new contextual strings as the prompt of later requests.
+    /// Uses the new contextual strings in later requests.
     func setContext(_ context: AnalysisContext) async throws {
-        prompt = Self.prompt(from: context)
+        contextualStrings = Self.contextualStrings(in: context)
     }
 
-    /// The contextual strings, in the order of their tags, separated by commas,
-    /// or `nil` when there are none.
-    static func prompt(from context: AnalysisContext) -> String? {
-        let strings = context.contextualStrings
+    /// The contextual strings that are not empty, in the order of their tags.
+    private static func contextualStrings(in context: AnalysisContext) -> [String] {
+        context.contextualStrings
             .sorted { $0.key.rawValue < $1.key.rawValue }
             .flatMap(\.value)
             .filter { !$0.isEmpty }
-        return strings.isEmpty ? nil : strings.joined(separator: ", ")
     }
 
     /// Analysis throws the error of the first upload that fails, when the upload fails,
@@ -202,7 +197,7 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         guard segment.samples.count >= AudioSegmenter.windowSamples else { return }
         let transcription = try await client.transcribe(
             segment.samples,
-            prompt: prompt,
+            contextualStrings: contextualStrings,
             timesWords: timesWords
         )
         guard !cancelled, let results else { throw CancellationError() }
@@ -223,7 +218,7 @@ actor OpenAIExecutor: SpeechRecognitionExecutor {
         lastCharacter = last
         endsWithSeparator = response.last?.isWhitespace == true
         var attributed = AttributedString(separated ? " " : "")
-        attributed += OpenAIWordTiming.attributedText(
+        attributed += HostedWordTiming.attributedText(
             text,
             words: transcription.words ?? [],
             range: segment.range
@@ -301,118 +296,5 @@ final class FailureSignal: Sendable {
             }
         }
         continuation?.resume(throwing: error)
-    }
-}
-
-/// Puts the times of a server's words on the matching runs of its text.
-///
-/// Servers return words without the punctuation of the text,
-/// so each word is found in the text after the previous match.
-enum OpenAIWordTiming {
-    /// How many words of the text a match can skip, such as words that the server
-    /// wrote differently in `text` and in `words`.
-    /// Each word that did not match since the last match allows two more,
-    /// so that matching catches up after a run of words that differ.
-    static let maximumSkippedWords = 3
-
-    /// The text with the time of each word that matches it, on the source timeline.
-    /// A word that does not match keeps its text without a time, and so does a word
-    /// whose time is invalid or starts before the time of the word before it.
-    static func attributedText(
-        _ text: String,
-        words: [OpenAITranscriptionClient.Transcription.Word],
-        range: CMTimeRange
-    ) -> AttributedString {
-        var timed: [(range: Range<String.Index>, time: CMTimeRange)] = []
-        var lastStart = CMTime.zero
-        for (word, match) in zip(words, matches(of: words.map(\.word), in: text)) {
-            guard let match, let time = time(of: word, in: range.duration),
-                time.start >= lastStart
-            else { continue }
-            lastStart = time.start
-            timed.append(
-                (match, CMTimeRange(start: range.start + time.start, end: range.start + time.end))
-            )
-        }
-        return TimedText.attributed(text, words: timed)
-    }
-
-    /// The range of each word in the text, in order, or `nil` for a word that does not match.
-    ///
-    /// A match ignores case, diacritics, and width,
-    /// does not start or end inside a word of a script that separates words with spaces,
-    /// and skips at most ``maximumSkippedWords`` words of the text,
-    /// and two more for each word that did not match since the last match.
-    static func matches(of words: [String], in text: String) -> [Range<String.Index>?] {
-        var cursor = text.startIndex
-        var misses = 0
-        return words.map { word in
-            let word = word.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !word.isEmpty else { return nil }
-            let skippable = maximumSkippedWords + 2 * misses
-            var start = cursor
-            while let match = text.range(
-                of: word,
-                options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
-                range: start ..< text.endIndex
-            ) {
-                guard wordCount(text[cursor ..< match.lowerBound]) <= skippable else { break }
-                if isBoundary(in: text, at: match.lowerBound),
-                    isBoundary(in: text, at: match.upperBound)
-                {
-                    cursor = match.upperBound
-                    misses = 0
-                    return match
-                }
-                start = text.index(after: match.lowerBound)
-            }
-            misses += 1
-            return nil
-        }
-    }
-
-    /// Whether a match can start or end at an index: not between two letters or digits
-    /// unless one of them is in a script that does not separate words with spaces.
-    private static func isBoundary(in text: String, at index: String.Index) -> Bool {
-        guard index > text.startIndex, index < text.endIndex else { return true }
-        let before = text[text.index(before: index)]
-        let after = text[index]
-        guard isWordCharacter(before), isWordCharacter(after) else { return true }
-        return TextSpacing.isUnspaced(before) || TextSpacing.isUnspaced(after)
-    }
-
-    private static func isWordCharacter(_ character: Character) -> Bool {
-        character.isLetter || character.isNumber
-    }
-
-    /// The number of runs of letters and digits.
-    private static func wordCount(_ text: Substring) -> Int {
-        var count = 0
-        var inWord = false
-        for character in text {
-            let isWord = isWordCharacter(character)
-            if isWord, !inWord { count += 1 }
-            inWord = isWord
-        }
-        return count
-    }
-
-    /// A word's time from the segment's start, clamped to the segment,
-    /// or `nil` when its times are missing, are not finite, or end before they start.
-    private static func time(
-        of word: OpenAITranscriptionClient.Transcription.Word,
-        in duration: CMTime
-    ) -> (start: CMTime, end: CMTime)? {
-        guard let start = word.start, let end = word.end, start.isFinite, end.isFinite,
-            end >= start
-        else { return nil }
-        func clamped(_ seconds: Double) -> CMTime {
-            let time = CMTime(
-                seconds: seconds,
-                preferredTimescale: CMTimeScale(AudioSegmenter.sampleRate)
-            )
-            return min(max(time, .zero), duration)
-        }
-        return (clamped(start), clamped(end))
     }
 }

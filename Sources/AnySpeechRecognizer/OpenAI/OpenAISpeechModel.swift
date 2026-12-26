@@ -67,7 +67,7 @@ import Speech
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
 ///   with the Speech framework.
-public struct OpenAISpeechModel: SpeechRecognitionModel {
+public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     /// The default base URL for OpenAI's API.
     public static let defaultBaseURL = URL(string: "https://api.openai.com/v1/")!
 
@@ -228,9 +228,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         let duration =
             optionsProblem == nil
             ? options.maximumSegmentDuration : Options.defaultMaximumSegmentDuration
-        let components = duration.components
-        return Int(components.seconds) * AudioSegmenter.sampleRate
-            + Int(Double(components.attoseconds) * 1e-18 * Double(AudioSegmenter.sampleRate))
+        return AudioSegmenter.samples(in: duration)
     }
 
     /// The client that sends this model's requests.
@@ -252,7 +250,9 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         }
     }
 
-    public func makeExecutor() -> any SpeechRecognitionExecutor { OpenAIExecutor(model: self) }
+    public func makeExecutor() -> any SpeechRecognitionExecutor {
+        HostedTranscriptionExecutor(model: self)
+    }
 
     /// Reports that analysis can start, without a network request.
     /// The model has no assets, and it does not check whether the server can be reached.
@@ -285,24 +285,12 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
             provider: "AnySpeechRecognizer OpenAI-compatible API",
             modelID: modelID,
             runtimeVersion: "POST audio/transcriptions",
-            modelRepository: Self.redacted(baseURL),
+            modelRepository: baseURL.withoutCredentials,
             computeConfiguration: settings.joined(separator: "; "),
             requestedLocale: language?.minimalIdentifier,
             effectiveLocale: languageCode,
             capabilities: capabilities
         )
-    }
-
-    /// The URL without a user, a password, a query, or a fragment, which can hold credentials.
-    static func redacted(_ url: URL) -> String {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return "(invalid URL)"
-        }
-        components.user = nil
-        components.password = nil
-        components.query = nil
-        components.fragment = nil
-        return components.string ?? "(invalid URL)"
     }
 }
 
@@ -382,6 +370,24 @@ public struct OpenAISpeechModelError: Error, Sendable, CustomStringConvertible, 
         self.code = code
         self.body = body
         self.underlyingError = underlyingError
+    }
+
+    init(_ failure: HostedRequestFailure) {
+        let kind: Kind =
+            switch failure.kind {
+            case .httpError: .httpError
+            case .invalidResponse: .invalidResponse
+            case .decodingError: .decodingError
+            }
+        self.init(
+            kind: kind,
+            statusCode: failure.statusCode,
+            headerFields: failure.headerFields,
+            message: failure.message,
+            code: failure.code,
+            body: failure.body,
+            underlyingError: failure.underlyingError
+        )
     }
 
     public var description: String {

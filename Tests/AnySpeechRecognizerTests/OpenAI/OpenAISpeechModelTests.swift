@@ -174,7 +174,7 @@ struct OpenAISpeechModelTests {
     /// `setContext(_:)` changes the prompt of later requests.
     @Test func updatesThePromptWithTheContext() async throws {
         let server = OpenAIStubServer()
-        let executor = OpenAIExecutor(model: model(server))
+        let executor = HostedTranscriptionExecutor(model: model(server))
         let first = AnalysisContext()
         first.contextualStrings[.general] = ["first"]
         try await executor.prepare(
@@ -184,14 +184,14 @@ struct OpenAISpeechModelTests {
                 context: first
             )
         )
-        #expect(await executor.currentPrompt == "first")
+        #expect(await executor.contextualStrings == ["first"])
         let second = AnalysisContext()
         second.contextualStrings[.general] = ["second"]
         try await executor.setContext(second)
         _ = try await run(executor, [try buffer(count: 16_000, start: 0)])
         #expect(server.requests.map { $0.field("prompt") } == ["second"])
         try await executor.setContext(AnalysisContext())
-        #expect(await executor.currentPrompt == nil)
+        #expect(await executor.contextualStrings.isEmpty)
     }
 
     @Test func sendsTemperatureAndExtraFields() async throws {
@@ -292,7 +292,7 @@ struct OpenAISpeechModelTests {
     /// or ends before it starts, has no time.
     @Test func dropsInvalidWordTimes() {
         let range = CMTimeRange(start: seconds(10), end: seconds(12))
-        let text = OpenAIWordTiming.attributedText(
+        let text = HostedWordTiming.attributedText(
             "one two three four",
             words: [
                 .init(word: "one", start: -0.5, end: 0.2),
@@ -314,7 +314,7 @@ struct OpenAISpeechModelTests {
     /// and skips at most three words of the text.
     @Test func matchesWordsToText() {
         let text = "Café — the cat's hat; a cathedral, ok?"
-        let matches = OpenAIWordTiming.matches(
+        let matches = HostedWordTiming.matches(
             of: ["cafe", "the", "cat's", "at", "a", "cathedral", "OK"],
             in: text
         )
@@ -322,14 +322,14 @@ struct OpenAISpeechModelTests {
         #expect(matched == ["Café", "the", "cat's", nil, "a", "cathedral", "ok"])
 
         let far = "one two three four five six"
-        #expect(OpenAIWordTiming.matches(of: ["six"], in: far) == [nil])
-        #expect(OpenAIWordTiming.matches(of: ["four"], in: far).map { $0.map { String(far[$0]) } } == ["four"])
+        #expect(HostedWordTiming.matches(of: ["six"], in: far) == [nil])
+        #expect(HostedWordTiming.matches(of: ["four"], in: far).map { $0.map { String(far[$0]) } } == ["four"])
     }
 
     /// Words of unspaced scripts match inside the text.
     @Test func matchesWordsOfUnspacedScripts() {
         let text = "今日は、いい天気です。"
-        let matches = OpenAIWordTiming.matches(of: ["今日", "は", "いい", "天気", "です"], in: text)
+        let matches = HostedWordTiming.matches(of: ["今日", "は", "いい", "天気", "です"], in: text)
         #expect(matches.map { $0.map { String(text[$0]) } } == ["今日", "は", "いい", "天気", "です"])
     }
 
@@ -389,7 +389,7 @@ struct OpenAISpeechModelTests {
             server.enqueueJSON(#"{"text":"Part \#(index).","words":[{"word":"Part","start":0.5,"end":1.0}]}"#)
         }
         let options = OpenAISpeechModel.Options(maximumSegmentDuration: .seconds(10))
-        let executor = OpenAIExecutor(model: model(server, options: options))
+        let executor = HostedTranscriptionExecutor(model: model(server, options: options))
         try await executor.prepare(
             .init(
                 request: .transcription(.init(attributeOptions: [.audioTimeRange])),
@@ -475,7 +475,7 @@ struct OpenAISpeechModelTests {
 
     /// A response larger than the limit is not read to its end or kept in the error.
     @Test(arguments: [500, 200]) func doesNotKeepAnOversizedResponse(status: Int) async throws {
-        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let limit = HostedResponse.maximumResponseBytes
         let failure = try await failure(
             from: .http(
                 status: status,
@@ -493,7 +493,7 @@ struct OpenAISpeechModelTests {
     /// The client stops a response at the first byte over the limit.
     /// It does not wait for the end of a body that the server never ends.
     @Test(.timeLimit(.minutes(1))) func stopsAnOversizedResponseThatNeverEnds() async throws {
-        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let limit = HostedResponse.maximumResponseBytes
         let server = OpenAIStubServer()
         server.enqueue(
             .unfinished(
@@ -522,7 +522,7 @@ struct OpenAISpeechModelTests {
     @Test(arguments: [false, true]) func doesNotKeepARedactedBodyOverTheLimit(json: Bool)
         async throws
     {
-        let limit = OpenAITranscriptionClient.maximumResponseBytes
+        let limit = HostedResponse.maximumResponseBytes
         let key = "sk"
         #expect(key.count < SecretRedactor.replacement.count)
         let repeated = String(repeating: key, count: limit / key.count - 32)
@@ -546,7 +546,7 @@ struct OpenAISpeechModelTests {
     @Test func keepsAResponseOfTheLargestSize() async throws {
         let body = Data(
             repeating: UInt8(ascii: "a"),
-            count: OpenAITranscriptionClient.maximumResponseBytes
+            count: HostedResponse.maximumResponseBytes
         )
         let failure = try await failure(from: .http(status: 500, headers: [:], body: body))
         #expect(failure.kind == .httpError)
@@ -639,7 +639,7 @@ struct OpenAISpeechModelTests {
             #expect(error?.kind == .unsupportedConfiguration)
             await analyzer.cancelAndFinishNow()
         }
-        let executor = OpenAIExecutor(model: model)
+        let executor = HostedTranscriptionExecutor(model: model)
         let dictation = await #expect(throws: SpeechRecognitionError.self) {
             try await executor.prepare(
                 .init(request: .dictation(.init()), audioFormat: AudioFormats.monoFloat16k)
@@ -952,7 +952,7 @@ struct OpenAISpeechModelTests {
     func endsAFinalizationThatRoundsToNoSample() async throws {
         typealias P = PartialFinalization
         let server = OpenAIStubServer()
-        let executor = OpenAIExecutor(model: model(server))
+        let executor = HostedTranscriptionExecutor(model: model(server))
         try await executor.prepare(
             .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
         )
@@ -990,7 +990,7 @@ struct OpenAISpeechModelTests {
     /// and send nothing more.
     @Test func sendsNothingAfterAFailure() async throws {
         let server = OpenAIStubServer()
-        let executor = OpenAIExecutor(model: model(server))
+        let executor = HostedTranscriptionExecutor(model: model(server))
         try await executor.prepare(
             .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
         )
@@ -1172,7 +1172,7 @@ struct OpenAISpeechModelTests {
     /// so a word does not match inside them.
     @Test func matchesFullWidthLatinWordsWhole() {
         func matched(_ words: [String], in text: String) -> [String?] {
-            OpenAIWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
+            HostedWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
         }
         #expect(matched(["at"], in: "ＣＡＴ") == [nil])
         #expect(matched(["23"], in: "１２３") == [nil])
@@ -1192,7 +1192,7 @@ struct OpenAISpeechModelTests {
     @Test func resynchronizesAfterUnmatchedWords() {
         let text = "a b c d e f g h i j"
         let words = ["v", "w", "x", "y", "z", "g", "h"]
-        let matched = OpenAIWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
+        let matched = HostedWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
         #expect(matched == [nil, nil, nil, nil, nil, "g", "h"])
     }
 
@@ -1200,7 +1200,7 @@ struct OpenAISpeechModelTests {
     @Test func matchesThaiWords() {
         let text = "สวัสดีครับ วันนี้อากาศดี"
         let words = ["สวัสดี", "ครับ", "วันนี้", "อากาศ", "ดี"]
-        let matched = OpenAIWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
+        let matched = HostedWordTiming.matches(of: words, in: text).map { $0.map { String(text[$0]) } }
         #expect(matched == words)
     }
 
@@ -1223,7 +1223,7 @@ struct OpenAISpeechModelTests {
     }
 
     /// Runs the executor over buffers, then finalizes through the end of the last one.
-    func run(_ executor: OpenAIExecutor, _ buffers: [TimedAudioBuffer]) async throws
+    func run(_ executor: HostedTranscriptionExecutor<OpenAISpeechModel>, _ buffers: [TimedAudioBuffer]) async throws
         -> [SpeechRecognitionResult]
     {
         let received = Mutex<[SpeechRecognitionResult]>([])
