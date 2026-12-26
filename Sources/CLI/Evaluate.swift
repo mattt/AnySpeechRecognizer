@@ -50,8 +50,8 @@ struct Evaluate: CancellableCommand {
         guard diarizer.diarize || rttm == nil else {
             throw ValidationError("--rttm requires --diarize.")
         }
-        guard collar >= 0 else {
-            throw ValidationError("--collar requires a nonnegative number of seconds.")
+        guard (0 ... 3_600).contains(collar) else {
+            throw ValidationError("--collar requires a number of seconds from 0 to 3600.")
         }
     }
 
