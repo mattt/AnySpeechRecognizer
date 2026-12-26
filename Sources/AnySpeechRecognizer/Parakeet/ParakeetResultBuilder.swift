@@ -102,11 +102,15 @@ struct ParakeetResultBuilder {
 
     /// A volatile result for pending committed words and uncommitted tokens,
     /// or `nil` when there are none.
+    ///
+    /// Words that all end at or before the finalized boundary, inside the duration of the last
+    /// published token, also give `nil`: a result that ends there counts as final.
     func volatileResult(_ tokens: [ParakeetToken]) -> SpeechRecognitionResult? {
         let all = pending + tokens
         let words = vocabulary.words(for: all.map(\.id))
         guard !words.isEmpty else { return nil }
-        return result(words[...], tokens: all, final: false)
+        let result = result(words[...], tokens: all, final: false)
+        return result.range.end > finalized ? result : nil
     }
 
     private mutating func publish(_ words: ArraySlice<ParakeetVocabulary.Word>)

@@ -154,6 +154,35 @@ struct ParakeetRecognizerTests {
         expectTokens(early + rest.committed, script.tokens)
     }
 
+    /// At the end of a file, the audio left can be too short for a regular window that starts at
+    /// a late quiet frame, and too long for one window with the full left context.
+    /// The first of the two windows then keeps its right context.
+    /// Here the encoder loses speech in the last two frames of a full window.
+    @Test func endOfInputKeepsRightContextBeforeTheLastWindow() throws {
+        // The first window commits through frame 20, and the next one resumes at frame 18.
+        // Frame 17 is the quietest, so a regular window needs 41 frames of audio.
+        // A window with four frames of left context ends at frame 38, and the audio at frame 40.
+        let tokens = [(1, 2), (5, 8), (2, 13), (4, 21), (8, 27), (3, 36)]
+        var samples = toneAudio(tokens, frames: 40)
+        // A faint noise everywhere but in frame 17 makes that frame the quietest.
+        for index in samples.indices where index / 1280 != 17 && samples[index] == 0 {
+            samples[index] = index.isMultiple(of: 2) ? 1e-5 : -1e-5
+        }
+        var configuration = Self.file
+        configuration.blankRecoveryFrames = nil
+        configuration.quietStartFrames = 1 ... 8
+        let engine = FakeParakeetEngine(blankFramesAtWindowEnd: 2)
+        let recognizer = try ParakeetRecognizer(
+            engine: engine,
+            vocabulary: ToneSpeech.vocabulary,
+            configuration: configuration
+        )
+        let run = try run(recognizer, samples, block: samples.count)
+        #expect(engine.encodeCount == 3)
+        expectTokens(run.committed, tokens)
+        #expect(recognizer.committedThroughSample == samples.count)
+    }
+
     @Test func endOfInputCommitsShortAudio() throws {
         let script = ToneSpeech.script(count: 2, trailing: 1)
         let recognizer = try ParakeetRecognizer(
