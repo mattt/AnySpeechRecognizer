@@ -64,6 +64,9 @@ public final actor SpeechAnalyzer {
 
     private let options: Options?
     private var contextValue: AnalysisContext
+    /// The number of context changes. A caller can change a context and set it again,
+    /// so its identity does not tell whether it changed.
+    private var contextChangeCount = 0
     private var volatileHandler: ((CMTimeRange, Bool, Bool) -> Void)?
     private var bindings: [ModuleBinding] = []
     private var configurationError: (any Error)?
@@ -439,6 +442,7 @@ public final actor SpeechAnalyzer {
             }
         }
         let context = contextValue
+        var appliedContextChange = contextChangeCount
         // If preparation throws, these engines stay here until cleanup takes them.
         // No suspension separates the last check of the session from this line,
         // so cleanup has not started yet and takes these engines when it does.
@@ -465,6 +469,13 @@ public final actor SpeechAnalyzer {
             return formats
         }
         try checkUsable()
+        // The engines are not in `slots` yet, so a context that was set
+        // during their preparation has not reached them.
+        while appliedContextChange != contextChangeCount {
+            appliedContextChange = contextChangeCount
+            for (engine, _) in engines { try await engine.setContext(contextValue) }
+            try checkUsable()
+        }
         for (index, format) in prepared.sorted(by: { $0.0 < $1.0 }) {
             let (engine, ids) = engines[index]
             let input = BranchInput(format: format)
@@ -1281,6 +1292,7 @@ public final actor SpeechAnalyzer {
     public func setContext(_ newContext: AnalysisContext) async throws {
         try checkUsable()
         contextValue = newContext
+        contextChangeCount += 1
         for slot in slots { try await slot.engine.setContext(newContext) }
     }
 

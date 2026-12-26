@@ -446,3 +446,21 @@ func finishingAFileThatFinishesByItselfKeepsItsResults() async throws {
     #expect(await analyzer.state == .finished)
     #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
 }
+
+/// A context that is set while the modules prepare reaches them when they are prepared.
+@Test(.timeLimit(.minutes(1))) func contextSetDuringPreparationReachesTheExecutor() async throws {
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let analyzer = SpeechAnalyzer(
+        modules: [SpeechTranscriber(model: FakeModel(executor: executor))]
+    )
+    let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    try await completing { await executor.prepareEntered.wait() }
+    let context = AnalysisContext()
+    context.contextualStrings[.general] = ["Zinsser"]
+    try await analyzer.setContext(context)
+    await gate.open()
+    try await completing { try await preparation.value }
+    #expect(await executor.contexts.last?.contextualStrings[.general] == ["Zinsser"])
+    await analyzer.cancelAndFinishNow()
+}
