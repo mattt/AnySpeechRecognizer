@@ -453,7 +453,8 @@ struct GeminiSpeechModelTests: HostedModelTests {
         let model = model(server)
         #expect(model.capabilities.dictation == nil)
         #expect(!model.capabilities.liveInput)
-        #expect(model.capabilities.languageControl)
+        // Google calls the language codes hints.
+        #expect(!model.capabilities.languageControl)
         for configuration in [
             SpeechRecognitionConfiguration(reportingOptions: [.volatileResults]),
             SpeechRecognitionConfiguration(reportingOptions: [.fastResults]),

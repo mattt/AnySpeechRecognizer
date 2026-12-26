@@ -274,7 +274,7 @@ The package does not provide the OS 27 capture and asset input providers.
 | Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them | Yes, the server's word times |
 | Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No | No |
 | Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` | Yes, up to 1,000, as the request's `custom_vocabulary` |
-| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set | Detected by the server, not reported, or set |
+| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set | Detected by the server, not reported; a language you give is a hint |
 | Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server | None; audio goes to Google |
 
 For a model other than Apple's, the analyzer rejects a module or an option
@@ -594,7 +594,7 @@ let transcriber = SpeechTranscriber(
     model: GeminiSpeechModel(
         apiKey: ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? "",
         model: "gemini-transcribe-1",
-        language: Locale.Language(identifier: "en-US")  // or nil to let the server detect it
+        language: Locale.Language(identifier: "en-US")  // a hint, or nil for none
     ),
     transcriptionOptions: [],
     reportingOptions: [],
@@ -624,6 +624,8 @@ These points are different:
   With more, preparation or `setContext(_:)`
   throws `SpeechRecognitionError.unsupportedConfiguration`.
 - The model sends the language's BCP-47 code, such as `en-US`.
+  Google takes it as a hint and can answer in another language,
+  so `capabilities.languageControl` is `false`.
   Google [lists](https://ai.google.dev/gemini-api/docs/transcribe#supported-languages)
   Mandarin Chinese as `cmn-Hans-CN`.
 - A failed request throws a `GeminiSpeechModelError`, or the `URLError`

@@ -112,7 +112,8 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     /// The model identifier to send, such as `gemini-transcribe-1`.
     public let model: String
 
-    /// The language of the audio, or `nil` to let the server detect it.
+    /// The expected language of the audio, which the server takes as a hint,
+    /// or `nil` to let the server detect it.
     public let language: Locale.Language?
 
     /// The request options.
@@ -126,7 +127,8 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     public let capabilities = SpeechRecognitionCapabilities(
         transcription: .init(reportingOptions: [], attributeOptions: [.audioTimeRange]),
         liveInput: false,
-        languageControl: true,
+        // Google calls the language that a request names a hint.
+        languageControl: false,
         contextualStrings: true
     )
 
@@ -140,8 +142,9 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     ///     An empty key sends no header, and Google rejects the request.
     ///   - apiVersion: The version of the API to use.
     ///   - model: The model identifier, such as `"gemini-transcribe-1"`.
-    ///   - language: The language of the audio, such as `Locale.Language(identifier: "de-DE")`,
+    ///   - language: The expected language, such as `Locale.Language(identifier: "de-DE")`,
     ///     or `nil` to let the server detect it, also when the language changes.
+    ///     Google takes it as a hint, and can answer in another language.
     ///     The model sends its BCP-47 code. Google lists Mandarin Chinese as `cmn-Hans-CN`.
     ///   - options: The request options.
     ///   - session: The URL session that sends requests.
@@ -246,7 +249,7 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         var settings = [
             "segments of up to \(options.maximumSegmentDuration)",
             "one request at a time",
-            languageCode.map { "language set to \($0)" } ?? "language detected by the server",
+            languageCode.map { "language hint \($0)" } ?? "language detected by the server",
         ]
         if let optionsProblem { settings.append("unusable options: \(optionsProblem)") }
         return .init(

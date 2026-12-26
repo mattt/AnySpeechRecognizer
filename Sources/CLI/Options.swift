@@ -28,8 +28,8 @@ struct ModelOptions: ParsableArguments {
     @Option(
         help: ArgumentHelp(
             "Apple recognition locale (default: en-US), or a language that Qwen3-ASR, "
-                + "Cohere Transcribe, an OpenAI-compatible server, or Gemini must use "
-                + "(default: automatic).",
+                + "Cohere Transcribe, or an OpenAI-compatible server must use "
+                + "(default: automatic). Gemini takes the language as a hint.",
             valueName: "identifier"
         )
     )
