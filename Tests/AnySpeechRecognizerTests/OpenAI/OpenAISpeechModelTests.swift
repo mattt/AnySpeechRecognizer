@@ -7,11 +7,11 @@ import Testing
 
 @testable import AnySpeechRecognizer
 
-struct OpenAISpeechModelTests {
+struct OpenAISpeechModelTests: HostedModelTests {
     static let key = "sk-test-0123456789abcdef"
 
     func model(
-        _ server: OpenAIStubServer,
+        _ server: StubServer,
         apiKey: String? = nil,
         language: Locale.Language? = nil,
         options: OpenAISpeechModel.Options = .init()
@@ -26,49 +26,12 @@ struct OpenAISpeechModelTests {
         )
     }
 
-    /// Transcribes inputs through the public analyzer.
-    func transcribe(
-        _ model: OpenAISpeechModel,
-        attributeOptions: Set<SpeechTranscriber.ResultAttributeOption> = [],
-        context: AnalysisContext? = nil,
-        _ inputs: [AnalyzerInput]
-    ) async throws -> [SpeechTranscriber.Result] {
-        let transcriber = SpeechTranscriber(model: model, attributeOptions: attributeOptions)
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        if let context { try await analyzer.setContext(context) }
-        async let results = collect(transcriber)
-        do {
-            let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
-            for input in inputs { continuation.yield(input) }
-            continuation.finish()
-            _ = try await analyzer.analyzeSequence(stream)
-            try await analyzer.finalizeAndFinishThroughEndOfInput()
-        } catch {
-            await analyzer.cancelAndFinishNow()
-            _ = try? await results
-            throw error
-        }
-        return try await results
-    }
-
-    func timedWords(_ text: AttributedString) -> [(text: String, range: CMTimeRange)] {
-        text.runs.compactMap { run in
-            run[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self].map {
-                (String(text[run.range].characters), $0)
-            }
-        }
-    }
-
-    func seconds(_ value: Double) -> CMTime {
-        CMTime(seconds: value, preferredTimescale: 16_000)
-    }
-
     // MARK: - Requests
 
     /// A request is multipart form data with the model, the response format,
     /// and the segment as a 16 kHz mono 16-bit WAV file.
     @Test func sendsAMultipartRequest() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let results = try await transcribe(model(server), [input(frames: 32_000)])
         #expect(texts(results) == ["Hello."])
         let request = try #require(server.requests.first)
@@ -111,7 +74,7 @@ struct OpenAISpeechModelTests {
     }
 
     @Test func sendsTheAPIKeyAsABearerToken() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         _ = try await transcribe(model(server, apiKey: Self.key), [input(frames: 16_000)])
         #expect(server.requests.first?.headers["Authorization"] == "Bearer \(Self.key)")
     }
@@ -119,7 +82,7 @@ struct OpenAISpeechModelTests {
     /// A local server needs no key: `nil` and an empty key send no `Authorization` header.
     @Test(arguments: [nil, ""] as [String?])
     func sendsNoAuthorizationWithoutAKey(key: String?) async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         _ = try await transcribe(model(server, apiKey: key), [input(frames: 16_000)])
         let request = try #require(server.requests.first)
         #expect(request.headers["Authorization"] == nil)
@@ -128,7 +91,7 @@ struct OpenAISpeechModelTests {
     /// The model evaluates the key for each request, so a caller can supply a new one
     /// between two requests of one session.
     @Test func evaluatesTheKeyForEachRequest() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let keys = Mutex(["first", "second"])
         let model = OpenAISpeechModel(
             baseURL: server.baseURL,
@@ -148,14 +111,14 @@ struct OpenAISpeechModelTests {
     /// The language is sent as its ISO 639-1 code.
     @Test(arguments: [("de", "de"), ("en-US", "en"), ("deu", "de"), ("yue", "yue")])
     func sendsTheLanguageCode(identifier: String, code: String) async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let language = Locale.Language(identifier: identifier)
         _ = try await transcribe(model(server, language: language), [input(frames: 16_000)])
         #expect(server.requests.first?.field("language") == code)
     }
 
     @Test func omitsTheLanguageForDetection() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         _ = try await transcribe(model(server), [input(frames: 16_000)])
         let request = try #require(server.requests.first)
         #expect(request.field("model") == "gpt-4o-transcribe")
@@ -164,7 +127,7 @@ struct OpenAISpeechModelTests {
 
     /// The analysis context's contextual strings become the prompt.
     @Test func sendsContextualStringsAsThePrompt() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let context = AnalysisContext()
         context.contextualStrings[.general] = ["AnySpeechRecognizer", "Parakeet"]
         _ = try await transcribe(model(server), context: context, [input(frames: 16_000)])
@@ -173,7 +136,7 @@ struct OpenAISpeechModelTests {
 
     /// `setContext(_:)` changes the prompt of later requests.
     @Test func updatesThePromptWithTheContext() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let executor = HostedTranscriptionExecutor(model: model(server))
         let first = AnalysisContext()
         first.contextualStrings[.general] = ["first"]
@@ -195,7 +158,7 @@ struct OpenAISpeechModelTests {
     }
 
     @Test func sendsTemperatureAndExtraFields() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let options = OpenAISpeechModel.Options(
             temperature: 0.2,
             extraFields: ["provider": "fast", "chunking_strategy": "auto"]
@@ -210,7 +173,7 @@ struct OpenAISpeechModelTests {
 
     /// Accepted extra field names reach the server exactly as written, each in its own field.
     @Test func sendsExtraFieldNamesExactly() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let names = ["vendor.option", "x-vendor_mode", "list[]", "list[0]", "Mode", "mode", "A1"]
         let fields = Dictionary(uniqueKeysWithValues: names.map { ($0, "value of \($0)") })
         _ = try await transcribe(
@@ -230,7 +193,7 @@ struct OpenAISpeechModelTests {
 
     /// Without `audioTimeRange`, requests ask for `json` and results have no times.
     @Test func asksForJSONWithoutTimes() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(#"{"text":" Hello, world."}"#)
         let results = try await transcribe(model(server), [input(frames: 32_000, start: seconds(3))])
         let request = try #require(server.requests.first)
@@ -245,7 +208,7 @@ struct OpenAISpeechModelTests {
     /// With `audioTimeRange`, requests ask for `verbose_json` with word times,
     /// and each word's time is on its run, on the source timeline.
     @Test func timesWordsFromVerboseJSON() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(
             #"""
             {"text": "Hello, world! It's 10 o'clock.", "words": [
@@ -276,7 +239,7 @@ struct OpenAISpeechModelTests {
 
     /// A server that answers `verbose_json` without words gives results with the segment's range.
     @Test func keepsTheSegmentRangeWithoutWords() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(#"{"text":"Hello.","duration":1.0,"segments":[]}"#)
         let results = try await transcribe(
             model(server),
@@ -336,7 +299,7 @@ struct OpenAISpeechModelTests {
     /// Text that the server ends or starts with spaces is trimmed,
     /// and results after the first are separated with a space.
     @Test func spacesResults() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(#"{"text":" First. "}"#, #"{"text":"  "}"#, #"{"text":"Second."}"#)
         let results = try await transcribe(
             model(server),
@@ -352,7 +315,7 @@ struct OpenAISpeechModelTests {
 
     /// The combined transcript of three responses.
     func combinedTranscript(_ responses: [String]) async throws -> String {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         for text in responses {
             server.enqueueJSON(String(decoding: try JSONEncoder().encode(["text": text]), as: UTF8.self))
         }
@@ -384,7 +347,7 @@ struct OpenAISpeechModelTests {
     /// Long input is cut at quiet points into one request and one result per segment,
     /// and times stay on the source timeline across segments, gaps, and the input's start.
     @Test func keepsSegmentsOnTheSourceTimeline() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         for index in 0 ..< 4 {
             server.enqueueJSON(#"{"text":"Part \#(index).","words":[{"word":"Part","start":0.5,"end":1.0}]}"#)
         }
@@ -422,7 +385,7 @@ struct OpenAISpeechModelTests {
 
     /// A segment shorter than 0.1 seconds is not sent.
     @Test func skipsVeryShortSegments() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let results = try await transcribe(model(server), [input(frames: 800)])
         #expect(results.isEmpty)
         #expect(server.requests.isEmpty)
@@ -457,7 +420,7 @@ struct OpenAISpeechModelTests {
         ] as [(Int, String, String, String?)]
     )
     func reportsErrorStatuses(status: Int, body: String, message: String, code: String?) async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.http(status: status, headers: ["Retry-After": "7"], body: Data(body.utf8)))
         let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: Self.key), [input(frames: 16_000)])
@@ -494,7 +457,7 @@ struct OpenAISpeechModelTests {
     /// It does not wait for the end of a body that the server never ends.
     @Test(.timeLimit(.minutes(1))) func stopsAnOversizedResponseThatNeverEnds() async throws {
         let limit = HostedResponse.maximumResponseBytes
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(
             .unfinished(
                 status: 500,
@@ -531,7 +494,7 @@ struct OpenAISpeechModelTests {
             (json ? #"{"error":{"message":"\#(repeated)"}}"# : "Rejected: \(repeated)").utf8
         )
         #expect(body.count <= limit)
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.http(status: 500, headers: [:], body: body))
         let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: key), [input(frames: 16_000)])
@@ -555,7 +518,7 @@ struct OpenAISpeechModelTests {
 
     /// The error never contains the key, even when the server repeats it.
     @Test func redactsTheKeyFromErrors() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(
             #"{"error":{"message":"Incorrect API key provided: \#(Self.key)."}}"#,
             status: 401
@@ -572,7 +535,7 @@ struct OpenAISpeechModelTests {
     }
 
     @Test func reportsAnUnreadableAnswer() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(#"{"transcript":"Hello."}"#)
         let failure = try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server), [input(frames: 16_000)])
@@ -584,7 +547,7 @@ struct OpenAISpeechModelTests {
 
     /// A request that fails on the way fails the session with the session's `URLError`.
     @Test func passesNetworkErrorsThrough() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.failure(.cannotConnectToHost))
         let error = try await #require(throws: URLError.self) {
             try await transcribe(model(server), [input(frames: 16_000)])
@@ -595,7 +558,7 @@ struct OpenAISpeechModelTests {
 
     /// Cancelling the analyzer cancels the request in flight.
     @Test func cancelsTheRequestInFlight() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.hold)
         let transcriber = SpeechTranscriber(model: model(server))
         let analyzer = SpeechAnalyzer(modules: [transcriber])
@@ -620,7 +583,7 @@ struct OpenAISpeechModelTests {
     /// Requests that the model's capabilities exclude fail at preparation and send nothing.
     /// Without explicit preparation, they fail before the analyzer reads input.
     @Test func rejectsUnsupportedRequestsWithoutSending() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let model = model(server)
         for (reporting, attributes) in [
             ([.volatileResults], []),
@@ -675,7 +638,7 @@ struct OpenAISpeechModelTests {
         OpenAISpeechModel.Options(extraFields: ["café": "value"]),
     ])
     func rejectsInvalidOptionsWithoutSending(options: OpenAISpeechModel.Options) async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let model = model(server, options: options)
         _ = model.makeExecutor()
         let diagnostics = await model.diagnostics()
@@ -693,14 +656,14 @@ struct OpenAISpeechModelTests {
         OpenAISpeechModel.Options(temperature: 1, maximumSegmentDuration: .seconds(780)),
     ])
     func acceptsTheLimitsOfTheOptions(options: OpenAISpeechModel.Options) async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let results = try await transcribe(model(server, options: options), [input(frames: 16_000)])
         #expect(results.count == 1)
     }
 
     /// Availability and asset status make no request, and the model has no assets.
     @Test func reportsAvailabilityWithoutRequests() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let model = model(server)
         let transcription = SpeechRecognitionRequest.transcription(.init(attributeOptions: [.audioTimeRange]))
         #expect(await model.availability(for: transcription) == .available)
@@ -790,7 +753,7 @@ struct OpenAISpeechModelTests {
     }
 
     /// The model with a 10-second longest segment, whose cut in constant audio is at 5 seconds.
-    func shortSegmentModel(_ server: OpenAIStubServer) -> OpenAISpeechModel {
+    func shortSegmentModel(_ server: StubServer) -> OpenAISpeechModel {
         model(server, options: .init(maximumSegmentDuration: .seconds(10)))
     }
 
@@ -804,7 +767,7 @@ struct OpenAISpeechModelTests {
     /// `finalize(through:)` waits for the segment that contains its time
     /// when the segment's request is already in flight.
     @Test func finalizeWaitsForAnUploadInFlight() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.hold)
         let session = LiveSession(shortSegmentModel(server))
         // 15 seconds of input cut the first segment, [0, 5), whose request is held.
@@ -833,7 +796,7 @@ struct OpenAISpeechModelTests {
     /// The input ends before the call, because the analyzer can fail as cancelled
     /// when it finishes after a time while an input operation still runs.
     @Test func finalizeAndFinishKeepsAnUploadInFlight() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.hold)
         let session = LiveSession(shortSegmentModel(server))
         // 14.1 seconds of input are the least that cut the first segment.
@@ -858,7 +821,7 @@ struct OpenAISpeechModelTests {
     /// Cancelling a finalization ends its wait, but its upload continues and publishes,
     /// later segments still send, and each sample is sent exactly once.
     @Test func cancellingAFinalizationKeepsItsUpload() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.hold)
         let session = LiveSession(model(server))
         // 8 seconds of input are not cut, so the finalization sends [0, 3).
@@ -892,7 +855,7 @@ struct OpenAISpeechModelTests {
     /// Later input and calls report the failure and send nothing.
     @Test(arguments: UploadStart.allCases, [false, true])
     func aFailedUploadFailsTheSession(start: UploadStart, inputEnds: Bool) async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(.hold)
         let sibling = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
         let session = LiveSession(shortSegmentModel(server), sibling: sibling)
@@ -951,7 +914,7 @@ struct OpenAISpeechModelTests {
     @Test(.timeLimit(.minutes(1)))
     func endsAFinalizationThatRoundsToNoSample() async throws {
         typealias P = PartialFinalization
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let executor = HostedTranscriptionExecutor(model: model(server))
         try await executor.prepare(
             .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
@@ -989,7 +952,7 @@ struct OpenAISpeechModelTests {
     /// After a failed request, finalization and later input report the failure
     /// and send nothing more.
     @Test func sendsNothingAfterAFailure() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         let executor = HostedTranscriptionExecutor(model: model(server))
         try await executor.prepare(
             .init(request: .transcription(.init()), audioFormat: AudioFormats.monoFloat16k)
@@ -1007,9 +970,9 @@ struct OpenAISpeechModelTests {
     static let secret = "sk-synthetic-0000-secret-key-for-tests"
 
     func failure(
-        from response: OpenAIStubServer.Response
+        from response: StubServer.Response
     ) async throws -> OpenAISpeechModelError {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueue(response)
         return try await #require(throws: OpenAISpeechModelError.self) {
             try await transcribe(model(server, apiKey: Self.secret), [input(frames: 16_000)])
@@ -1132,7 +1095,7 @@ struct OpenAISpeechModelTests {
 
     /// A word that cannot be read is skipped, and the text and the other words remain.
     @Test func skipsWordsThatCannotBeRead() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(
             #"{"text":"Hello there.","words":[{"word":"Hello","start":"0.1"},{"word":"there","start":0.5,"end":0.9}]}"#,
             #"{"text":"Again.","words":"none"}"#
@@ -1150,7 +1113,7 @@ struct OpenAISpeechModelTests {
     /// A word whose time cannot be used keeps its place in the text,
     /// so that the next word's time goes to the next word.
     @Test func keepsThePlaceOfAWordWithoutATime() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(
             #"{"text":"go go","words":[{"word":"go","start":"bad","end":0.4},{"word":"go","start":0.5,"end":0.9}]}"#
         )
@@ -1181,7 +1144,7 @@ struct OpenAISpeechModelTests {
 
     /// Without `audioTimeRange`, words in the answer are ignored, even unreadable ones.
     @Test func ignoresWordsWithoutTimes() async throws {
-        let server = OpenAIStubServer()
+        let server = StubServer()
         server.enqueueJSON(#"{"text":"Hello.","words":[{"word":"Hello","start":0,"end":0.5}]}"#)
         let results = try await transcribe(model(server), [input(frames: 16_000)])
         #expect(texts(results) == ["Hello."])

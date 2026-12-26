@@ -3,11 +3,11 @@ import Synchronization
 
 @testable import AnySpeechRecognizer
 
-/// An in-memory OpenAI-compatible server reached through `URLProtocol`,
+/// An in-memory server reached through `URLProtocol`,
 /// one unique host name per server.
 /// It records each request and answers with the next queued response,
 /// or with a transcription of `{"text": "…"}` when none is queued.
-final class OpenAIStubServer: Sendable {
+final class StubServer: Sendable {
     /// A request that the server received.
     struct Request: Sendable {
         let method: String
@@ -30,7 +30,7 @@ final class OpenAIStubServer: Sendable {
         case http(status: Int, headers: [String: String], body: Data)
         /// A failure on the way, such as a dropped connection.
         case failure(URLError.Code)
-        /// No answer until ``OpenAIStubServer/release(_:)`` or until the request is stopped.
+        /// No answer until ``StubServer/release(_:)`` or until the request is stopped.
         case hold
         /// The start of an HTTP response whose body never ends:
         /// the server sends the status, the headers, and these bytes, and then nothing.
@@ -41,16 +41,16 @@ final class OpenAIStubServer: Sendable {
         var responses: [Response] = []
         var requests: [Request] = []
         var stopped = 0
-        var held: [OpenAIStubProtocol] = []
+        var held: [StubServerProtocol] = []
     }
 
-    private static let servers = Mutex<[String: OpenAIStubServer]>([:])
-    let host = "openai-\(UUID().uuidString.lowercased()).test"
+    private static let servers = Mutex<[String: StubServer]>([:])
+    let host = "stub-\(UUID().uuidString.lowercased()).test"
     private let state = Mutex(State())
 
     init() { Self.servers.withLock { $0[host] = self } }
 
-    static func server(for host: String?) -> OpenAIStubServer? {
+    static func server(for host: String?) -> StubServer? {
         servers.withLock { servers in host.flatMap { servers[$0] } }
     }
 
@@ -60,7 +60,7 @@ final class OpenAIStubServer: Sendable {
     /// A session whose requests reach the stub.
     var session: URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OpenAIStubProtocol.self]
+        configuration.protocolClasses = [StubServerProtocol.self]
         return URLSession(configuration: configuration)
     }
 
@@ -103,13 +103,13 @@ final class OpenAIStubServer: Sendable {
 
     fileprivate func stopped() { state.withLock { $0.stopped += 1 } }
 
-    fileprivate func hold(_ stub: OpenAIStubProtocol) { state.withLock { $0.held.append(stub) } }
+    fileprivate func hold(_ stub: StubServerProtocol) { state.withLock { $0.held.append(stub) } }
 
     /// The number of held requests that wait for an answer.
     var heldCount: Int { state.withLock { $0.held.count } }
 
     /// Answers the oldest held request.
-    func release(_ response: Response = OpenAIStubServer.defaultResponse) {
+    func release(_ response: Response = StubServer.defaultResponse) {
         let stub = state.withLock { $0.held.isEmpty ? nil : $0.held.removeFirst() }
         stub?.respond(response)
     }
@@ -134,18 +134,18 @@ final class OpenAIStubServer: Sendable {
     }
 }
 
-final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
+final class StubServerProtocol: URLProtocol, @unchecked Sendable {
     /// Whether the request was answered or stopped; either ends it.
     private let ended = Mutex(false)
 
     override class func canInit(with request: URLRequest) -> Bool {
-        OpenAIStubServer.server(for: request.url?.host()) != nil
+        StubServer.server(for: request.url?.host()) != nil
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let server = OpenAIStubServer.server(for: request.url?.host()) else {
+        guard let server = StubServer.server(for: request.url?.host()) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
@@ -166,7 +166,7 @@ final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
-    fileprivate func respond(_ response: OpenAIStubServer.Response) {
+    fileprivate func respond(_ response: StubServer.Response) {
         // A request ends once: an answer after the session stopped it is dropped.
         guard
             ended.withLock({ ended in
@@ -196,7 +196,7 @@ final class OpenAIStubProtocol: URLProtocol, @unchecked Sendable {
         let unanswered = ended.withLock { ended in
             defer { ended = true }; return !ended
         }
-        if unanswered { OpenAIStubServer.server(for: request.url?.host())?.stopped() }
+        if unanswered { StubServer.server(for: request.url?.host())?.stopped() }
     }
 }
 
