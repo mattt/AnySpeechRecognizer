@@ -647,3 +647,56 @@ func aRemovalWhileInputIsReadKeepsTheInput(feed: Feed) async throws {
     #expect(await kept.pulledFrames == 12 * 1_600)
     await analyzer.cancelAndFinishNow()
 }
+
+/// Audio of one second that two modules have read, and more audio to come.
+private func sessionWithReadInput(
+    _ executors: [FakeExecutor]
+) async throws -> (SpeechAnalyzer, [SpeechTranscriber], AsyncStream<AnalyzerInput>.Continuation) {
+    let transcribers = executors.map { SpeechTranscriber(model: FakeModel(executor: $0)) }
+    let analyzer = SpeechAnalyzer(modules: transcribers)
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    for executor in executors { await eventually { await executor.pulled.count == 1 } }
+    return (analyzer, transcribers, continuation)
+}
+
+/// A finish that waits for later audio goes on with the modules that a change keeps.
+@Test(.timeLimit(.minutes(1))) func aRemovalDuringAWaitingFinishKeepsTheSession() async throws {
+    let kept = FakeExecutor(snapshots: [snapshot("Kept.")])
+    let (analyzer, transcribers, continuation) = try await sessionWithReadInput(
+        [kept, FakeExecutor()]
+    )
+    let branches = await analyzer.inputs.map(\.branch)
+    let finish = Task { try await analyzer.finish(after: CMTime(value: 2, timescale: 1)) }
+    // The finish waits in both modules.
+    await eventually { branches.allSatisfy { $0.timeWaiterCount == 1 } }
+    try await completing { try await analyzer.setModules([transcribers[0]]) }
+    #expect(await analyzer.state == .analyzing)
+    continuation.yield(input(frames: 16_000))
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    #expect(texts(try await completing { try await collect(transcribers[0]) }) == ["Kept."])
+    await analyzer.cancelAndFinishNow()
+}
+
+/// A finalization that waits for later audio goes on with the modules that a change keeps.
+@Test(.timeLimit(.minutes(1))) func aRemovalDuringAWaitingFinalizationKeepsTheFinalization()
+    async throws
+{
+    let kept = FakeExecutor()
+    let (analyzer, transcribers, continuation) = try await sessionWithReadInput(
+        [kept, FakeExecutor()]
+    )
+    let branches = await analyzer.inputs.map(\.branch)
+    let end = CMTime(value: 2, timescale: 1)
+    let finish = Task { try await analyzer.finalizeAndFinish(through: end) }
+    await eventually { branches.allSatisfy { $0.timeWaiterCount == 1 } }
+    try await completing { try await analyzer.setModules([transcribers[0]]) }
+    continuation.yield(input(frames: 16_000))
+    // The fake executor processes a buffer when it asks for the next one.
+    try await completing { try await finish.value }
+    #expect(await kept.finalizeTimes == [end])
+    #expect(await analyzer.state == .finished)
+    await analyzer.cancelAndFinishNow()
+}

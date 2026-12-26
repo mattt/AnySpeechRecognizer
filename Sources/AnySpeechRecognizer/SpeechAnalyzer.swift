@@ -812,8 +812,8 @@ public final actor SpeechAnalyzer {
     /// - Throws: The session's error if the session fails, also when its input fails
     ///   before it reaches the time, or `CancellationError` if the session is cancelled
     ///   or finishes, or the call is cancelled, before input reaches the time.
-    ///   The call also throws `CancellationError`, and the session continues,
-    ///   if a module change removes a module before its input reaches the time.
+    ///   If a module change removes a module during the call,
+    ///   the call goes on with the other modules.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -846,7 +846,9 @@ public final actor SpeechAnalyzer {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 for slot in slots {
                     group.addTask {
-                        try await slot.engine.finalize(through: time, branch: slot.input.branch)
+                        try await slot.input.untilRemoved {
+                            try await slot.engine.finalize(through: time, branch: slot.input.branch)
+                        }
                     }
                 }
                 // A cancelled call leaves the session as it is; another error fails it,
@@ -882,8 +884,6 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
-    ///   If a module change removes a module before its input reaches the time,
-    ///   the call throws `CancellationError` without finishing the session.
     public func finalizeAndFinish(through time: CMTime) async throws {
         try await finalize(through: time)
         try await finish(after: time)
@@ -946,18 +946,20 @@ public final actor SpeechAnalyzer {
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     for slot in slots {
                         group.addTask {
-                            if let time {
-                                try await slot.engine.finish(
-                                    after: time,
-                                    branch: slot.input.branch,
-                                    run: slot.run
-                                )
-                            } else {
-                                try await slot.engine.finishThroughEndOfInput(
-                                    end: end,
-                                    branch: slot.input.branch,
-                                    run: slot.run
-                                )
+                            try await slot.input.untilRemoved {
+                                if let time {
+                                    try await slot.engine.finish(
+                                        after: time,
+                                        branch: slot.input.branch,
+                                        run: slot.run
+                                    )
+                                } else {
+                                    try await slot.engine.finishThroughEndOfInput(
+                                        end: end,
+                                        branch: slot.input.branch,
+                                        run: slot.run
+                                    )
+                                }
                             }
                         }
                     }
