@@ -515,6 +515,11 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     /// A provider that does not apply them ignores them without an error.
     /// A provider that applies them reads the context
     /// in its executor's `prepare(_:)` and `setContext(_:)`.
+    ///
+    /// ``SystemSpeechModel`` passes the context to Apple's Speech framework
+    /// for both transcriber modules,
+    /// but Apple documents an effect of contextual strings
+    /// only for ``DictationTranscriber-718h6``.
     public var contextualStrings: Bool
 
     /// Creates a provider capability description.
