@@ -415,10 +415,15 @@ func aNativeEngineWithoutModulesFinalizesWithoutSpeech() async throws {
     let branch = AudioBranch(format: format)
     let run = Task<Void, Never> { _ = try? await engine.run(branch) }
     let end = CMTime(value: 16_000, timescale: 16_000)
-    let finalization = await finishing(within: .seconds(5)) {
+    // The finalization waits until input reaches its time.
+    let returned = Gate()
+    let finalization = Task {
         try await engine.finalize(through: end, branch: branch)
+        await returned.open()
     }
-    #expect(finalization != nil)
+    #expect(await finishing(within: .milliseconds(200)) { await returned.wait() } == nil)
+    branch.advance(sourceEnd: end)
+    #expect(await finishing(within: .seconds(5)) { try await finalization.value } != nil)
     let finish = await finishing(within: .seconds(5)) {
         try await engine.finishThroughEndOfInput(end: end, branch: branch, run: run)
     }

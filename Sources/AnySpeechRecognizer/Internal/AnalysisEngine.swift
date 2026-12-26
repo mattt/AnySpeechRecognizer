@@ -455,10 +455,20 @@ actor NativeEngine: AnalysisEngine {
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         // Speech answers a request for results that a finish has already finalized.
         guard let analyzer, !cancelled else { throw CancellationError() }
-        // Speech's analyzer does not answer without a module, and has no results to finalize.
-        guard !members.isEmpty else { return }
         let finalizeSpeech = finalizeSpeech
-        try await callSpeech(finalizing: true) { try await finalizeSpeech(analyzer, time) }
+        while true {
+            if members.isEmpty {
+                // Speech's analyzer does not answer without a module.
+                // A change can add one before input reaches the time.
+                try await branch.waitUntilPulled(through: time)
+                guard !cancelled else { throw CancellationError() }
+                if members.isEmpty { return }
+            }
+            let answered = try await callSpeech(finalizing: true) {
+                try await finalizeSpeech(analyzer, time)
+            }
+            if answered { return }
+        }
     }
 
     /// Calls Speech's analyzer.
@@ -469,10 +479,12 @@ actor NativeEngine: AnalysisEngine {
     /// to the session itself.
     /// - Parameter finalizing: Whether the call only finalizes results,
     ///   so that the wait also ends, without an error, when no module remains.
+    /// - Returns: Whether Speech answered, and not the removal of the last module.
+    @discardableResult
     private func callSpeech(
         finalizing: Bool = false,
         _ body: @escaping @Sendable () async throws -> Void
-    ) async throws {
+    ) async throws -> Bool {
         guard !cancelled else { throw CancellationError() }
         try Task.checkCancellation()
         let events = events
@@ -492,10 +504,12 @@ actor NativeEngine: AnalysisEngine {
         }
         do {
             try await FinalizationQueue.wait(for: wait)
+            return true
         } catch is CancellationError where finalizing && !finalizationWaits.contains(id) {
             // The removal of the last module ended the wait.
             guard !cancelled else { throw CancellationError() }
             try Task.checkCancellation()
+            return false
         }
     }
 
