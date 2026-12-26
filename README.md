@@ -448,7 +448,7 @@ and those of Transcribe 2 in int8:
 
 | Model | Files | Peak memory on a Mac | First segment in a process |
 | --- | --- | --- | --- |
-| Nano | 0.94 GB | about 0.6 GB (1.6 GB resident) | about 0.4 seconds longer |
+| Nano | 0.94 GB | about 0.5 GB (1.6 GB resident) | about 0.4 seconds longer |
 | Transcribe 2 | 2.24 GB | about 9 GB (4.3 GB resident) | 9 to 13 seconds longer |
 
 Peak memory is the physical footprint, which includes memory that the GPU uses
@@ -836,6 +836,21 @@ shows the changes to preparation, availability, and asset installation.
   (match `error.kind == .missingAssets`).
   Convert staged Cohere directories again with the current
   [`Tools/CohereConversion`](Tools/CohereConversion) tool.
+- The built-in Cohere conversions also have new revisions,
+  so files that version 0.4.1 installed no longer count as installed.
+  Until the new files are installed,
+  `CohereSpeechModel` reports `.unavailable(.assetsNotInstalled)`,
+  and analysis throws `SpeechRecognitionError` of kind `.missingAssets`.
+  Request an installation with `AssetInventory` again,
+  or run `hear prepare --backend cohere`,
+  with `--version 2.0` for Transcribe 2.
+  The files are 0.94 GB for Nano and 2.24 GB for Transcribe 2.
+  Files that did not change are not downloaded again while the old revision is in the cache,
+  which leaves about 0.89 GB for Nano and 0.15 GB for Transcribe 2.
+  The old revision's files stay on disk,
+  and you can delete them after the new installation.
+- Nano's transcripts can differ slightly from those of version 0.4.1:
+  5 of the 845 files of our evaluation had a different transcript.
 
 ## Migrating to 0.4.0
 
