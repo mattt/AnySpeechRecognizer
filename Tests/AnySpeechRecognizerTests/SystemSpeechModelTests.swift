@@ -40,6 +40,7 @@ struct SystemSpeechModelTests {
                     record(modules)
                     return .installed
                 },
+                installedLocales: { _ in [] },
                 installationRequest: { [self] modules in
                     record(modules)
                     return AssetInstallationRequest(progress: Progress(totalUnitCount: 1)) {}
@@ -70,5 +71,29 @@ struct SystemSpeechModelTests {
         #expect(recorder.recorded == [["transcription", "dictation"]])
         #expect(try await model.assetInstallationRequest(supporting: []) == nil)
         #expect(recorder.recorded.count == 1)
+    }
+
+    /// Speech reports `supported` for assets that are on the device
+    /// while the app holds no reservation for their locale.
+    @Test func reportsInstalledAssetsWithoutAReservationAsAvailable() async {
+        let installed = Mutex<[Locale]>([Locale(identifier: "en_US")])
+        let model = SystemSpeechModel(
+            locale: Locale(identifier: "en-US"),
+            native: NativeSpeechQueries(
+                supportedLocale: { _ in Locale(identifier: "en_US") },
+                status: { _ in .supported },
+                installedLocales: { _ in installed.withLock { $0 } },
+                installationRequest: { _ in nil }
+            )
+        )
+        for request in [transcription, dictation] {
+            #expect(await model.availability(for: request) == .available)
+            #expect(await model.assetStatus(for: request) == .installed)
+        }
+        installed.withLock { $0 = [Locale(identifier: "en_GB")] }
+        for request in [transcription, dictation] {
+            #expect(await model.availability(for: request) == .unavailable(.assetsNotInstalled))
+            #expect(await model.assetStatus(for: request) == .supported)
+        }
     }
 }
