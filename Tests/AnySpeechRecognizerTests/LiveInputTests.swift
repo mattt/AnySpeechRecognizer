@@ -423,3 +423,52 @@ func finishingAfterATimeBeforeTheFirstBufferEndsAutonomousInput() async throws {
     await eventually { await !analyzer.isInputReserved }
     #expect(await analyzer.state == .finished)
 }
+
+/// A finalization that is cancelled before the first buffer ends at once,
+/// and the session goes on.
+@Test(.timeLimit(.minutes(1))) func aFinalizationCancelledBeforeTheFirstBufferEnds() async throws {
+    let executor = FakeExecutor()
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let finalization = Task { try await analyzer.finalize(through: seconds(1)) }
+    let other = Task { try await analyzer.finalize(through: seconds(1)) }
+    await eventually { await analyzer.preparationWaiterCount == 2 }
+    finalization.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await finalization.value }
+    }
+    #expect(await analyzer.preparationWaiterCount == 1)
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    continuation.finish()
+    try await completing { try await other.value }
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await analyzer.state == .finished)
+}
+
+/// A finalization that is cancelled while the modules prepare ends at once,
+/// without cancelling the preparation or the session.
+@Test(.timeLimit(.minutes(1))) func aFinalizationCancelledDuringPreparationLeavesTheSession()
+    async throws
+{
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    try await completing { await executor.prepareEntered.wait() }
+    let finalization = Task { try await analyzer.finalize(through: seconds(1)) }
+    // Let the call reach its wait. A cancellation before that has the same result.
+    try await Task.sleep(for: .milliseconds(20))
+    finalization.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await finalization.value }
+    }
+    #expect(await analyzer.state == .preparing)
+    await gate.open()
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await analyzer.state == .finished)
+    #expect(await executor.pulledFrames == 16_000)
+}

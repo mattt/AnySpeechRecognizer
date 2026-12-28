@@ -92,7 +92,7 @@ public final actor SpeechAnalyzer {
     var isInputReserved: Bool { inputActive }
     /// Whether the analyzer holds an input task, for tests.
     var hasInputTask: Bool { input.withLock { $0 != nil } }
-    private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    private var preparationWaiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
     /// The last module change, which the next one waits for.
     private var moduleChange: Task<Void, any Error>?
     /// The module changes that have not ended, by the order of their calls.
@@ -824,16 +824,42 @@ public final actor SpeechAnalyzer {
     }
 
     /// Waits until the first input prepares the modules, or the session ends.
+    /// Cancelling the caller ends the wait and leaves the session as it is.
     private func waitForPreparation() async throws {
-        if let preparation { return try await settle(preparation) }
-        try await withCheckedThrowingContinuation { preparationWaiters.append($0) }
+        if let preparation {
+            do {
+                try await CancellableWait.value(of: preparation)
+            } catch {
+                if let failure { throw failure }
+                throw error
+            }
+        } else {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<Void, any Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        preparationWaiters.append((id, continuation))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelPreparationWaiter(id) }
+            }
+        }
         try checkUsable()
+    }
+
+    private func cancelPreparationWaiter(_ id: UUID) {
+        guard let index = preparationWaiters.firstIndex(where: { $0.id == id }) else { return }
+        preparationWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     private func resumePreparationWaiters(throwing error: (any Error)?) {
         let waiters = preparationWaiters
         preparationWaiters.removeAll()
-        for waiter in waiters {
+        for (_, waiter) in waiters {
             if let error { waiter.resume(throwing: error) } else { waiter.resume() }
         }
     }
