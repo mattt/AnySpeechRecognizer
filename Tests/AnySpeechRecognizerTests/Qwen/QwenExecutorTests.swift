@@ -120,7 +120,7 @@ struct QwenExecutorTests {
         // or has ended without it.
         await eventually {
             if await preloaded.finalized.isOpen { return true }
-            return await preloaded.branch?.waiterCount == 1
+            return await preloaded.branch?.markWaiterCount == 1
         }
         await preloaded.release.open()
         try await finish.value

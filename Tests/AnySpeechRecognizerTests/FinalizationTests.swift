@@ -107,7 +107,8 @@ private actor SteppingExecutor: SpeechRecognitionExecutor, SpeakerDiarizationExe
     /// so that releasing the held buffer cannot come too early to show a premature finalization.
     func finalizationArrives(count: Int = 1) async {
         await eventually {
-            await self.finalizations.count + (self.branch?.waiterCount ?? 0) >= count
+            await self.finalizations.count + (self.branch?.waiterCount ?? 0)
+                + (self.branch?.markWaiterCount ?? 0) >= count
         }
     }
 }

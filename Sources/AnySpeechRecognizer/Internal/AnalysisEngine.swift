@@ -267,7 +267,12 @@ actor ExecutorEngine: AnalysisEngine {
         // No input arrives after `end`, so a finalization of later audio cannot complete.
         // The branch also rejects a wait that starts later.
         branch.failWaits(after: end)
-        if let end { try await finalize(through: end, branch: branch) }
+        if let end {
+            // The frames that the converter held have the source end of the buffer before them,
+            // so the finalization's wait for that time does not include them.
+            try await branch.waitUntilProcessed(mark: branch.sent)
+            try await finalize(through: end, branch: branch)
+        }
         branch.finish()
         await run.value
         guard !closed else { return }

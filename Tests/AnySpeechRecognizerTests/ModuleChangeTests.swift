@@ -582,6 +582,22 @@ private struct SlowModel: SpeechRecognitionModel {
     await analyzer.cancelAndFinishNow()
 }
 
+/// A finish through the end of input finalizes after a module has processed the frames
+/// that its converter held.
+@Test(.timeLimit(.minutes(1))) func aFinishFinalizesAfterTheFramesThatTheConverterHolds()
+    async throws
+{
+    let executor = SlowExecutor()
+    let module = SpeechTranscriber(model: SlowModel(executor: executor), attributeOptions: [])
+    let analyzer = SpeechAnalyzer(modules: [module])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(try highRateInput())
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await executor.processedAtFinalization == [16_000])
+}
+
 /// An executor that holds the short buffer that a converter's flush gives it.
 private actor TailHoldingExecutor: SpeechRecognitionExecutor {
     let entered = Gate()
