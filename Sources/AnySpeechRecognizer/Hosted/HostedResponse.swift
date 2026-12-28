@@ -191,6 +191,9 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
         let origin: String
     }
 
+    /// The header fields that have a hosted model's key.
+    private static let keyFields = ["Authorization", "x-goog-api-key"]
+
     private let state = Mutex<Refusal?>(nil)
 
     /// The redirect that the request ended with, if one was refused.
@@ -209,12 +212,23 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
             completionHandler(nil)
             return
         }
-        // URLSession takes the key out of the header, which the same server still needs.
+        // URLSession takes the key out of `Authorization` only. The key is out of every field
+        // here, because the session's delegate can send the request to another origin.
         var request = request
-        let field = "Authorization"
-        if request.value(forHTTPHeaderField: field) == nil {
-            let key = task.originalRequest?.value(forHTTPHeaderField: field)
-            request.setValue(key, forHTTPHeaderField: field)
+        for field in Self.keyFields { request.setValue(nil, forHTTPHeaderField: field) }
+        // The first server still needs the key, and no other server gets it.
+        let original = task.originalRequest
+        let follow: @Sendable (URLRequest?) -> Void = { decided in
+            guard var decided, Self.origin(decided.url) == Self.origin(original?.url) else {
+                return completionHandler(decided)
+            }
+            for field in Self.keyFields where decided.value(forHTTPHeaderField: field) == nil {
+                decided.setValue(
+                    original?.value(forHTTPHeaderField: field),
+                    forHTTPHeaderField: field
+                )
+            }
+            completionHandler(decided)
         }
         // This delegate replaces the method of the session's delegate, which still decides.
         let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
@@ -222,9 +236,9 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
             task: task,
             willPerformHTTPRedirection: response,
             newRequest: request,
-            completionHandler: completionHandler
+            completionHandler: follow
         )
-        if decided == nil { completionHandler(request) }
+        if decided == nil { follow(request) }
     }
 
     /// Refuses to store an answer.
@@ -244,7 +258,9 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
     private static func origin(_ url: URL?) -> String {
         let scheme = url?.scheme?.lowercased() ?? ""
         let port = url?.port ?? (scheme == "https" ? 443 : 80)
-        return "\(scheme)://\(url?.host()?.lowercased() ?? ""):\(port)"
+        let host = url?.host()?.lowercased() ?? ""
+        // `host()` gives an IPv6 address without the brackets that a URL needs.
+        return "\(scheme)://\(host.contains(":") ? "[\(host)]" : host):\(port)"
     }
 }
 

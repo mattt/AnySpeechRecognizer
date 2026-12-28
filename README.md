@@ -495,11 +495,6 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
-A request for `.audioTimeRange` fails
-with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
-when the last path component of the model ID starts with
-`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, such as `openai/gpt-4o-transcribe`.
-This check applies to every server, also one that you pass as `baseURL`.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
@@ -544,9 +539,9 @@ so a slow server can delay later results further.
 A request fails the session with `URLError.timedOut`
 when the server sends no data for five times the longest segment,
 which is 5 minutes with the default of 60 seconds, and never less than 60 seconds.
-`Options.requestTimeout` changes this time,
-and a longer `timeoutIntervalForRequest` of the model's `session` also applies.
-A shorter one does not.
+`Options.requestTimeout` sets another time.
+Without it, a longer `timeoutIntervalForRequest` of the model's `session` applies,
+and a shorter one does not.
 The session's `timeoutIntervalForResource` still limits the whole request.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
@@ -625,7 +620,8 @@ The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for wor
 It does not ask for Google's speaker labels;
 use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
 
-Segments, results, finalization, the handling of the key in errors,
+Segments, results, finalization, the time limit of a request,
+the handling of the key in errors,
 and the URL cache, which stores no request and no answer,
 are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
 These points are different:
@@ -650,6 +646,8 @@ These points are different:
   of a request that failed on the way.
   An answer that Google did not complete also throws,
   because its transcript can be cut short.
+  A completed answer without text gives no result, as for silence,
+  but it throws if it lists an error or reports output tokens.
 
 ## Speaker diarization
 
