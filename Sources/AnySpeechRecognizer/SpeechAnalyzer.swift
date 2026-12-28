@@ -907,8 +907,8 @@ public final actor SpeechAnalyzer {
 
     /// Finishes after the current input ends, finalizing all results.
     ///
-    /// If no input operation has started, the session finishes at once,
-    /// also when its modules are prepared.
+    /// If no input operation has started, the session finishes without input,
+    /// at once or after a preparation that is in progress.
     /// Speech's analyzer waits for an input sequence instead,
     /// so start the input before you call this method.
     /// - Throws: ``SpeechRecognitionError``,
@@ -1170,6 +1170,8 @@ public final actor SpeechAnalyzer {
     /// a module, the module's results close without a finalization,
     /// the finish cancels the module's preparation,
     /// and the change throws `CancellationError` if it has not installed the module.
+    /// A change that still waits for its turn then throws an error of the kind
+    /// ``SpeechRecognitionError/Kind/invalidSessionState`` and does not claim its modules.
     /// A finish chooses its modules when it starts to wait for them.
     /// A module that is installed later can read audio until the session finishes,
     /// but loses the results that it has not published by then,
