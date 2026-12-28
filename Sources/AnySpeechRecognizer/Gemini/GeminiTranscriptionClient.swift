@@ -222,13 +222,14 @@ extension GeminiTranscriptionClient {
         let steps: [Step]
         let errors: [Failure]?
 
-        /// Reads the status, and the steps, which only a completed interaction must have.
+        /// Reads the status, and the steps of a completed interaction.
+        /// Google leaves the steps out when the audio has no speech.
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             status = try container.decode(String.self, forKey: .status)
             steps =
                 status == Self.completed
-                ? try container.decode([Step].self, forKey: .steps) : []
+                ? try container.decodeIfPresent([Step].self, forKey: .steps) ?? [] : []
             errors = try? container.decode([Failure].self, forKey: .errors)
         }
 

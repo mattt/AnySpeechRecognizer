@@ -350,19 +350,24 @@ struct GeminiSpeechModelTests: HostedModelTests {
         #expect(texts(results) == ["One two. Three."])
     }
 
-    /// Silence, for which the model gives no text, gives no result.
-    @Test func givesNoResultWithoutText() async throws {
-        let server = StubServer()
-        server.enqueueJSON(
-            GeminiFixtures.segment(""),
-            #"{"status": "completed", "steps": []}"#
-        )
+    /// Silence, for which the model gives no text or no steps, gives no result,
+    /// and the segments around it keep theirs.
+    @Test(arguments: [
+        GeminiFixtures.segment(""),
+        #"{"status": "completed", "steps": []}"#,
+        #"{"status": "completed", "steps": null}"#,
+        #"{"status": "completed", "usage": {"total_output_tokens": 0}}"#,
+    ])
+    func givesNoResultWithoutText(silence: String) async throws {
+        let server = server("First.")
+        server.enqueueJSON(silence, GeminiFixtures.segment("Third."))
         let results = try await transcribe(
             model(server),
-            [input(frames: 16_000, start: seconds(0)), input(frames: 16_000, start: seconds(5))]
+            [0, 5, 10].map { input(frames: 16_000, start: seconds($0)) }
         )
-        #expect(server.requests.count == 2)
-        #expect(results.isEmpty)
+        #expect(server.requests.count == 3)
+        #expect(texts(results) == ["First.", " Third."])
+        #expect(results.map(\.range.start) == [seconds(0), seconds(10)])
     }
 
     /// Each segment has its own request, and results are spaced and stay in source order.
@@ -433,7 +438,7 @@ struct GeminiSpeechModelTests: HostedModelTests {
     }
 
     @Test(arguments: [
-        #"{"text": "Hello."}"#, #"{"status": "completed"}"#, "Hello.",
+        #"{"text": "Hello."}"#, #"{"status": "completed", "steps": "none"}"#, "Hello.",
         #"{"status": "completed", "steps": [{"type": "model_output", "content": [{"type": "text"}]}]}"#,
     ])
     func reportsAnUnreadableAnswer(body: String) async throws {
