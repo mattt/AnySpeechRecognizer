@@ -96,6 +96,35 @@ struct HostedCacheTests {
         #expect(stored == [])
     }
 
+    /// A redirect can change the request to a `GET` of a URL that has an old entry.
+    /// URLSession validates that entry and, by default, writes it again with the new key,
+    /// although the request has the header that stops the storage.
+    @Test(arguments: HostedModel.allCases)
+    func keepsTheKeyFromAnOldEntryThatIsStillValid(model: HostedModel) async throws {
+        let server = try await LoopbackServer { request in
+            if request.path == "/marker" { return .json("{}") }
+            if request.path != "/final" { return .redirect(to: "/final", status: 303) }
+            var response = LoopbackServer.Response.json(model.answer("Old."))
+            if request.headers["if-none-match"] != nil { response = .init(status: 304) }
+            response.headers["ETag"] = "\"1\""
+            response.headers["Cache-Control"] = "no-cache"
+            return response
+        }
+        let probe = try URLCacheProbe()
+        var old = URLRequest(url: try #require(URL(string: server.origin + "/final")))
+        old.setValue(model.keyValue("old-key"), forHTTPHeaderField: model.keyHeader)
+        _ = try await probe.session.data(for: old)
+        try #require(try await probe.stored(["old-key"], flushingWith: server) == ["old-key"])
+
+        let client = try model.client(server.origin, key: Self.key, session: probe.session)
+        #expect(try await client.transcribeOneSecond().text == "Old.")
+        let validation = server.requests.last { $0.path == "/final" }
+        #expect(validation?.headers["if-none-match"] == "\"1\"")
+        #expect(validation?.headers[model.keyHeader] == model.keyValue(Self.key))
+        let stored = try await probe.stored(Self.secrets, flushingWith: server)
+        #expect(stored == [])
+    }
+
     /// A protocol class of the session can allow storage, whatever the request's header says.
     @Test(arguments: HostedModel.allCases)
     func storesNothingThatAProtocolClassAllows(model: HostedModel) async throws {
