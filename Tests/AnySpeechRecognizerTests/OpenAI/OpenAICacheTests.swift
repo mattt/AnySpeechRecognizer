@@ -62,6 +62,39 @@ struct OpenAICacheTests {
         #expect(stored == [])
     }
 
+    /// A redirect can change the request to a `GET` of a URL that has an old entry.
+    /// URLSession validates that entry and, by default, writes it again with the new key,
+    /// although the request has the header that stops the storage.
+    @Test func keepsTheKeyFromAnOldEntryThatIsStillValid() async throws {
+        let server = try await LoopbackServer { request in
+            if request.path == "/marker" { return .json("{}") }
+            if request.path != "/final" { return .redirect(to: "/final", status: 303) }
+            var response = LoopbackServer.Response.json(#"{"text": "Old."}"#)
+            if request.headers["if-none-match"] != nil { response = .init(status: 304) }
+            response.headers["ETag"] = "\"1\""
+            response.headers["Cache-Control"] = "no-cache"
+            return response
+        }
+        // URLSession takes the key out of a redirected request, and a delegate can put it back.
+        let delegate = RedirectDelegate { request in
+            var request = request
+            request.setValue("Bearer \(Self.key)", forHTTPHeaderField: "Authorization")
+            return request
+        }
+        let probe = try URLCacheProbe(delegate: delegate)
+        var old = URLRequest(url: try #require(URL(string: server.origin + "/final")))
+        old.setValue("Bearer old-key", forHTTPHeaderField: "Authorization")
+        _ = try await probe.session.data(for: old)
+        try #require(try await probe.stored(["old-key"], flushingWith: server) == ["old-key"])
+
+        try await transcribe(server, probe)
+        let validation = server.requests.last { $0.path == "/final" }
+        #expect(validation?.headers["if-none-match"] == "\"1\"")
+        #expect(validation?.headers["authorization"] == "Bearer \(Self.key)")
+        let stored = try await probe.stored(Self.secrets, flushingWith: server)
+        #expect(stored == [])
+    }
+
     /// A protocol class of the session can allow storage, whatever the request's header says.
     @Test func storesNothingThatAProtocolClassAllows() async throws {
         let server = try await LoopbackServer { _ in .json("{}") }
