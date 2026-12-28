@@ -566,7 +566,7 @@ It then throws `CancellationError` or the session's error,
 while a module can still be stopping.
 ``SpeechAnalyzer-15uy6/finalizeAndFinishThroughEndOfInput()``
 first waits for the active input operation to end, as in version 0.3,
-and through version 0.5.0 that wait ends only when the input sequence
+and through version 0.5.1 that wait ends only when the input sequence
 returns from `next()`.
 In later versions, cancelling the task that awaits the finish also ends that wait
 and cancels the session.
