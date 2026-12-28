@@ -985,6 +985,10 @@ public final actor SpeechAnalyzer {
     ///
     /// If the analyzer already finishes by itself after a file,
     /// the call waits for that finish. Cancelling the call cancels the session.
+    ///
+    /// If the session fails or another call cancels it while this call waits for the input,
+    /// this call returns only after the input operation has ended.
+    /// An input sequence whose `next()` ignores cancellation delays that end until it returns.
     /// - Throws: ``SpeechRecognitionError``,
     ///   the error of Apple's Speech framework or of a custom model,
     ///   or `CancellationError` when the session is cancelled before it finishes.
@@ -1200,6 +1204,10 @@ public final actor SpeechAnalyzer {
 
     /// Cancels input and analysis, closes results, and waits for module cleanup.
     /// Buffered results are discarded. Repeated calls are safe.
+    ///
+    /// Unless the session has already finished, the call also waits
+    /// for the input operation to end.
+    /// An input sequence whose `next()` ignores cancellation delays that end until it returns.
     public func cancelAndFinishNow() async {
         if state == .finished { return }
         if state != .failed { state = .cancelled }
