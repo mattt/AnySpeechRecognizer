@@ -611,6 +611,31 @@ struct AudioBranchProcessingTests {
         #expect(try await pull.value == nil)
     }
 
+    /// Input that has ended reaches no time after its last buffer,
+    /// so a wait for one ends at once, also while buffers are queued.
+    @Test func aWaitThatStartsAfterTheEndOfInputDoesNotWaitForLaterInput() async throws {
+        try await branch.send(item(0))
+        try await branch.send(item(1, sourceEnd: 2.25))
+        branch.finish()
+        let branch = branch
+        for time in [2.5, 3] {
+            await #expect(throws: CancellationError.self) {
+                try await completing(within: .seconds(2)) {
+                    try await branch.waitUntilProcessed(through: seconds(time))
+                }
+            }
+            await #expect(throws: CancellationError.self) {
+                try await completing(within: .seconds(2)) {
+                    try await branch.waitUntilPulled(through: seconds(time))
+                }
+            }
+        }
+        // The queued buffers still complete a wait for their own time.
+        let last = await wait(through: 2.25)
+        while try await branch.next() != nil {}
+        try await completing { try await last.value }
+    }
+
     /// A pull that returns the next buffer or a boundary completes only the buffer before it.
     @Test func aPullCompletesThePreviousBuffer() async throws {
         try await branch.send(item(0))
