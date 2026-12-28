@@ -1020,6 +1020,14 @@ public final actor SpeechAnalyzer {
             // A module change can add modules after the finish took its slots above.
             for slot in self.slots { slot.input.branch.finish() }
             for binding in bindings { binding.finish(nil, false) }
+            // A change can still wait for a module that prepares,
+            // and the finish does not wait for that module to stop.
+            let preparing = cancelModuleChanges()
+            Task.detached {
+                await withTaskGroup(of: Void.self) { group in
+                    for engine in preparing { group.addTask { await engine.cancel(error: nil) } }
+                }
+            }
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
@@ -1061,14 +1069,9 @@ public final actor SpeechAnalyzer {
         let active = input.withLock { $0 }
         active?.cancel()
         preparation?.cancel()
-        // A change that is preparing a module stops, and so does each change queued behind it.
-        // A cancelled preparation does not reach its executor, which cleanup cancels below.
-        for change in pendingModuleChanges.values { change.cancel() }
+        let preparing = cancelModuleChanges()
         let slots = slots
         let bindings = bindings
-        // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
-        let preparing = preparingEngines
-        preparingEngines.removeAll()
         // The results close with the session's error before a finish or a release of the analyzer
         // can let a module end its results without it.
         let discarded = DiscardedResults(bindings.map { $0.close(error, error == nil) })
@@ -1093,6 +1096,18 @@ public final actor SpeechAnalyzer {
         }
         cleanup = task
         return task
+    }
+
+    /// Cancels the module changes that have not ended, and takes the engines that prepare,
+    /// so that the analyzer does not keep them after it ends.
+    ///
+    /// A change that is preparing a module stops, and so does each change queued behind it.
+    /// - Returns: The engines, which the caller must cancel:
+    ///   the cancellation of a preparation does not reach its executor.
+    private func cancelModuleChanges() -> [any AnalysisEngine] {
+        for change in pendingModuleChanges.values { change.cancel() }
+        defer { preparingEngines.removeAll() }
+        return preparingEngines
     }
 
     /// Records a session failure, closes every module's results, and starts cleanup.
@@ -1136,6 +1151,7 @@ public final actor SpeechAnalyzer {
     /// a change waits until the change before it has prepared and installed its modules.
     /// A finish does not wait for a change. If the session finishes while a change is adding
     /// a module, the module's results close without a finalization,
+    /// the finish cancels the module's preparation,
     /// and the change throws `CancellationError` if it has not installed the module.
     /// A finish chooses its modules when it starts to wait for them.
     /// A module that is installed later can read audio until the session finishes,
