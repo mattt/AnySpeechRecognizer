@@ -67,13 +67,21 @@ struct HostedRedirectTests {
         #expect(other.requests.isEmpty)
     }
 
-    /// A delegate of the session still decides about a redirect on the same origin.
-    @Test(arguments: HostedModel.allCases)
-    func asksTheDelegateOfTheSession(model: HostedModel) async throws {
+    /// A delegate of the session still decides about a redirect on the same origin,
+    /// also when its class does not declare the protocol of the method.
+    @Test(
+        arguments: HostedModel.allCases,
+        [
+            RedirectDelegate { $0.url?.path() == "/moved" ? nil : $0 },
+            UndeclaredRedirectDelegate(), ForwardingDelegate(target: RedirectDelegate { _ in nil }),
+        ] as [any URLSessionDelegate]
+    )
+    func asksTheDelegateOfTheSession(model: HostedModel, delegate: any URLSessionDelegate)
+        async throws
+    {
         let server = try await LoopbackServer { request in
             request.path == "/moved" ? .json(model.answer("Hello.")) : .redirect(to: "/moved")
         }
-        let delegate = RedirectDelegate { $0.url?.path() == "/moved" ? nil : $0 }
         let session = session(delegate: delegate)
         defer { session.invalidateAndCancel() }
         let client = try model.client(server.origin, key: Self.key, session: session)
