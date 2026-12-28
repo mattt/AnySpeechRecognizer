@@ -1067,6 +1067,9 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
+- If you add an Apple-backed module to a running session that has none,
+  audio that arrives while `setModules(_:)` adds the module
+  can produce no results for it when no more audio follows.
 - An interrupted download keeps the files that finished,
   but a partial file starts over
   ([swift-huggingface#97](https://github.com/huggingface/swift-huggingface/issues/97)).

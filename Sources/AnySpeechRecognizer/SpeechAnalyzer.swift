@@ -1128,6 +1128,9 @@ public final actor SpeechAnalyzer {
     /// An Apple-backed module discards its results that are not final yet:
     /// to keep them, first call ``finalize(through:)`` with a time that the input has passed.
     /// The analyzer does not wait for a module to read input from before its addition.
+    /// If a running session has no Apple-backed module and you add one,
+    /// audio that arrives during the change can produce no results for that module
+    /// when no more audio follows.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
