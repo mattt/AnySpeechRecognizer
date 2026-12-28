@@ -110,7 +110,7 @@ struct HostedCacheTests {
 }
 
 /// Answers each request except the probe's with a transcript that the cache can store.
-private final class StoringProtocol: URLProtocol {
+private final class StoringProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.path() != "/marker"
     }

@@ -233,7 +233,9 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
             completionHandler(decided)
         }
         // This delegate replaces the method of the session's delegate, which still decides.
-        let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
+        // A call on `AnyObject` asks whether it responds to the message, as URLSession does.
+        // Its class can have the method without declaring `URLSessionTaskDelegate`.
+        let decided: Void? = (session.delegate as AnyObject?)?.urlSession?(
             session,
             task: task,
             willPerformHTTPRedirection: response,
