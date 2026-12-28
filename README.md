@@ -1059,8 +1059,6 @@ was 25.73% for v2 and 23.42% for v2.1.
   with only two short recordings of synthetic speech.
   It has not been run against OpenRouter, Groq, or a local server,
   and the opt-in integration tests have not been run.
-- With Apple's analyzer, `finalize(through:)` for the newest audio
-  can wait until more input arrives while the input stream stays open.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.

@@ -329,8 +329,9 @@ actor NativeEngine: AnalysisEngine {
     /// The waits for Speech's finalizations and finishes, which end when the engine is cancelled.
     private var speechWaits: [Int: Task<Void, any Error>] = [:]
     private var speechWaitCount = 0
-    /// The waits in `speechWaits` that end without an error when the last module is removed.
-    private var finalizationWaits: Set<Int> = []
+    /// The requests for a time that Speech has not answered.
+    /// Their waits end without an error when the last module is removed.
+    private var speechRequests: [Int: @Sendable () async throws -> Void] = [:]
     /// The last call to Speech's analyzer, for tests.
     private(set) var lastSpeechCall: Task<Void, any Error>?
 
@@ -430,6 +431,7 @@ actor NativeEngine: AnalysisEngine {
             }
             let segment = NativeInput(branch: branch, first: first)
             _ = try await analyzer.analyzeSequence(segment)
+            repeatSpeechRequests()
             markConsumed(through: segment.end)
             if segment.reachedEnd { return }
         }
@@ -455,23 +457,30 @@ actor NativeEngine: AnalysisEngine {
         for (_, waiter) in waiters { waiter.resume(throwing: CancellationError()) }
     }
 
+    /// Finalizes results through a source time that the engine has read.
+    ///
+    /// The branch, and not Speech, waits for the time.
+    /// Speech waits for the sample that starts at a time,
+    /// so at the end of the audio it would wait for a sample that might never come.
+    /// It can also leave a request without an answer, until later audio arrives,
+    /// if the request arrives before Speech asks for the buffer
+    /// after the one that contains the time.
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
-        // Speech answers a request for results that a finish has already finalized.
         guard let analyzer, !cancelled else { throw CancellationError() }
+        try await branch.waitUntilProcessed(through: time)
+        guard let speechTime = speechTime(for: time, in: branch) else { return }
         let finalizeSpeech = finalizeSpeech
-        while true {
-            if members.isEmpty {
-                // Speech's analyzer does not answer without a module.
-                // A change can add one before input reaches the time.
-                try await branch.waitUntilPulled(through: time)
-                guard !cancelled else { throw CancellationError() }
-                if members.isEmpty { return }
-            }
-            let answered = try await callSpeech(finalizing: true) {
-                try await finalizeSpeech(analyzer, time)
-            }
-            if answered { return }
-        }
+        // Speech answers a request for results that a finish has already finalized.
+        try await callSpeech(finalizing: true) { try await finalizeSpeech(analyzer, speechTime) }
+    }
+
+    /// The time to give to Speech for a source time that the engine has read:
+    /// at most the start of the last sample that Speech received.
+    /// - Returns: The time, or `nil` if Speech has no module or no audio, and does not answer.
+    private func speechTime(for time: CMTime, in branch: AudioBranch) -> CMTime? {
+        guard !members.isEmpty, let end = branch.pulledAudioEnd else { return nil }
+        let sample = CMTime(value: 1, timescale: CMTimeScale(branch.format.sampleRate))
+        return min(time, end - sample)
     }
 
     /// Calls Speech's analyzer.
@@ -480,8 +489,8 @@ actor NativeEngine: AnalysisEngine {
     /// so the wait ends when the caller or the session is cancelled, or the session fails.
     /// The call then reports a later failure, other than `CancellationError`,
     /// to the session itself.
-    /// - Parameter finalizing: Whether the call only finalizes results,
-    ///   so that the wait also ends, without an error, when no module remains.
+    /// - Parameter finalizing: Whether the wait also ends, without an error,
+    ///   when no module remains.
     /// - Returns: Whether Speech answered, and not the removal of the last module.
     @discardableResult
     private func callSpeech(
@@ -500,15 +509,15 @@ actor NativeEngine: AnalysisEngine {
         speechWaitCount += 1
         let id = speechWaitCount
         speechWaits[id] = wait
-        if finalizing { finalizationWaits.insert(id) }
+        if finalizing { speechRequests[id] = body }
         defer {
             speechWaits[id] = nil
-            finalizationWaits.remove(id)
+            speechRequests[id] = nil
         }
         do {
             try await FinalizationQueue.wait(for: wait)
             return true
-        } catch is CancellationError where finalizing && !finalizationWaits.contains(id) {
+        } catch is CancellationError where finalizing && speechRequests[id] == nil {
             // The removal of the last module ended the wait.
             guard !cancelled else { throw CancellationError() }
             try Task.checkCancellation()
@@ -516,10 +525,19 @@ actor NativeEngine: AnalysisEngine {
         }
     }
 
+    /// Repeats the requests that Speech has not answered when its input sequence ends.
+    ///
+    /// Speech can leave a request without an answer if the sequence ends just after the request.
+    /// The same request after the end of the sequence gets an answer, and so does the first one.
+    private func repeatSpeechRequests() {
+        // The first request reports an error of Speech.
+        for request in speechRequests.values { Task { try? await request() } }
+    }
+
     /// Ends the waits for Speech's finalizations, which Speech does not answer without a module.
     private func endFinalizationWaits() {
-        let ids = finalizationWaits
-        finalizationWaits.removeAll()
+        let ids = speechRequests.keys
+        speechRequests.removeAll()
         for id in ids { speechWaits[id]?.cancel() }
     }
 
@@ -585,9 +603,11 @@ actor NativeEngine: AnalysisEngine {
     }
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
-        if let analyzer {
+        // As in a finalization, the branch waits for the time.
+        try await branch.waitUntilProcessed(through: time)
+        if let analyzer, let speechTime = speechTime(for: time, in: branch) {
             let finish = finishSpeechAfter
-            try await callSpeech { try await finish(analyzer, time) }
+            try await callSpeech(finalizing: true) { try await finish(analyzer, speechTime) }
         }
         branch.finish()
         await run.value
