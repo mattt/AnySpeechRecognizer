@@ -49,7 +49,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.4.0")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.0")
 ```
 
 The package uses
@@ -449,7 +449,7 @@ and those of Transcribe 2 in int8:
 
 | Model | Files | Peak memory on a Mac | First segment in a process |
 | --- | --- | --- | --- |
-| Nano | 0.94 GB | about 0.6 GB (1.6 GB resident) | about 0.4 seconds longer |
+| Nano | 0.94 GB | about 0.5 GB (1.6 GB resident) | about 0.4 seconds longer |
 | Transcribe 2 | 2.24 GB | about 9 GB (4.3 GB resident) | 9 to 13 seconds longer |
 
 Peak memory is the physical footprint, which includes memory that the GPU uses
@@ -495,6 +495,11 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
+A request for `.audioTimeRange` fails
+with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
+when the last path component of the model ID starts with
+`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, such as `openai/gpt-4o-transcribe`.
+This check applies to every server, also one that you pass as `baseURL`.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
@@ -507,6 +512,7 @@ and a header that keeps it in an encoded form is left out.
 A body that keeps it in an encoded form, or that starts as JSON but does not parse,
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
+Requests and answers do not go into the URL cache of the model's session.
 Do not put credentials in the base URL,
 because the `URLError` of a request that fails on the way names the request's URL.
 The model reads at most 4 MiB of a response;
@@ -618,7 +624,8 @@ The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for wor
 It does not ask for Google's speaker labels;
 use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
 
-Segments, results, finalization, and the handling of the key in errors
+Segments, results, finalization, the handling of the key in errors,
+and the URL cache, which stores no request and no answer,
 are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
 These points are different:
 
@@ -909,6 +916,21 @@ shows the changes to preparation, availability, and asset installation.
   (match `error.kind == .missingAssets`).
   Convert staged Cohere directories again with the current
   [`Tools/CohereConversion`](Tools/CohereConversion) tool.
+- The built-in Cohere conversions also have new revisions,
+  so files that version 0.4.1 installed no longer count as installed.
+  Until the new files are installed,
+  `CohereSpeechModel` reports `.unavailable(.assetsNotInstalled)`,
+  and analysis throws `SpeechRecognitionError` of kind `.missingAssets`.
+  Request an installation with `AssetInventory` again,
+  or run `hear prepare --backend cohere`,
+  with `--version 2.0` for Transcribe 2.
+  The files are 0.94 GB for Nano and 2.24 GB for Transcribe 2.
+  Files that did not change are not downloaded again while the old revision is in the cache,
+  which leaves about 0.89 GB for Nano and 0.15 GB for Transcribe 2.
+  The old revision's files stay on disk,
+  and you can delete them after the new installation.
+- Nano's transcripts can differ slightly from those of version 0.4.1:
+  5 of the 845 files of our evaluation had a different transcript.
 
 ## Migrating to 0.4.0
 
