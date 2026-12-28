@@ -394,11 +394,9 @@ private struct InputFailure: Error, Equatable { let id: Int }
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
         await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
-        // The added module has received no input, so the finish waits for it.
-        let added = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
-        try await analyzer.setModules([first, added])
-        let finish = Task { try await analyzer.finish(after: seconds(1)) }
-        await eventually { await analyzer.inputs.first?.branch.isFinished == true }
+        // The input has not reached the time, so the finish waits for it.
+        let finish = Task { try await analyzer.finish(after: seconds(2)) }
+        await eventually { await analyzer.inputs.first?.branch.waiterCount == 1 }
         continuation.finish(throwing: CancellationError())
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(5)) { try await finish.value }

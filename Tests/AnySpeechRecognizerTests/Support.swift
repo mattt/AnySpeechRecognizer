@@ -231,12 +231,12 @@ func pcmBuffer(
     return buffer
 }
 
-/// A 16 kHz mono Int16 input. Apple's `AnalyzerInput` initializer traps on Float32
+/// A mono Int16 input. Apple's `AnalyzerInput` initializer traps on Float32
 /// buffers on macOS 27.0.1, and Apple's native best format is Int16.
-func input(frames: Int, start: CMTime? = nil) -> AnalyzerInput {
+func input(frames: Int, sampleRate: Double = 16_000, start: CMTime? = nil) -> AnalyzerInput {
     let format = AVAudioFormat(
         commonFormat: .pcmFormatInt16,
-        sampleRate: 16_000,
+        sampleRate: sampleRate,
         channels: 1,
         interleaved: true
     )!

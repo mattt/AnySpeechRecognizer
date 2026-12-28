@@ -481,6 +481,8 @@ public final actor SpeechAnalyzer {
                     _ = await self?.fail(error)
                 }
             }
+            // The module gets no input from before its start, so it does not wait for that input.
+            if let end = timeline.lastEnd { branch.advance(sourceEnd: end) }
             slots.append(Slot(engine: engine, input: input, run: run, moduleIDs: ids))
         }
         preparingEngines.removeAll()
@@ -714,7 +716,8 @@ public final actor SpeechAnalyzer {
                 try await input.flush(sourceEnd: last)
                 input.branch.sendBoundary()
             }
-            for slot in slots {
+            // A module that a change added during the flush did not get the end of this input.
+            for slot in slots where inputs.contains(where: { $0 === slot.input }) {
                 // Converted buffers can end a fraction of a frame before the source.
                 let converted = last - CMTime(value: 1, timescale: 1000)
                 try await slot.engine.waitUntilConsumed(
@@ -1128,11 +1131,7 @@ public final actor SpeechAnalyzer {
     /// and add another Apple-backed module after the last audio has arrived,
     /// ``finalize(through:)``, ``finalizeAndFinish(through:)``,
     /// and ``finalizeAndFinishThroughEndOfInput()`` wait until the session is cancelled.
-    /// If a module that is not Apple-backed was added after the last buffer,
-    /// its removal waits until the next buffer arrives, the active input operation ends
-    /// after it has read audio, or the session is cancelled.
-    /// ``finish(after:)`` does not end this wait.
-    /// To avoid the wait, remove the module after it has received a buffer.
+    /// The analyzer does not wait for a module to read input from before its addition.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.

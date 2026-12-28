@@ -608,3 +608,55 @@ private struct TailHoldingModel: SpeechRecognitionModel {
     #expect(await analyzer.state == .finished)
     await analyzer.cancelAndFinishNow()
 }
+
+/// Calls that wait for a source time.
+enum TimedCall: CaseIterable, Sendable { case finalizeAll, finalize, finish, finalizeAndFinish }
+
+/// A module that is added after the last buffer gets no more input,
+/// so a call for a time that the input has passed does not wait for it.
+@Test(.timeLimit(.minutes(1)), arguments: TimedCall.allCases)
+func aModuleAddedAfterTheLastBufferDoesNotWaitForInput(call: TimedCall) async throws {
+    let first = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let added = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [first])
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    _ = try await analyzer.analyzeSequence(from: audio)
+    try await analyzer.setModules([first, added])
+    let end = seconds(1)
+    switch call {
+    case .finalizeAll: try await completing { try await analyzer.finalize(through: nil) }
+    case .finalize: try await completing { try await analyzer.finalize(through: end) }
+    case .finish: try await completing { try await analyzer.finish(after: end) }
+    case .finalizeAndFinish:
+        try await completing { try await analyzer.finalizeAndFinish(through: end) }
+    }
+    // The removal of such a module does not wait for input either.
+    if await analyzer.state != .finished {
+        try await completing { try await analyzer.setModules([first]) }
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    }
+    #expect(await analyzer.state == .finished)
+    await analyzer.cancelAndFinishNow()
+}
+
+/// A module that is added while the end of an input operation waits for a slow module
+/// gets no end of input, so the operation and the finish do not wait for it.
+@Test(.timeLimit(.minutes(1))) func aModuleAddedDuringTheLastFlushDoesNotStallTheInput() async throws {
+    let gate = Gate()
+    let slow = SpeechTranscriber(model: FakeModel(executor: FakeExecutor(analyzeGate: gate)))
+    let added = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [slow])
+    let (stream, continuation) = liveInput()
+    let analysis = Task { try await analyzer.analyzeSequence(stream) }
+    // The converted buffers fill the module's queue, so the flush of the converter waits.
+    for _ in 0 ..< 8 { continuation.yield(input(frames: 4_800, sampleRate: 48_000)) }
+    continuation.finish()
+    await eventually { await analyzer.inputs.first?.branch.producerCount == 1 }
+    try await completing { try await analyzer.setModules([slow, added]) }
+    await gate.open()
+    _ = try await completing { try await analysis.value }
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await analyzer.state == .finished)
+}

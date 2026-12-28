@@ -422,7 +422,10 @@ actor NativeEngine: AnalysisEngine {
             let first: TimedAudioBuffer
             switch try await branch.pull(observingBoundaries: true) {
             case .audio(let audio): first = audio
-            case .boundary: continue
+            case .boundary:
+                // The engine can get the end of an input operation without its audio.
+                if let end = branch.pulledThrough { markConsumed(through: end) }
+                continue
             case .end: return
             }
             let segment = NativeInput(branch: branch, first: first)
