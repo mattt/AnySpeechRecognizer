@@ -539,9 +539,9 @@ so a slow server can delay later results further.
 A request fails the session with `URLError.timedOut`
 when the server sends no data for five times the longest segment,
 which is 5 minutes with the default of 60 seconds, and never less than 60 seconds.
-`Options.requestTimeout` changes this time,
-and a longer `timeoutIntervalForRequest` of the model's `session` also applies.
-A shorter one does not.
+`Options.requestTimeout` sets another time.
+Without it, a longer `timeoutIntervalForRequest` of the model's `session` applies,
+and a shorter one does not.
 The session's `timeoutIntervalForResource` still limits the whole request.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
@@ -620,7 +620,8 @@ The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for wor
 It does not ask for Google's speaker labels;
 use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
 
-Segments, results, finalization, the handling of the key in errors,
+Segments, results, finalization, the time limit of a request,
+the handling of the key in errors,
 and the URL cache, which stores no request and no answer,
 are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
 These points are different:
