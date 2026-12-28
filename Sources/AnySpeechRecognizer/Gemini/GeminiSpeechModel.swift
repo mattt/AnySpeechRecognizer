@@ -325,7 +325,8 @@ public struct GeminiSpeechModelError: Error, Sendable, CustomStringConvertible, 
         /// A successful answer could not be read as a transcription.
         public static let decodingError = Kind("Decoding error")
         /// The server answered with an interaction whose status is not `completed`,
-        /// such as `failed` or `incomplete`, so its transcript can be missing or cut short.
+        /// such as `failed` or `incomplete`, so its transcript can be missing or cut short,
+        /// or with a completed one that has no text but lists an error or reports output tokens.
         public static let incompleteInteraction = Kind("Incomplete interaction")
     }
 

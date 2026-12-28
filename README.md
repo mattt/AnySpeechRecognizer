@@ -495,11 +495,6 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
-A request for `.audioTimeRange` fails
-with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
-when the last path component of the model ID starts with
-`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, such as `openai/gpt-4o-transcribe`.
-This check applies to every server, also one that you pass as `baseURL`.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
@@ -650,6 +645,8 @@ These points are different:
   of a request that failed on the way.
   An answer that Google did not complete also throws,
   because its transcript can be cut short.
+  A completed answer without text gives no result, as for silence,
+  but it throws if it lists an error or reports output tokens.
 
 ## Speaker diarization
 
