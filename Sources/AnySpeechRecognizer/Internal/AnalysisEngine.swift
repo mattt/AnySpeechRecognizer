@@ -233,25 +233,28 @@ actor ExecutorEngine: AnalysisEngine {
             try await FinalizationQueue.reportingFailure(to: events) {
                 try await executor.finalize(through: time)
             }
-            await self.recordFinalization(through: time)
+            try await self.recordFinalization(through: time)
         }
         try await FinalizationQueue.wait(for: task)
     }
 
-    private func recordFinalization(through time: CMTime) {
+    /// - Throws: `CancellationError` if a finish stopped the executor first,
+    ///   which can then return without the results.
+    private func recordFinalization(through time: CMTime) throws {
+        guard !closed else { throw CancellationError() }
         finalizedThrough = max(finalizedThrough ?? time, time)
     }
 
     /// Whether the executor has read input that is not final through a time.
     /// - Throws: `CancellationError` if the session ended before a finalization through the time.
     private func needsFinalization(through time: CMTime) throws -> Bool {
+        // A module that is added after the last input reads nothing.
+        guard let branch, branch.pulled > 0 else { return false }
         // Requests whose input arrives together can enter the queue in any order.
         if let finalizedThrough, closed ? finalizedThrough >= time : finalizedThrough > time {
             return false
         }
         guard !closed else { throw CancellationError() }
-        // A module that is added after the last input reads nothing.
-        guard let branch, branch.pulled > 0 else { return false }
         return finalization.map { $0 <= time } ?? true
     }
 
@@ -267,7 +270,12 @@ actor ExecutorEngine: AnalysisEngine {
         // No input arrives after `end`, so a finalization of later audio cannot complete.
         // The branch also rejects a wait that starts later.
         branch.failWaits(after: end)
-        if let end { try await finalize(through: end, branch: branch) }
+        if let end {
+            // The frames that the converter held have the source end of the buffer before them,
+            // so the finalization's wait for that time does not include them.
+            try await branch.waitUntilProcessed(mark: branch.sent)
+            try await finalize(through: end, branch: branch)
+        }
         branch.finish()
         await run.value
         guard !closed else { return }
@@ -428,6 +436,11 @@ actor NativeEngine: AnalysisEngine {
         }
         try await analyzer.setContext(context)
         try await analyzer.prepareToAnalyze(in: format)
+        // A cancellation during the wait above did not find Speech's analyzer.
+        guard !closed else {
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
+        }
         self.analyzer = analyzer
         for (binding, member) in members { startForwarding(binding, member) }
     }
