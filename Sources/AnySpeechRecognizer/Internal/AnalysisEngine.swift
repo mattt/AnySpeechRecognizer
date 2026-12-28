@@ -427,6 +427,11 @@ actor NativeEngine: AnalysisEngine {
         }
         try await analyzer.setContext(context)
         try await analyzer.prepareToAnalyze(in: format)
+        // A cancellation during the wait above did not find Speech's analyzer.
+        guard !closed else {
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
+        }
         self.analyzer = analyzer
         for (binding, member) in members { startForwarding(binding, member) }
     }
