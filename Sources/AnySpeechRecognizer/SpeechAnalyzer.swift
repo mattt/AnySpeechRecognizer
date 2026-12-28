@@ -86,6 +86,10 @@ public final actor SpeechAnalyzer {
     private var finishing = false
     /// The time that the current finish waits for, or `nil` for the end of input.
     private var finishTime: CMTime?
+    /// Whether a file that finishes the session has ended while a finish waits for a later time.
+    private var fileEndedBeforeFinishTime = false
+    /// The finish that the analyzer started after a file, which a caller's finish waits for.
+    private var automaticFinish: Task<Void, any Error>?
     /// The wait of a finish for its modules, which cleanup ends.
     private var finishWait: CancellableWait?
     /// The last finish's work on its modules, for tests.
@@ -580,12 +584,34 @@ public final actor SpeechAnalyzer {
     /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
         guard finishAfter, case .success = result else { return }
-        // A finish that the caller has started ends the session,
-        // unless it waits for audio after the end of the file, which does not come.
-        if finishing, finishTime.map({ time in timeline.lastEnd.map { time <= $0 } ?? false }) ?? true {
+        guard finishing else {
+            let finish = Task {
+                do {
+                    try await self.finish(finalizing: true, after: nil, isAutomatic: true)
+                } catch {
+                    throw self.fail(error)
+                }
+            }
+            automaticFinish = finish
+            _ = await finish.result
             return
         }
-        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = fail(error) }
+        // The finish that the caller has started ends the session.
+        // If it waits for audio after the end of the file, no more audio can come,
+        // so the results become final, as in the automatic finish, and then the wait ends.
+        guard let finishTime, timeline.lastEnd.map({ $0 < finishTime }) ?? true else { return }
+        if prepared, let end = timeline.lastEnd {
+            // An error has failed the session, or the finish throws the same cancellation.
+            try? await finalizeEngines(through: end)
+        }
+        fileEndedBeforeFinishTime = true
+        endWaitsForFinishTime()
+    }
+
+    /// Lets every module pass the time of the current finish, which no input reaches.
+    private func endWaitsForFinishTime() {
+        guard fileEndedBeforeFinishTime, let finishTime else { return }
+        for slot in slots { slot.input.branch.advance(sourceEnd: finishTime) }
     }
 
     /// Claims the single input slot.
@@ -922,6 +948,9 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finishes after the current input ends, finalizing all results.
+    ///
+    /// If the analyzer already finishes by itself after a file,
+    /// the call waits for that finish. Cancelling the call cancels the session.
     /// - Throws: ``SpeechRecognitionError``,
     ///   the error of Apple's Speech framework or of a custom model,
     ///   or `CancellationError` when the session is cancelled before it finishes.
@@ -939,8 +968,17 @@ public final actor SpeechAnalyzer {
     ///   or of a custom model, or `CancellationError`.
     ///   If a module change removes every module before one finalizes through the time,
     ///   the call throws `CancellationError` and the session continues.
+    ///   After a file that started with `finishAfterFile: true` ends,
+    ///   the call waits for the session to finish, also when the time is after the end of the file.
     public func finalizeAndFinish(through time: CMTime) async throws {
-        try await finalize(through: time)
+        do {
+            try await finalize(through: time)
+        } catch {
+            // The automatic finish ends a finalization of later audio, and it finalizes
+            // all results itself, so the call has the result of that finish.
+            guard automaticFinish != nil, failure == nil, state != .cancelled, !Task.isCancelled
+            else { throw error }
+        }
         try await finish(after: time)
     }
 
@@ -954,6 +992,8 @@ public final actor SpeechAnalyzer {
     /// until the modules have read through the time or the session ends.
     /// These are the modules that are installed when the wait starts:
     /// the finish does not wait for a module that ``setModules(_:)`` installs later.
+    /// If a file that started with `finishAfterFile: true` ends before the time,
+    /// the results become final and the session finishes without an error.
     /// - Parameter time: The requested source time.
     ///   A session that is preparing or prepared finishes
     ///   when the modules that the finish waits for have read through this time.
@@ -964,9 +1004,21 @@ public final actor SpeechAnalyzer {
         try await finish(finalizing: false, after: time)
     }
 
-    private func finish(finalizing: Bool, after time: CMTime?) async throws {
+    private func finish(
+        finalizing: Bool,
+        after time: CMTime?,
+        isAutomatic: Bool = false
+    ) async throws {
         if state == .finished { return }
         try checkUsable()
+        if let automaticFinish, !isAutomatic {
+            do {
+                return try await CancellableWait.value(of: automaticFinish)
+            } catch {
+                // As in a finish of the caller's own, a cancelled caller cancels the session.
+                throw failure ?? fail(error)
+            }
+        }
         guard !finishing else {
             throw SpeechRecognitionError.invalidSessionState("The analyzer is already finishing.")
         }
@@ -994,6 +1046,7 @@ public final actor SpeechAnalyzer {
             // Cleanup can start during the flush, and it ends only a wait that it can see,
             // so the check and the registration of the wait below do not suspend between them.
             try checkUsable()
+            endWaitsForFinishTime()
             let end = timeline.lastEnd
             let slots = slots
             // The work holds the analyzer weakly, so that a module that is slow to stop

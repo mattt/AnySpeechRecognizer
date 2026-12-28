@@ -197,6 +197,8 @@ after the last buffer, the wait until each module has read its input,
 and, after an input without audio, the check that each model is available.
 An analyzer that you start with `finishAfterFile: true`
 finishes its file without a reference.
+You can also finish such a session yourself:
+a finish that you call after the file has ended waits for the analyzer's own finish.
 
 `finish(after:)` and `finalizeAndFinish(through:)` can finish a session
 while an input operation is still reading input.

@@ -447,6 +447,106 @@ func finishingAFileThatFinishesByItselfKeepsItsResults() async throws {
     #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
 }
 
+/// The ways in which a caller can finish a session.
+enum CallersFinish: CaseIterable, Sendable {
+    case throughEndOfInput, finalizeAndFinish, finish
+
+    func callAsFunction(_ analyzer: SpeechAnalyzer, _ time: CMTime) async throws {
+        switch self {
+        case .throughEndOfInput: try await analyzer.finalizeAndFinishThroughEndOfInput()
+        case .finalizeAndFinish: try await analyzer.finalizeAndFinish(through: time)
+        case .finish: try await analyzer.finish(after: time)
+        }
+    }
+}
+
+/// A caller's finish that starts during the automatic finish waits for it.
+@Test(.timeLimit(.minutes(1)), arguments: CallersFinish.allCases, [1.0, 2.0])
+func aFinishDuringTheAutomaticFinishWaitsForIt(call: CallersFinish, time: Double) async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    let gate = Gate()
+    let executor = FakeExecutor(snapshots: [snapshot("Kept.")], finalizeGate: gate)
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+    // Only the automatic finish finalizes.
+    try await completing { await executor.finalizeEntered.wait() }
+    let finish = Task { try await call(analyzer, seconds(time)) }
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(await analyzer.state != .finished)
+    await gate.open()
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
+    // A finish after the end has no effect.
+    try await completing { try await call(analyzer, seconds(time)) }
+}
+
+/// A caller's finish that waits for the automatic finish throws that finish's error.
+@Test(.timeLimit(.minutes(1)), arguments: CallersFinish.allCases)
+func aFinishThatWaitsForTheAutomaticFinishThrowsItsError(call: CallersFinish) async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    let gate = Gate()
+    let executor = FakeExecutor(finalizeGate: gate, finalizationError: .backend)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+    try await completing { await executor.finalizeEntered.wait() }
+    let finish = Task { try await call(analyzer, seconds(1)) }
+    try await Task.sleep(for: .milliseconds(20))
+    await gate.open()
+    await #expect(throws: TestFailure.backend) { try await completing { try await finish.value } }
+    #expect(await analyzer.state == .failed)
+}
+
+/// No audio follows the file, so a finish that waits for a later time ends with the file,
+/// and the results of the whole file become final.
+@Test(.timeLimit(.minutes(1)), arguments: [CallersFinish.finalizeAndFinish, .finish])
+func aFinishAfterTheEndOfTheFileEndsWithTheFile(call: CallersFinish) async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    // The module does not read the file until the finish waits for the time.
+    let gate = Gate()
+    let executor = FakeExecutor(deferred: [snapshot("Kept.")], analyzeGate: gate)
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    try await analyzer.prepareToAnalyze(in: nil)
+    let branch = try #require(await analyzer.inputs.first).branch
+    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+    // One millisecond is less than the difference between two measures of a duration.
+    let finish = Task { try await call(analyzer, seconds(1.001)) }
+    // The input operation and the call wait for the module.
+    await eventually { branch.timeWaiterCount == 2 }
+    await gate.open()
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
+}
+
+/// A finish that waits for the preparation of the modules also ends with an empty file.
+@Test(.timeLimit(.minutes(1)), arguments: CallersFinish.allCases)
+func aFinishOfAnEmptyFileEndsDuringPreparation(call: CallersFinish) async throws {
+    let (url, file) = try audioFile(frames: 0)
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let preparation = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    try await completing { await executor.prepareEntered.wait() }
+    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+    let finish = Task { try await call(analyzer, seconds(1)) }
+    try await Task.sleep(for: .milliseconds(20))
+    await gate.open()
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    _ = try? await completing { try await preparation.value }
+}
+
 /// A context that is set while the modules prepare reaches them when they are prepared.
 @Test(.timeLimit(.minutes(1))) func contextSetDuringPreparationReachesTheExecutor() async throws {
     let gate = Gate()
