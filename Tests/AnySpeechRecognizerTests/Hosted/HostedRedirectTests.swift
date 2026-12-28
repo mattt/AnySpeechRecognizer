@@ -74,7 +74,7 @@ struct HostedRedirectTests {
         let server = try await LoopbackServer { request in
             request.path == "/moved" ? .json(model.answer("Hello.")) : .redirect(to: "/moved")
         }
-        let delegate = RefusingDelegate()
+        let delegate = RedirectDelegate { _ in nil }
         let session = session(delegate: delegate)
         defer { session.invalidateAndCancel() }
         let client = try model.client(server.origin, key: Self.key, session: session)
@@ -85,12 +85,73 @@ struct HostedRedirectTests {
         #expect(delegate.paths.withLock { $0 } == ["/moved"])
         #expect(server.requests.count == 1)
     }
+
+    /// A delegate that sends the request to another server does not send the key there,
+    /// also not after a redirect on that server, whether or not the delegate removes the key.
+    @Test(arguments: HostedModel.allCases, [false, true])
+    func keepsTheKeyFromAnotherServerOfTheDelegate(model: HostedModel, removesKey: Bool) async throws {
+        let other = try await LoopbackServer { request in
+            request.path == "/last" ? .json(model.answer("Hello.")) : .redirect(to: "/last")
+        }
+        let server = try await LoopbackServer { _ in .redirect(to: "/moved") }
+        let delegate = RedirectDelegate { request in
+            guard request.url?.path() == "/moved" else { return request }
+            var request = request
+            request.url = URL(string: "\(other.origin)/first")
+            if removesKey { request.setValue(nil, forHTTPHeaderField: model.keyHeader) }
+            return request
+        }
+        let session = session(delegate: delegate)
+        defer { session.invalidateAndCancel() }
+        let client = try model.client(server.origin, key: Self.key, session: session)
+        #expect(try await client.transcribeOneSecond().text == "Hello.")
+        #expect(other.requests.map(\.path) == ["/first", "/last"])
+        #expect(other.requests.allSatisfy { !$0.headers.values.joined().contains(Self.key) })
+    }
+
+    /// A delegate that changes the path on the same server keeps the key.
+    @Test(arguments: HostedModel.allCases)
+    func sendsTheKeyToAnotherPathOfTheDelegate(model: HostedModel) async throws {
+        let server = try await LoopbackServer { request in
+            request.path == "/changed" ? .json(model.answer("Hello.")) : .redirect(to: "/moved")
+        }
+        let origin = server.origin
+        let delegate = RedirectDelegate { request in
+            var request = request
+            request.url = URL(string: "\(origin)/changed")
+            return request
+        }
+        let session = session(delegate: delegate)
+        defer { session.invalidateAndCancel() }
+        let client = try model.client(origin, key: Self.key, session: session)
+        #expect(try await client.transcribeOneSecond().text == "Hello.")
+        #expect(server.requests.last?.headers[model.keyHeader] == model.keyValue(Self.key))
+    }
+
+    /// The error names an IPv6 server with brackets, as a URL needs them.
+    @Test(arguments: HostedModel.allCases)
+    func namesAnIPv6Server(model: HostedModel) async throws {
+        let server = try await LoopbackServer { _ in .redirect(to: "http://[::1]:9/moved") }
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        let client = try model.client(server.origin, key: Self.key, session: session)
+        let error = await #expect(throws: (any Error).self) {
+            try await client.transcribeOneSecond()
+        }
+        let message = error.flatMap { failure(of: $0) }?.message
+        #expect(message?.contains(" http://[::1]:9, ") == true)
+    }
 }
 
-/// A delegate that follows no redirect.
-private final class RefusingDelegate: NSObject, URLSessionTaskDelegate {
-    /// The paths of the redirects that it refused.
+/// A delegate that decides about each redirect with a closure.
+private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
+    /// The paths of the redirects that it was asked about.
     let paths = Mutex<[String]>([])
+    private let decide: @Sendable (URLRequest) -> URLRequest?
+
+    init(decide: @escaping @Sendable (URLRequest) -> URLRequest?) {
+        self.decide = decide
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -100,6 +161,6 @@ private final class RefusingDelegate: NSObject, URLSessionTaskDelegate {
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
         paths.withLock { $0.append(request.url?.path() ?? "") }
-        completionHandler(nil)
+        completionHandler(decide(request))
     }
 }
