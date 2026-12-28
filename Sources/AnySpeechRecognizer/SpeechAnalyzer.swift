@@ -1451,7 +1451,7 @@ public final actor SpeechAnalyzer {
     /// another model ignores it without an error.
     /// - Parameter newContext: The replacement context.
     /// - Throws: An error if a prepared module cannot apply a context that its model uses.
-    ///   The session continues.
+    ///   The session continues, and the other modules can keep the previous context.
     public func setContext(_ newContext: AnalysisContext) async throws {
         try checkUsable()
         contextValue = newContext
