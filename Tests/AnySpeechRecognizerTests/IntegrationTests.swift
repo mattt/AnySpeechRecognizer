@@ -932,6 +932,52 @@ struct AppleIntegration {
         await engine.cancel(error: nil)
     }
 
+    /// The sample at the end of one buffer is the first sample of the next one.
+    /// If Speech has the next buffer, the request waits until Speech has processed it.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aRequestWaitsForTheBufferThatContainsItsTime(finishes: Bool) async throws {
+        let (engine, _, _) = try await preparedEngine { modules, natural in
+            await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
+                compatibleWith: modules,
+                considering: natural
+            )
+        }
+        let branch = AudioBranch(format: input(frames: 1).buffer.format)
+        let called = Gate()
+        await engine.use(
+            finalize: { _, _ in await called.open() },
+            finishAfter: { speech, _ in
+                await called.open()
+                await speech.cancelAndFinishNow()
+            }
+        )
+        try await branch.send(Self.item(from: .zero))
+        try await branch.send(Self.item(from: seconds(1)))
+        _ = try await branch.next()
+        let reading = Gate()
+        let run = Task<Void, Never> {
+            await reading.wait()
+            _ = try? await branch.next()
+        }
+        let request = Task {
+            if finishes {
+                try await engine.finish(after: seconds(1), branch: branch, run: run)
+            } else {
+                try await engine.finalize(through: seconds(1), branch: branch)
+            }
+        }
+        await eventually { branch.waiterCount == 1 }
+        // This ends the processing of the first buffer and takes the second one.
+        _ = try await branch.next()
+        #expect(await finishing(within: .milliseconds(200)) { await called.wait() } == nil)
+        await reading.open()
+        try await completing { try await request.value }
+        #expect(await called.isOpen)
+        branch.finish()
+        await run.value
+        await engine.cancel(error: nil)
+    }
+
     @Test func assetStatusCoversNativeModules() async throws {
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         let detector = SpeechDetector()

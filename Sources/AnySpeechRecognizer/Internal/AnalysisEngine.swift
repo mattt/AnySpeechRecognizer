@@ -476,8 +476,7 @@ actor NativeEngine: AnalysisEngine {
     /// after the one that contains the time.
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         guard let analyzer, !cancelled else { throw CancellationError() }
-        try await branch.waitUntilProcessed(through: time)
-        guard let speechTime = speechTime(for: time, in: branch) else { return }
+        guard let speechTime = try await speechTime(for: time, in: branch) else { return }
         let finalizeSpeech = finalizeSpeech
         // Speech answers a request for results that a finish has already finalized.
         try await callSpeech(finalizing: true) { try await finalizeSpeech(analyzer, speechTime) }
@@ -491,13 +490,18 @@ actor NativeEngine: AnalysisEngine {
         !members.isEmpty && branch.pulled > pulledBeforeModules
     }
 
-    /// The time to give to Speech for a source time that the engine has read:
+    /// Waits until Speech has processed input through a source time,
+    /// and finds the time to give to Speech for it:
     /// at most the start of the last sample that Speech received.
     /// - Returns: The time, or `nil` if Speech has no audio for a module.
-    private func speechTime(for time: CMTime, in branch: AudioBranch) -> CMTime? {
+    private func speechTime(for time: CMTime, in branch: AudioBranch) async throws -> CMTime? {
+        try await branch.waitUntilProcessed(through: time)
         guard hasModuleAudio(in: branch), let end = branch.pulledAudioEnd else { return nil }
         let sample = CMTime(value: 1, timescale: CMTimeScale(branch.format.sampleRate))
-        return min(time, end - sample)
+        // The sample at the end of one buffer is in the next one, which Speech can already have.
+        try await branch.waitUntilProcessed(mark: branch.pulled)
+        // The modules can change during the wait.
+        return hasModuleAudio(in: branch) ? min(time, end - sample) : nil
     }
 
     /// Calls Speech's analyzer.
@@ -622,9 +626,8 @@ actor NativeEngine: AnalysisEngine {
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
         // As in a finalization, the branch waits for the time.
-        try await branch.waitUntilProcessed(through: time)
         var finished = false
-        if let analyzer, let speechTime = speechTime(for: time, in: branch) {
+        if let speechTime = try await speechTime(for: time, in: branch), let analyzer {
             let finish = finishSpeechAfter
             finished = try await callSpeech(finalizing: true) {
                 try await finish(analyzer, speechTime)
