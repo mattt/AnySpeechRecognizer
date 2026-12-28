@@ -56,7 +56,9 @@ struct Evaluate: CancellableCommand {
     }
 
     @concurrent func execute() async throws {
+        // A reference that cannot be read fails before the analysis, which can take long.
         let referenceSegments = try rttm.map(RTTM.read)
+        let reference = try reference.map { try String(contentsOfFile: $0, encoding: .utf8) }
         let analysis = try await Analysis.run(
             file,
             model: model,
@@ -66,7 +68,6 @@ struct Evaluate: CancellableCommand {
             cacheState: cacheState
         )
         let text = String(analysis.transcript.characters)
-        let reference = try reference.map { try String(contentsOfFile: $0, encoding: .utf8) }
         let wer = reference.map { wordErrorRate(reference: $0, hypothesis: text) }
         let diarization = referenceSegments.map { segments in
             DiarizationScore(

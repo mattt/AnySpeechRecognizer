@@ -49,6 +49,17 @@ struct DiarizationScoreTests {
         }
     }
 
+    /// A reference file that cannot be read fails before the audio file is opened,
+    /// so that no audio is analyzed or sent for a score that cannot be computed.
+    @Test(arguments: [["--reference"], ["--diarize", "--rttm"]])
+    func readsTheReferenceBeforeTheAudio(options: [String]) async throws {
+        let command = try Evaluate.parse(
+            ["/missing/audio.wav", "--backend", "parakeet"] + options + ["/missing/reference"]
+        )
+        let error = try await #require(throws: CocoaError.self) { try await command.execute() }
+        #expect(error.filePath == "/missing/reference")
+    }
+
     private func writeReference(_ contents: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(UUID().uuidString).rttm")
