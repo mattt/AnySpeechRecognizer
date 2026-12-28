@@ -426,6 +426,30 @@ enum WAVEncoding {
 /// URLSession does not ask a delegate about a permanent redirect, which it also stores,
 /// so a request needs the header `Cache-Control: no-store` too.
 private final class UncachedDelegate: NSObject, URLSessionDataDelegate {
+    /// Lets the session's delegate, whose method this one replaces, decide about a redirect,
+    /// and sets the header again, because that delegate can give a new request.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let follow: @Sendable (URLRequest?) -> Void = { decided in
+            var decided = decided
+            decided?.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            completionHandler(decided)
+        }
+        let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: follow
+        )
+        if decided == nil { follow(request) }
+    }
+
     func urlSession(
         _ session: URLSession,
         dataTask: URLSessionDataTask,

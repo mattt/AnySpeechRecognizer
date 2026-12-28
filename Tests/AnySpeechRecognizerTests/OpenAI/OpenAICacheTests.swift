@@ -11,35 +11,103 @@ struct OpenAICacheTests {
     /// What a request and its answer contain: the key, the WAV file, and the transcript.
     static let secrets = [key, "WAVEfmt ", transcript]
 
-    /// The answers that URLSession stores by default: a transcript, an error,
-    /// and a permanent redirect, which it stores with the request that it answers.
-    @Test(arguments: ["transcript", "error", "redirect"])
-    func storesNothingInTheURLCache(answer: String) async throws {
-        let server = try await LoopbackServer { request in
-            if request.path == "/marker" { return .json("{}") }
-            if request.path == "/moved" || answer == "transcript" {
-                return .json(#"{"text": "\#(Self.transcript)"}"#)
-            }
-            if answer == "redirect" { return .redirect(to: "/moved", status: 308) }
-            var response = LoopbackServer.Response.json(#"{"error": "\#(Self.transcript)"}"#)
-            response.status = 404
-            return response
-        }
-        let probe = try URLCacheProbe()
+    /// Sends one second of audio with a model that uses the session of a probe.
+    private func transcribe(_ server: LoopbackServer, _ probe: URLCacheProbe) async throws {
         let model = OpenAISpeechModel(
             baseURL: try #require(URL(string: server.origin + "/v1")),
             apiKey: Self.key,
             model: "whisper-1",
             session: probe.session
         )
-        _ = try? await model.client.transcribe(
+        _ = try await model.client.transcribe(
             [Float](repeating: 0.25, count: 16_000),
             prompt: nil,
             timesWords: false
         )
-        #expect(server.requests.count == (answer == "redirect" ? 2 : 1))
+    }
+
+    /// The answers that URLSession stores by default: a transcript, an error,
+    /// and a permanent redirect, which it stores with the request that it answers.
+    /// The session's delegate can replace a redirected request with a new one,
+    /// which has the key but not the header fields of the first request.
+    @Test(arguments: [
+        ([200], false), ([404], false), ([308, 200], false),
+        ([308, 200], true), ([308, 308, 200], true), ([302, 301, 200], true),
+    ])
+    func storesNothingInTheURLCache(statuses: [Int], replacesRequests: Bool) async throws {
+        let server = try await LoopbackServer { request in
+            if request.path == "/marker" { return .json("{}") }
+            // The path of a redirected request is its number.
+            let number = Int(request.path.dropFirst()) ?? 0
+            let status = statuses[number]
+            if status / 100 == 3 { return .redirect(to: "/\(number + 1)", status: status) }
+            let field = status == 200 ? "text" : "error"
+            var response = LoopbackServer.Response.json(#"{"\#(field)": "\#(Self.transcript)"}"#)
+            response.status = status
+            return response
+        }
+        let delegate = RedirectDelegate { request in
+            guard replacesRequests, let url = request.url else { return request }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue("Bearer \(Self.key)", forHTTPHeaderField: "Authorization")
+            request.httpBody = Data("WAVEfmt ".utf8)
+            return request
+        }
+        let probe = try URLCacheProbe(delegate: delegate)
+        try? await transcribe(server, probe)
+        #expect(server.requests.count == statuses.count)
         #expect(server.requests.first?.headers["authorization"] == "Bearer \(Self.key)")
         let stored = try await probe.stored(Self.secrets, flushingWith: server)
         #expect(stored == [])
     }
+
+    /// A protocol class of the session can allow storage, whatever the request's header says.
+    @Test func storesNothingThatAProtocolClassAllows() async throws {
+        let server = try await LoopbackServer { _ in .json("{}") }
+        let probe = try URLCacheProbe(protocolClasses: [StoringProtocol.self])
+        try await transcribe(server, probe)
+        #expect(server.requests.isEmpty)
+        let stored = try await probe.stored(Self.secrets, flushingWith: server)
+        #expect(stored == [])
+    }
+
+    /// The session's delegate still decides about a redirect.
+    @Test func followsNoRedirectThatTheDelegateRefuses() async throws {
+        let server = try await LoopbackServer { _ in .redirect(to: "/moved") }
+        let probe = try URLCacheProbe(delegate: RedirectDelegate { _ in nil })
+        let error = await #expect(throws: OpenAISpeechModelError.self) {
+            try await transcribe(server, probe)
+        }
+        #expect(error?.statusCode == 307)
+        #expect(server.requests.count == 1)
+    }
+}
+
+/// Answers each request except the probe's with a transcript that the cache can store.
+private final class StoringProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.path() != "/marker"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url,
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json", "Cache-Control": "max-age=3600"]
+            )
+        else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .allowed)
+        client?.urlProtocol(
+            self,
+            didLoad: Data(#"{"text": "\#(OpenAICacheTests.transcript)"}"#.utf8)
+        )
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
