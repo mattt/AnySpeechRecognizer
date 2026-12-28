@@ -209,6 +209,13 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
             completionHandler(nil)
             return
         }
+        // URLSession takes the key out of the header, which the same server still needs.
+        var request = request
+        let field = "Authorization"
+        if request.value(forHTTPHeaderField: field) == nil {
+            let key = task.originalRequest?.value(forHTTPHeaderField: field)
+            request.setValue(key, forHTTPHeaderField: field)
+        }
         // This delegate replaces the method of the session's delegate, which still decides.
         let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
             session,
