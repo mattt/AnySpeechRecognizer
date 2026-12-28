@@ -896,6 +896,42 @@ struct AppleIntegration {
         #expect(try await completing { try await collect(added) }.isEmpty)
     }
 
+    /// A buffer of one second for a native engine's branch.
+    private static func item(from start: CMTime) throws -> AudioBranch.Item {
+        let audio = TimedAudioBuffer(
+            buffer: input(frames: 16_000).buffer,
+            startTime: start
+        )
+        return .init(audio: audio, sourceEnd: audio.endTime)
+    }
+
+    /// A finish at a time before a module's first audio does not ask Speech to finish.
+    /// Audio that Speech reads after that does not make the finish wait for the module's results.
+    @Test(.timeLimit(.minutes(1))) func aFinishBeforeTheFirstModuleAudioEndsWithQueuedAudio()
+        async throws
+    {
+        let (engine, _, _) = try await preparedEngine { modules, natural in
+            await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
+                compatibleWith: modules,
+                considering: natural
+            )
+        }
+        let branch = AudioBranch(format: input(frames: 1).buffer.format)
+        branch.advance(sourceEnd: seconds(1))
+        try await branch.send(Self.item(from: seconds(1)))
+        let gate = Gate()
+        let run = Task<Void, Never> {
+            await gate.wait()
+            _ = try? await engine.run(branch)
+        }
+        let finish = Task { try await engine.finish(after: seconds(1), branch: branch, run: run) }
+        await eventually { branch.isFinished }
+        await gate.open()
+        try await completing { try await finish.value }
+        #expect(await engine.closed)
+        await engine.cancel(error: nil)
+    }
+
     @Test func assetStatusCoversNativeModules() async throws {
         let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
         let detector = SpeechDetector()

@@ -612,30 +612,35 @@ actor NativeEngine: AnalysisEngine {
     {
         branch.finish()
         await run.value
+        var finished = false
         if let analyzer, hasModuleAudio(in: branch) {
             let finish = finishSpeechThroughEndOfInput
-            try await callSpeech(finalizing: true) { try await finish(analyzer) }
+            finished = try await callSpeech(finalizing: true) { try await finish(analyzer) }
         }
-        await settle(branch)
+        await settle(speechFinished: finished)
     }
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
         // As in a finalization, the branch waits for the time.
         try await branch.waitUntilProcessed(through: time)
+        var finished = false
         if let analyzer, let speechTime = speechTime(for: time, in: branch) {
             let finish = finishSpeechAfter
-            try await callSpeech(finalizing: true) { try await finish(analyzer, speechTime) }
+            finished = try await callSpeech(finalizing: true) {
+                try await finish(analyzer, speechTime)
+            }
         }
         branch.finish()
         await run.value
-        await settle(branch)
+        await settle(speechFinished: finished)
     }
 
-    /// Closes the modules' results after Speech's analyzer has finished.
-    private func settle(_ branch: AudioBranch) async {
-        if !hasModuleAudio(in: branch) {
-            // Speech's analyzer has not finished, and it has no results for a module.
-            // Cancelling it ends the results that wait for a module's first audio,
+    /// Closes the modules' results.
+    /// - Parameter speechFinished: Whether Speech's analyzer has finished.
+    private func settle(speechFinished: Bool) async {
+        if !speechFinished {
+            // Speech had no results for a module when the finish started.
+            // Cancelling its analyzer ends the results that wait for a module's first audio,
             // and the call that the removal of the last module abandoned,
             // which would otherwise keep Speech's analyzer in memory.
             closed = true
