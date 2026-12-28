@@ -906,6 +906,11 @@ public final actor SpeechAnalyzer {
     }
 
     /// Finishes after the current input ends, finalizing all results.
+    ///
+    /// If no input operation has started, the session finishes at once,
+    /// also when its modules are prepared.
+    /// Speech's analyzer waits for an input sequence instead,
+    /// so start the input before you call this method.
     /// - Throws: ``SpeechRecognitionError``,
     ///   the error of Apple's Speech framework or of a custom model,
     ///   or `CancellationError` when the session is cancelled before it finishes.
