@@ -943,6 +943,15 @@ $ swift run hear transcribe recording.wav --backend openai \
     --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en --word-times
 ```
 
+`hear` keeps no URL cache on disk.
+When it starts, it deletes the one that versions 0.3.0 to 0.5.0 left,
+which can contain the API key and the audio,
+and warns about files that it finds but cannot delete.
+A renamed copy of `hear` or a copy in an app does not delete old files,
+so delete `Cache.db`, `Cache.db-wal`, `Cache.db-shm`, and `fsCachedData` by hand
+from the folder with the copy's name or the app's bundle identifier
+in `~/Library/Caches` and in the directory that `getconf DARWIN_USER_CACHE_DIR` prints.
+
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 `--live` reads the file in 100 ms blocks with volatile results,
