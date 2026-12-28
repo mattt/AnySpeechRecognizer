@@ -1127,10 +1127,6 @@ public final actor SpeechAnalyzer {
     /// A module that is not Apple-backed first finalizes its consumed input.
     /// An Apple-backed module discards its results that are not final yet:
     /// to keep them, first call ``finalize(through:)`` with a time that the input has passed.
-    /// If you remove the last Apple-backed module during live input
-    /// and add another Apple-backed module after the last audio has arrived,
-    /// ``finalize(through:)``, ``finalizeAndFinish(through:)``,
-    /// and ``finalizeAndFinishThroughEndOfInput()`` wait until the session is cancelled.
     /// The analyzer does not wait for a module to read input from before its addition.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:

@@ -296,12 +296,17 @@ actor NativeEngine: AnalysisEngine {
             Speech.SpeechAnalyzer, [any Speech.SpeechModule]
         ) async throws -> Void
     private var replaceModules: ModuleReplacement = { try await $0.setModules($1) }
-    private var analyzer: Speech.SpeechAnalyzer?
+    private(set) var analyzer: Speech.SpeechAnalyzer?
     private(set) var forwarders: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var volatileTask: Task<Void, Never>?
     /// Whether the engine has finished or was cancelled.
     private(set) var closed = false
     private var cancelled = false
+    /// The input that the engine reads, once analysis has started.
+    private var branch: AudioBranch?
+    /// The number of buffers that the engine read before its first module,
+    /// or before the first module after the removal of every module.
+    private var pulledBeforeModules = 0
     private var consumedThrough: CMTime?
     private var consumptionWaiters: [(CMTime, CheckedContinuation<Void, any Error>)] = []
 
@@ -419,6 +424,7 @@ actor NativeEngine: AnalysisEngine {
     /// A new native sequence starts only when audio arrives.
     func run(_ branch: AudioBranch) async throws {
         guard let analyzer else { throw CancellationError() }
+        self.branch = branch
         while true {
             let first: TimedAudioBuffer
             switch try await branch.pull(observingBoundaries: true) {
@@ -474,11 +480,19 @@ actor NativeEngine: AnalysisEngine {
         try await callSpeech(finalizing: true) { try await finalizeSpeech(analyzer, speechTime) }
     }
 
+    /// Whether Speech's analyzer has read audio while it had a module.
+    ///
+    /// Speech's analyzer does not answer a finalization or a finish otherwise,
+    /// and it has no results to finalize.
+    private func hasModuleAudio(in branch: AudioBranch) -> Bool {
+        !members.isEmpty && branch.pulled > pulledBeforeModules
+    }
+
     /// The time to give to Speech for a source time that the engine has read:
     /// at most the start of the last sample that Speech received.
-    /// - Returns: The time, or `nil` if Speech has no module or no audio, and does not answer.
+    /// - Returns: The time, or `nil` if Speech has no audio for a module.
     private func speechTime(for time: CMTime, in branch: AudioBranch) -> CMTime? {
-        guard !members.isEmpty, let end = branch.pulledAudioEnd else { return nil }
+        guard hasModuleAudio(in: branch), let end = branch.pulledAudioEnd else { return nil }
         let sample = CMTime(value: 1, timescale: CMTimeScale(branch.format.sampleRate))
         return min(time, end - sample)
     }
@@ -574,6 +588,7 @@ actor NativeEngine: AnalysisEngine {
         // The engine keeps no module that it does not install: the analyzer can release it,
         // and a later module can then have the same identifier.
         if !closed {
+            if members.isEmpty { pulledBeforeModules = branch?.pulled ?? 0 }
             members = newMembers
             if members.isEmpty { endFinalizationWaits() }
             if analyzer != nil {
@@ -594,12 +609,11 @@ actor NativeEngine: AnalysisEngine {
     {
         branch.finish()
         await run.value
-        // Speech's analyzer does not answer without a module, and has no results to finalize.
-        if let analyzer, !members.isEmpty {
+        if let analyzer, hasModuleAudio(in: branch) {
             let finish = finishSpeechThroughEndOfInput
             try await callSpeech(finalizing: true) { try await finish(analyzer) }
         }
-        await settle()
+        await settle(branch)
     }
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
@@ -611,10 +625,19 @@ actor NativeEngine: AnalysisEngine {
         }
         branch.finish()
         await run.value
-        await settle()
+        await settle(branch)
     }
 
-    private func settle() async {
+    /// Closes the modules' results after Speech's analyzer has finished.
+    private func settle(_ branch: AudioBranch) async {
+        if !hasModuleAudio(in: branch) {
+            // Speech's analyzer has not finished, and it has no results for a module.
+            // Cancelling it ends the results that wait for a module's first audio,
+            // and the call that the removal of the last module abandoned,
+            // which would otherwise keep Speech's analyzer in memory.
+            closed = true
+            await analyzer?.cancelAndFinishNow()
+        }
         for forwarder in forwarders.values { await forwarder.value }
         forwarders.removeAll()
         closed = true
