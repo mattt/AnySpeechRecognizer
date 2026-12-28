@@ -102,6 +102,8 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         /// or the `timeoutIntervalForRequest` of the model's session when that is longer.
         /// A shorter `timeoutIntervalForRequest` does not apply;
         /// set this property to wait less.
+        /// The session's `timeoutIntervalForResource`, 7 days by default,
+        /// still limits the time of the whole request.
         ///
         /// A server sends nothing until it has transcribed a segment.
         /// A request that waits longer fails the session with `URLError.timedOut`.

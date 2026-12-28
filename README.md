@@ -547,6 +547,7 @@ which is 5 minutes with the default of 60 seconds, and never less than 60 second
 `Options.requestTimeout` changes this time,
 and a longer `timeoutIntervalForRequest` of the model's `session` also applies.
 A shorter one does not.
+The session's `timeoutIntervalForResource` still limits the whole request.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
 A cancelled finalization stops waiting, but the request continues,
@@ -1023,10 +1024,11 @@ and it takes `--locale`, `--word-times`, and `--live` as `--backend openai` does
 $ swift run hear transcribe recording.wav --backend gemini --locale en-US --word-times
 ```
 
+With `--backend openai` or `gemini`, `--request-timeout` sets how many seconds
+a request waits for a slow server, in place of the default of 300.
+
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
-With either backend, `--request-timeout` sets how many seconds a request waits
-for a slow server, in place of the default of 300.
 
 `--live` reads the file in 100 ms blocks with volatile results,
 which `--backend openai` and `gemini` do not give for the transcript,
