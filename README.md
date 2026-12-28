@@ -512,6 +512,10 @@ Versions 0.3.0 to 0.5.0 stored them there, with the key and the audio,
 and an update alone does not remove them.
 After the update, call `removeAllCachedResponses()` once on that cache,
 which is `URLCache.shared` unless you pass a `session` with another one.
+The call returns before the entries are gone,
+so the app must keep running for a few seconds after it.
+A command-line tool can instead delete its own folder in `~/Library/Caches`
+before its first request.
 Do not put credentials in the base URL,
 because the `URLError` of a request that fails on the way names the request's URL.
 The model reads at most 4 MiB of a response;
