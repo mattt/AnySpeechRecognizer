@@ -928,6 +928,7 @@ struct AppleIntegration {
         let analyzer = SpeechAnalyzer(modules: hasCustom ? [apple, custom] : [apple])
         let (stream, continuation) = liveInput()
         defer { continuation.finish() }
+        try await analyzer.prepareToAnalyze(in: nil)
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
         await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
@@ -1011,6 +1012,7 @@ struct AppleIntegration {
         let added = SpeechTranscriber(locale: locale, preset: .transcription)
         let analyzer = SpeechAnalyzer(modules: [apple])
         let (stream, continuation) = liveInput()
+        try await analyzer.prepareToAnalyze(in: nil)
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
         await eventually { await analyzer.inputs.first?.branch.processed == 1 }
@@ -1037,6 +1039,7 @@ struct AppleIntegration {
         let analyzer = SpeechAnalyzer(modules: [apple, kept])
         let (stream, continuation) = liveInput()
         defer { continuation.finish() }
+        try await analyzer.prepareToAnalyze(in: nil)
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
         await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
