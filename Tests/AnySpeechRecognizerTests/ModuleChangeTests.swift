@@ -613,11 +613,13 @@ private struct TailHoldingModel: SpeechRecognitionModel {
 enum TimedCall: CaseIterable, Sendable { case finalizeAll, finalize, finish, finalizeAndFinish }
 
 /// A module that is added after the last buffer gets no more input,
-/// so a call for a time that the input has passed does not wait for it.
+/// so a call for a time that the input has passed does not wait for it,
+/// and its executor finalizes nothing.
 @Test(.timeLimit(.minutes(1)), arguments: TimedCall.allCases)
 func aModuleAddedAfterTheLastBufferDoesNotWaitForInput(call: TimedCall) async throws {
+    let executor = FakeExecutor()
     let first = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
-    let added = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let added = SpeechTranscriber(model: FakeModel(executor: executor))
     let analyzer = SpeechAnalyzer(modules: [first])
     let (url, file) = try audioFile()
     defer { try? FileManager.default.removeItem(at: url) }
@@ -638,6 +640,7 @@ func aModuleAddedAfterTheLastBufferDoesNotWaitForInput(call: TimedCall) async th
         try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
     }
     #expect(await analyzer.state == .finished)
+    #expect(await executor.finalizeTimes.isEmpty)
     await analyzer.cancelAndFinishNow()
 }
 
