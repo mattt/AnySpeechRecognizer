@@ -509,6 +509,57 @@ struct FinalizationTests {
         try await analyzer.finalizeAndFinishThroughEndOfInput()
     }
 
+    /// An executor can return from a finalization without results when a finish stops it.
+    /// The finalization then does not report success.
+    @Test(.timeLimit(.minutes(1))) func aFinishThatOvertakesAFinalizationEndsItWithAnError()
+        async throws
+    {
+        let gate = Gate()
+        let executor = FakeExecutor(finalizeGate: gate)
+        let analyzer = SpeechAnalyzer(
+            modules: [SpeechTranscriber(model: FakeModel(executor: executor))]
+        )
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        let finalization = Task { try await analyzer.finalize(through: seconds(1)) }
+        try await completing { await executor.finalizeEntered.wait() }
+        try await completing { try await analyzer.finish(after: seconds(1)) }
+        #expect(await analyzer.state == .finished)
+        await gate.open()
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await finalization.value }
+        }
+    }
+
+    /// During a finish, a module that read no input and has closed
+    /// completes a finalization, for which it has nothing to do.
+    @Test(.timeLimit(.minutes(1))) func aClosedModuleWithoutInputCompletesAFinalization()
+        async throws
+    {
+        let gate = Gate()
+        let slowExecutor = FakeExecutor(finalizeGate: gate)
+        let slow = SpeechTranscriber(model: FakeModel(executor: slowExecutor))
+        let late = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [slow])
+        let (url, file) = try audioFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        nonisolated(unsafe) let audio = file
+        _ = try await analyzer.analyzeSequence(from: audio)
+        try await completing { try await analyzer.setModules([slow, late]) }
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        try await completing { await slowExecutor.finalizeEntered.wait() }
+        // The results of the module close when its part of the finish ends.
+        #expect(try await completing { try await collect(late) }.isEmpty)
+        let finalization = Task { try await analyzer.finalize(through: seconds(0.5)) }
+        let engine = try #require(await analyzer.engines.first as? ExecutorEngine)
+        await eventually { await engine.queue.count == 2 }
+        await gate.open()
+        try await completing { try await finalization.value }
+        try await completing { try await finish.value }
+    }
+
     /// A cancelled request keeps its place in the queue:
     /// the request after it still waits for the request before it.
     @Test(.timeLimit(.minutes(1))) func aCancelledRequestDoesNotReorderTheQueue() async throws {
