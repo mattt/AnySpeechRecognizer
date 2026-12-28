@@ -14,7 +14,10 @@ actor DiarizationEngine: AnalysisEngine {
     let options: SpeechAnalyzer.Options?
     let events: EngineEvents
     private var branch: AudioBranch?
+    /// The time through which the published results are final.
     private var finalization: CMTime?
+    /// The latest time of a request that the executor has completed.
+    private var finalizedThrough: CMTime?
     private var closed = false
     private(set) var queue = FinalizationQueue()
 
@@ -150,19 +153,30 @@ actor DiarizationEngine: AnalysisEngine {
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         let executor = executor
         let events = events
+        // The request waits for its input before it enters the queue,
+        // so a request for later audio does not hold the requests after it.
+        try await branch.waitUntilProcessed(through: time)
         let task = queue.enqueue { [weak self] in
-            try await branch.waitUntilProcessed(through: time)
             guard let self, try await self.needsFinalization(through: time) else { return }
             try await FinalizationQueue.reportingFailure(to: events) {
                 try await executor.finalize(through: time)
             }
+            await self.recordFinalization(through: time)
         }
         try await FinalizationQueue.wait(for: task)
     }
 
+    private func recordFinalization(through time: CMTime) {
+        finalizedThrough = max(finalizedThrough ?? time, time)
+    }
+
     /// Whether the executor has read input that is not final through a time.
-    /// - Throws: `CancellationError` if the session ended first.
+    /// - Throws: `CancellationError` if the session ended before a finalization through the time.
     private func needsFinalization(through time: CMTime) throws -> Bool {
+        // Requests whose input arrives together can enter the queue in any order.
+        if let finalizedThrough, closed ? finalizedThrough >= time : finalizedThrough > time {
+            return false
+        }
         guard !closed else { throw CancellationError() }
         // A module that is added after the last input reads nothing.
         guard let branch, branch.pulled > 0 else { return false }
@@ -177,9 +191,8 @@ actor DiarizationEngine: AnalysisEngine {
     func finishThroughEndOfInput(end: CMTime?, branch: AudioBranch, run: Task<Void, Never>)
         async throws
     {
-        // No input arrives after `end`, so a finalization of later audio cannot complete,
-        // and the finalization below would wait behind it. The branch also rejects a wait
-        // that starts later, such as one that was queued behind another.
+        // No input arrives after `end`, so a finalization of later audio cannot complete.
+        // The branch also rejects a wait that starts later.
         branch.failWaits(after: end)
         if let end { try await finalize(through: end, branch: branch) }
         branch.finish()
