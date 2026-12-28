@@ -640,6 +640,8 @@ These points are different:
   of a request that failed on the way.
   An answer that Google did not complete also throws,
   because its transcript can be cut short.
+  A completed answer without text gives no result, as for silence,
+  but it throws if it lists an error or reports output tokens.
 
 ## Speaker diarization
 

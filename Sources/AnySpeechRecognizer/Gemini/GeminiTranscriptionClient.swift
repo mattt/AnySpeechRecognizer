@@ -35,7 +35,9 @@ struct GeminiTranscriptionClient: HostedTranscriptionClient {
                 secret: key
             )
             let interaction = try response.decode(Interaction.self)
-            guard interaction.status == Interaction.completed else {
+            guard interaction.status == Interaction.completed,
+                !interaction.text.isEmpty || interaction.isSilence
+            else {
                 throw Self.failure(of: interaction, in: response)
             }
             return HostedTranscription(
@@ -77,13 +79,21 @@ struct GeminiTranscriptionClient: HostedTranscriptionClient {
         return request
     }
 
-    /// The error for an interaction that the server answered but did not complete,
-    /// with the first error that the interaction lists.
+    /// The error for an interaction that the server did not complete,
+    /// or whose text is missing, with the first error that the interaction lists.
     private static func failure(of interaction: Interaction, in response: HostedResponse)
         -> GeminiSpeechModelError
     {
-        let error = interaction.errors?.first
-        let message = error?.message ?? "The interaction's status is \(interaction.status)."
+        let error = interaction.errors.first
+        let message: String
+        if interaction.status != Interaction.completed {
+            message = error?.message ?? "The interaction's status is \(interaction.status)."
+        } else {
+            let sign =
+                error.map { "lists an error" + ($0.message.map { ": \($0)" } ?? ".") }
+                ?? "reports \(interaction.outputTokens) output tokens."
+            message = "The completed interaction has no text, but it \(sign)"
+        }
         return GeminiSpeechModelError(
             kind: .incompleteInteraction,
             statusCode: response.statusCode,
@@ -135,6 +145,21 @@ extension GeminiTranscriptionClient {
         struct Failure: Decodable {
             let code: String?
             let message: String?
+
+            /// Reads what it can, so that an error of another form still counts as one.
+            init(from decoder: any Decoder) throws {
+                let container = try? decoder.container(keyedBy: CodingKeys.self)
+                code = try? container?.decode(String.self, forKey: .code)
+                message = try? container?.decode(String.self, forKey: .message)
+            }
+
+            private enum CodingKeys: String, CodingKey { case code, message }
+        }
+
+        struct Usage: Decodable {
+            let outputTokens: Int?
+
+            private enum CodingKeys: String, CodingKey { case outputTokens = "total_output_tokens" }
         }
 
         /// A step, whose content is read only when it is the model's output.
@@ -220,7 +245,14 @@ extension GeminiTranscriptionClient {
 
         let status: String
         let steps: [Step]
-        let errors: [Failure]?
+        /// The errors that the interaction lists, also when it is completed.
+        let errors: [Failure]
+        /// The number of tokens of the model's output, or 0 when the server does not report it.
+        let outputTokens: Int
+
+        /// Whether an interaction without text means that the audio has no speech:
+        /// it lists no error and reports no output that it does not have.
+        var isSilence: Bool { errors.isEmpty && outputTokens == 0 }
 
         /// Reads the status, and the steps of a completed interaction.
         /// Google leaves the steps out when the audio has no speech.
@@ -230,10 +262,13 @@ extension GeminiTranscriptionClient {
             steps =
                 status == Self.completed
                 ? try container.decodeIfPresent([Step].self, forKey: .steps) ?? [] : []
-            errors = try? container.decode([Failure].self, forKey: .errors)
+            errors =
+                try (try? container.decode([Failure].self, forKey: .errors))
+                ?? container.decodeIfPresent(Failure.self, forKey: .errors).map { [$0] } ?? []
+            outputTokens = (try? container.decode(Usage.self, forKey: .usage))?.outputTokens ?? 0
         }
 
-        private enum CodingKeys: String, CodingKey { case status, steps, errors }
+        private enum CodingKeys: String, CodingKey { case status, steps, errors, usage }
 
         /// The text contents of the model's output, in order.
         private var output: [Content] {

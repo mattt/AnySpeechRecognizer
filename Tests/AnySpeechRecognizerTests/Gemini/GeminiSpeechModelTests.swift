@@ -357,6 +357,8 @@ struct GeminiSpeechModelTests: HostedModelTests {
         #"{"status": "completed", "steps": []}"#,
         #"{"status": "completed", "steps": null}"#,
         #"{"status": "completed", "usage": {"total_output_tokens": 0}}"#,
+        #"{"status": "completed", "errors": [], "usage": {"total_input_tokens": 25}}"#,
+        #"{"status": "completed", "steps": [{"type": "thought", "signature": "c2ln"}]}"#,
     ])
     func givesNoResultWithoutText(silence: String) async throws {
         let server = server("First.")
@@ -435,6 +437,45 @@ struct GeminiSpeechModelTests: HostedModelTests {
         #expect(failed.message == "Bad [redacted]")
         #expect(failed.code == "api_error")
         #expect(!String(decoding: try #require(failed.body), as: UTF8.self).contains(Self.key))
+    }
+
+    /// A completed answer without text is not silence
+    /// when it lists an error or reports tokens for text that it does not have.
+    @Test(arguments: [
+        "", #""steps": [], "#, #""steps": [{"type": "thought", "signature": "c2ln"}], "#,
+        #""steps": [{"type": "model_output", "content": [{"type": "text", "text": ""}]}], "#,
+    ])
+    func rejectsACompletedInteractionWithoutItsText(steps: String) async throws {
+        for (rest, message, code) in [
+            (
+                #""usage": {"total_output_tokens": 12}"#,
+                "The completed interaction has no text, but it reports 12 output tokens.", nil
+            ),
+            (
+                #""errors": [{"code": "api_error", "message": "Bad \#(Self.key)"}]"#,
+                "The completed interaction has no text, but it lists an error: Bad [redacted]",
+                "api_error"
+            ),
+            (
+                #""errors": [{"code": 13}]"#,
+                "The completed interaction has no text, but it lists an error.", nil
+            ),
+            (
+                #""errors": "Bad""#,
+                "The completed interaction has no text, but it lists an error.", nil
+            ),
+        ] as [(String, String, String?)] {
+            let server = StubServer()
+            server.enqueueJSON(#"{"status": "completed", \#(steps)\#(rest)}"#)
+            let failure = await #expect(throws: GeminiSpeechModelError.self) {
+                try await transcribe(model(server), [input(frames: 16_000)])
+            }
+            #expect(failure?.kind == .incompleteInteraction)
+            #expect(failure?.statusCode == 200)
+            #expect(failure?.message == message)
+            #expect(failure?.code == code)
+            #expect(failure?.body != nil)
+        }
     }
 
     @Test(arguments: [
