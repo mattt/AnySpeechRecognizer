@@ -868,6 +868,101 @@ struct AppleIntegration {
         #expect(try await completing { try await collect(transcriber) }.isEmpty)
     }
 
+    /// A change that replaces every module of a call ends the call with `CancellationError`,
+    /// also without more audio. After a finalization the session continues with the new module,
+    /// and after ``SpeechAnalyzer/finish(after:)`` it is cancelled,
+    /// as with modules that are not Apple-backed.
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [TimedCall.finalize, .finalizeAndFinish, .finish],
+        [false, true]
+    )
+    func replacingEveryModuleEndsACallThatWaitsForInput(call: TimedCall, hasCustom: Bool)
+        async throws
+    {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let custom = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let executor = FakeExecutor(deferred: [snapshot("Kept.", start: 16_000, end: 32_000)])
+        let added = SpeechTranscriber(model: FakeModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: hasCustom ? [apple, custom] : [apple])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
+        let pending = Task {
+            switch call {
+            case .finalizeAll, .finalize: try await analyzer.finalize(through: seconds(2))
+            case .finalizeAndFinish: try await analyzer.finalizeAndFinish(through: seconds(2))
+            case .finish: try await analyzer.finish(after: seconds(2))
+            }
+        }
+        await eventually { await analyzer.inputs.allSatisfy { $0.branch.waiterCount == 1 } }
+        let change = Task { try await analyzer.setModules([added]) }
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(5)) { try await pending.value }
+        }
+        guard call != .finish else {
+            // The change can return just before the finish cancels the session.
+            _ = try await completing { await change.result }
+            #expect(await analyzer.state == .cancelled)
+            return
+        }
+        try await completing { try await change.value }
+        #expect(await analyzer.state == .analyzing)
+        continuation.yield(input(frames: 16_000))
+        continuation.finish()
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        #expect(texts(try await completing { try await collect(added) }) == ["Kept."])
+    }
+
+    /// The same holds for a request that already waits in Speech.
+    @Test(.timeLimit(.minutes(1)))
+    func replacingTheOnlyAppleModuleEndsItsRequestInSpeech() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+        let native = try #require(await analyzer.native)
+        await native.use(finalize: { speech, _ in try await speech.finalize(through: seconds(60)) })
+        let pending = Task { try await analyzer.finalizeAndFinish(through: seconds(1)) }
+        await eventually { await native.lastSpeechCall != nil }
+        try await completing { try await analyzer.setModules([added]) }
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(5)) { try await pending.value }
+        }
+        #expect(await analyzer.state == .analyzing)
+        continuation.finish()
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        #expect(await analyzer.state == .finished)
+    }
+
+    /// A finish after a time goes on with the modules that remain
+    /// when a change removes the Apple-backed one, and it still closes Speech's analyzer.
+    @Test(.timeLimit(.minutes(1)))
+    func aFinishGoesOnWithoutARemovedAppleModule() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [apple, kept])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
+        let native = try #require(await analyzer.native)
+        let finish = Task { try await analyzer.finish(after: seconds(2)) }
+        await eventually { await analyzer.inputs.allSatisfy { $0.branch.waiterCount == 1 } }
+        try await completing { try await analyzer.setModules([kept]) }
+        #expect(await analyzer.state == .analyzing)
+        continuation.yield(input(frames: 16_000))
+        try await completing { try await finish.value }
+        #expect(await analyzer.state == .finished)
+        #expect(await native.closed)
+    }
+
     /// The call that waits in Speech when the last Apple-backed module is removed
     /// does not keep Speech's analyzer in memory after the session has finished.
     @Test(.timeLimit(.minutes(1))) func aFinishReleasesSpeechAfterAnAbandonedFinalization() async throws {

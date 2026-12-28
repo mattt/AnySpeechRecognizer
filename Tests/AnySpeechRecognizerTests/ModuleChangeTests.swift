@@ -413,8 +413,9 @@ func aRejectedChangeClaimsNoModule(rejection: ModuleRejection, prepared: Bool) a
 }
 
 /// A native engine without a module, as after the removal of the last Apple-backed module,
-/// has no results to finalize. It answers a finalization and a finish through the end of input
-/// without Speech's analyzer, whose finalization does not return without a module.
+/// has no results to finalize. A finalization reports that at once,
+/// and a finish through the end of input closes the engine.
+/// Neither calls Speech's analyzer, whose finalization does not return without a module.
 /// The engine holds an analyzer of Speech that has no module, which needs no assets.
 @Test(.enabled(if: SpeechTranscriber.isAvailable), .timeLimit(.minutes(1)))
 func aNativeEngineWithoutModulesFinalizesWithoutSpeech() async throws {
@@ -441,15 +442,9 @@ func aNativeEngineWithoutModulesFinalizesWithoutSpeech() async throws {
     let branch = AudioBranch(format: format)
     let run = Task<Void, Never> { _ = try? await engine.run(branch) }
     let end = CMTime(value: 16_000, timescale: 16_000)
-    // The finalization waits until input reaches its time.
-    let returned = Gate()
-    let finalization = Task {
-        try await engine.finalize(through: end, branch: branch)
-        await returned.open()
+    await #expect(throws: ModulesRemoved.self) {
+        try await completing { try await engine.finalize(through: end, branch: branch) }
     }
-    #expect(await finishing(within: .milliseconds(200)) { await returned.wait() } == nil)
-    branch.advance(sourceEnd: end)
-    #expect(await finishing(within: .seconds(5)) { try await finalization.value } != nil)
     let finish = await finishing(within: .seconds(5)) {
         try await engine.finishThroughEndOfInput(end: end, branch: branch, run: run)
     }

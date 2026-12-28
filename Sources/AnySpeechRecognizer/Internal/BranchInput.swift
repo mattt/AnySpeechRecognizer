@@ -71,6 +71,10 @@ final class BranchInput: @unchecked Sendable {
         do {
             try await work()
             return true
+        } catch is ModulesRemoved {
+            // Apple-backed modules share a branch, which stays open without them.
+            try Task.checkCancellation()
+            return false
         } catch is CancellationError where records.withLock({ $0.isRemoved }) {
             try Task.checkCancellation()
             return false

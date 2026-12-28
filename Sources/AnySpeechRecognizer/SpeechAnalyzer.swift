@@ -933,7 +933,8 @@ public final actor SpeechAnalyzer {
     }
 
     private func finalizeEngines(through time: CMTime) async throws {
-        let slots = slots
+        // The native engine stays without a module after the removal of the last one.
+        let slots = slots.filter { !$0.moduleIDs.isEmpty }
         do {
             try await withThrowingTaskGroup(of: Bool.self) { group in
                 for slot in slots {
@@ -1021,6 +1022,9 @@ public final actor SpeechAnalyzer {
     /// - Throws: The session's error if the session fails before it finishes,
     ///   or `CancellationError` if the session is cancelled before it finishes,
     ///   also after input has passed the time.
+    ///   If a module change removes every module that the finish waits for,
+    ///   the call throws `CancellationError` and the session is cancelled,
+    ///   together with the modules that the change adds.
     public func finish(after time: CMTime) async throws {
         try await finish(finalizing: false, after: time)
     }
@@ -1096,12 +1100,16 @@ public final actor SpeechAnalyzer {
                     // The first error ends the session, and cleanup then ends the other modules,
                     // which could otherwise wait for input that does not come.
                     do {
-                        var completed = slots.isEmpty
+                        var completed = slots.allSatisfy(\.moduleIDs.isEmpty)
                         while let result = try await group.next() {
                             completed = completed || result
                         }
                         // A change removed every module, so none reached the time.
                         guard completed || time == nil else { throw CancellationError() }
+                        for slot in slots {
+                            guard let engine = slot.engine as? NativeEngine else { continue }
+                            await engine.close(slot.input.branch, run: slot.run)
+                        }
                     } catch {
                         throw await self?.fail(error) ?? error
                     }
@@ -1271,6 +1279,7 @@ public final actor SpeechAnalyzer {
     /// A module that is installed later can read audio until the session finishes,
     /// but loses the results that it has not published by then,
     /// also when this method has returned.
+    /// A change that removes every module of a waiting ``finish(after:)`` cancels the session.
     /// Cancelling the task that calls this method cancels the session.
     /// - Parameter newModules: Package modules.
     /// - Throws: A configuration error, or an error from preparing added modules.
