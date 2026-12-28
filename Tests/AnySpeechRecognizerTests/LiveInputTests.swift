@@ -614,6 +614,37 @@ func aFinalizationAfterTheEndOfTheFileDoesNotHoldTheFinish(finalizationFinishes:
     }
 }
 
+/// During a finish, a module that has finalized its results and closed them
+/// also completes a finalization that starts later.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aClosedModuleCompletesAFinalizationThroughItsLastTime(diarization: Bool) async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    let gate = Gate()
+    let slowExecutor = FakeExecutor(finalizeGate: gate)
+    let slow = SpeechTranscriber(model: FakeModel(executor: slowExecutor))
+    let fast: any SpeechModule =
+        diarization
+        ? SpeakerDiarizer(model: FakeDiarizationModel(executor: FakeDiarizationExecutor()))
+        : SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [slow, fast])
+    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+    try await completing { await slowExecutor.finalizeEntered.wait() }
+    let engines = await analyzer.engines
+    await eventually {
+        if let engine = engines[1] as? ExecutorEngine { return await engine.closed }
+        if let engine = engines[1] as? DiarizationEngine { return await engine.closed }
+        return false
+    }
+    let finalization = Task { try await analyzer.finalize(through: seconds(0.5)) }
+    let queue = try #require(engines[0] as? ExecutorEngine)
+    await eventually { await queue.queue.count == 2 }
+    await gate.open()
+    try await completing { try await finalization.value }
+    await eventually { await analyzer.state == .finished }
+}
+
 /// A finish that waits for the preparation of the modules also ends with an empty file.
 @Test(.timeLimit(.minutes(1)), arguments: CallersFinish.allCases)
 func aFinishOfAnEmptyFileEndsDuringPreparation(call: CallersFinish) async throws {

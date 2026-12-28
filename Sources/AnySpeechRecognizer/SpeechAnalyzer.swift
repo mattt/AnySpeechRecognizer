@@ -874,8 +874,11 @@ public final actor SpeechAnalyzer {
     /// Finalizes results through a time, waiting until input reaches it.
     /// - Parameter time: The inclusive source time, or `nil` for the last consumed input.
     /// - Throws: The session's error if the session fails, also when its input fails
-    ///   before it reaches the time, or `CancellationError` if the session is cancelled
-    ///   or finishes, or the call is cancelled, before input reaches the time.
+    ///   before it reaches the time, or `CancellationError` if the call is cancelled,
+    ///   or if the session is cancelled or finishes
+    ///   before the results through the time are final.
+    ///   If the session has already finished when you call the method, the call throws
+    ///   an error of the kind ``SpeechRecognitionError/Kind/invalidSessionState``.
     ///   If a module change removes a module during the call,
     ///   the call goes on with the other modules.
     ///   If none of them remains, the call throws `CancellationError`
@@ -961,7 +964,8 @@ public final actor SpeechAnalyzer {
             if let failure { throw failure }
             throw error
         }
-        try checkUsable()
+        // The results are final, also if the session has finished since then.
+        if state != .finished { try checkUsable() }
     }
 
     /// Finishes after the current input ends, finalizing all results.

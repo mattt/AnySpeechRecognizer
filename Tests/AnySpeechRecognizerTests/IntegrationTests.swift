@@ -651,6 +651,29 @@ struct AppleIntegration {
         #expect(await analyzer.state == .finished)
     }
 
+    /// A finalization succeeds when the session finishes before Speech's answer
+    /// has reached the call.
+    @Test func aFinalizationSucceedsAfterTheSessionHasFinished() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        let time = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        let finalized = Gate()
+        let answer = Gate()
+        try await #require(analyzer.native).use(finalize: {
+            try await $0.finalize(through: $1)
+            await finalized.open()
+            await answer.wait()
+        })
+        let finalization = Task { try await analyzer.finalize(through: time) }
+        try await completing { await finalized.wait() }
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        #expect(await analyzer.state == .finished)
+        await answer.open()
+        try await completing { try await finalization.value }
+    }
+
     enum Ending: CaseIterable { case finish, failure, cancellation }
 
     /// A session that ends while a change adds an Apple-backed module keeps no added module,

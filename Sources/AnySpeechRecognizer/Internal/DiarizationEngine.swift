@@ -18,7 +18,7 @@ actor DiarizationEngine: AnalysisEngine {
     private var finalization: CMTime?
     /// The latest time of a request that the executor has completed.
     private var finalizedThrough: CMTime?
-    private var closed = false
+    private(set) var closed = false
     private(set) var queue = FinalizationQueue()
 
     init(
