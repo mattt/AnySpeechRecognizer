@@ -551,6 +551,40 @@ func aFinishAfterTheEndOfTheFileEndsWithTheFile(call: CallersFinish) async throw
     #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
 }
 
+/// A finalization for a time after the end of the file cannot complete.
+/// It ends with the file, and a finish that waits for that time does not wait behind it.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func aFinalizationAfterTheEndOfTheFileDoesNotHoldTheFinish(finalizationFinishes: Bool) async throws {
+    let (url, file) = try audioFile()
+    defer { try? FileManager.default.removeItem(at: url) }
+    nonisolated(unsafe) let audio = file
+    let gate = Gate()
+    let executor = FakeExecutor(deferred: [snapshot("Kept.")], analyzeGate: gate)
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    try await analyzer.prepareToAnalyze(in: nil)
+    let branch = try #require(await analyzer.inputs.first).branch
+    try await analyzer.start(inputAudioFile: audio, finishAfterFile: true)
+    let finalization = Task {
+        if finalizationFinishes {
+            try await analyzer.finalizeAndFinish(through: seconds(5))
+        } else {
+            try await analyzer.finalize(through: seconds(5))
+        }
+    }
+    // The input operation, the finalization, and then the finish wait for the module.
+    await eventually { branch.timeWaiterCount == 2 }
+    let finish = Task { try await analyzer.finish(after: seconds(5)) }
+    await eventually { branch.timeWaiterCount == 3 }
+    await gate.open()
+    try await completing { try await finish.value }
+    #expect(await analyzer.state == .finished)
+    #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await finalization.value }
+    }
+}
+
 /// A finish that waits for the preparation of the modules also ends with an empty file.
 @Test(.timeLimit(.minutes(1)), arguments: CallersFinish.allCases)
 func aFinishOfAnEmptyFileEndsDuringPreparation(call: CallersFinish) async throws {

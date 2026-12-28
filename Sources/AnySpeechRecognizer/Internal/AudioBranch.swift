@@ -84,14 +84,14 @@ final class AudioBranch: Sendable {
         var markWaiters: [MarkWaiter] = []
         /// Whether the consumer returned from analysis, after which it pulls nothing.
         var consumerReturned = false
-        /// Whether the producer has said that no input arrives after ``lastInputEnd``.
-        var inputIsLimited = false
+        /// The waits that end because no input arrives after ``lastInputEnd``.
+        var limitedProgress: Set<Progress> = []
         /// The end of the last input, or `nil` when no input arrives at all.
         var lastInputEnd: CMTime?
 
         /// Whether no input can reach a time, because the producer sends none after its limit.
-        func isBeyondInput(_ time: CMTime) -> Bool {
-            inputIsLimited && (lastInputEnd.map { $0 < time } ?? true)
+        func isBeyondInput(_ progress: Progress, _ time: CMTime) -> Bool {
+            limitedProgress.contains(progress) && (lastInputEnd.map { $0 < time } ?? true)
         }
 
         func reached(_ progress: Progress, _ time: CMTime) -> Bool {
@@ -388,11 +388,14 @@ final class AudioBranch: Sendable {
 
     /// Fails the waits for source input after a time, or every wait when the time is `nil`.
     private static func failWaiters(
+        for progress: Set<Progress> = [.pulled, .processed],
         after end: CMTime?,
         in state: inout State,
         _ resumptions: inout Resumptions
     ) {
-        let unreachable = state.waiters.filter { waiter in end.map { $0 < waiter.time } ?? true }
+        let unreachable = state.waiters.filter { waiter in
+            progress.contains(waiter.progress) && (end.map { $0 < waiter.time } ?? true)
+        }
         state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
         for waiter in unreachable {
             resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
@@ -405,10 +408,21 @@ final class AudioBranch: Sendable {
     /// The waits for later input end with `CancellationError`, as they do when input ends,
     /// and so does a wait for later input that starts after this call.
     func failWaits(after end: CMTime?) {
+        failWaits(for: [.pulled, .processed], after: end)
+    }
+
+    /// Does the same as ``failWaits(after:)``, but only for the waits
+    /// until the consumer has processed input, which an executor's finalizations use.
+    /// A finish that waits until the consumer has pulled input keeps its wait.
+    func failFinalizationWaits(after end: CMTime?) {
+        failWaits(for: [.processed], after: end)
+    }
+
+    private func failWaits(for progress: Set<Progress>, after end: CMTime?) {
         withState { state, resumptions in
-            state.inputIsLimited = true
+            state.limitedProgress.formUnion(progress)
             state.lastInputEnd = end
-            Self.failWaiters(after: end, in: &state, &resumptions)
+            Self.failWaiters(for: progress, after: end, in: &state, &resumptions)
         }
     }
 
@@ -491,7 +505,7 @@ final class AudioBranch: Sendable {
                         && !state.reached(.pulled, time)
                     {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
-                    } else if Task.isCancelled || state.isBeyondInput(time) {
+                    } else if Task.isCancelled || state.isBeyondInput(progress, time) {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else {
                         state.waiters.append(

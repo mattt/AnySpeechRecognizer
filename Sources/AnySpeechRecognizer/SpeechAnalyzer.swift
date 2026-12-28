@@ -601,6 +601,12 @@ public final actor SpeechAnalyzer {
         // so the results become final, as in the automatic finish, and then the wait ends.
         guard let finishTime, timeline.lastEnd.map({ $0 < finishTime }) ?? true else { return }
         if prepared, let end = timeline.lastEnd {
+            // A module's executor finalizes one request at a time,
+            // so the finalization below would wait behind one for later audio.
+            // Speech's requests do not wait for each other.
+            for slot in slots where slot.engine.id != native?.id {
+                slot.input.branch.failFinalizationWaits(after: end)
+            }
             // An error has failed the session, or the finish throws the same cancellation.
             try? await finalizeEngines(through: end)
         }
