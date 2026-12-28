@@ -317,6 +317,10 @@ actor NativeEngine: AnalysisEngine {
     private var volatileTask: Task<Void, Never>?
     /// Whether the engine has finished or was cancelled.
     private(set) var closed = false
+    /// Whether the engine has asked Speech to finish.
+    /// Speech ignores a change of the modules of a finished analyzer,
+    /// so from then on the engine adds no module.
+    private var speechFinishes = false
     private var cancelled = false
     /// The input that the engine reads, once analysis has started.
     private var branch: AudioBranch?
@@ -584,7 +588,8 @@ actor NativeEngine: AnalysisEngine {
     }
 
     /// Replaces the native modules, keeping the native analyzer's timeline.
-    /// - Returns: Whether the engine installed the modules. It does not when it closes first.
+    /// - Returns: Whether the engine installed the modules. It does not when it closes first,
+    ///   and it adds no module after it has asked Speech to finish.
     @discardableResult
     func setMembers(_ newMembers: [(binding: ModuleBinding, member: NativeMember)]) async throws
         -> Bool
@@ -599,12 +604,16 @@ actor NativeEngine: AnalysisEngine {
             // The engine can close during the query, whose answer then has no meaning.
             do {
                 _ = try await inputFormat(for: modules, considering: nil)
-            } catch { if !closed { throw error } }
-            guard !closed else { return false }
+            } catch { if acceptsModules { throw error } }
+            guard acceptsModules else { return false }
         }
         if let analyzer {
-            do { try await replaceModules(analyzer, modules) } catch { if !closed { throw error } }
+            do {
+                try await replaceModules(analyzer, modules)
+            } catch { if acceptsModules { throw error } }
         }
+        // Speech can have finished before the change reached it.
+        if !added.isEmpty, !acceptsModules { return false }
         // The engine keeps no module that it does not install: the analyzer can release it,
         // and a later module can then have the same identifier.
         if !closed {
@@ -622,6 +631,9 @@ actor NativeEngine: AnalysisEngine {
         return !closed
     }
 
+    /// Whether a change can still add a module.
+    private var acceptsModules: Bool { !closed && !speechFinishes }
+
     var isEmpty: Bool { members.isEmpty }
 
     func finishThroughEndOfInput(end: CMTime?, branch: AudioBranch, run: Task<Void, Never>)
@@ -632,6 +644,7 @@ actor NativeEngine: AnalysisEngine {
         var finished = false
         if let analyzer, hasModuleAudio(in: branch) {
             let finish = finishSpeechThroughEndOfInput
+            speechFinishes = true
             finished = try await callSpeech(finalizing: true) { try await finish(analyzer) }
         }
         await settle(speechFinished: finished)
@@ -642,6 +655,7 @@ actor NativeEngine: AnalysisEngine {
         var finished = false
         if let speechTime = try await speechTime(for: time, in: branch), let analyzer {
             let finish = finishSpeechAfter
+            speechFinishes = true
             finished = try await callSpeech(finalizing: true) {
                 try await finish(analyzer, speechTime)
             }
