@@ -762,6 +762,37 @@ private func sessionWithReadInput(
     #expect(await analyzer.state == .finished)
 }
 
+/// While a change that replaces every module prepares the new one, no module can reach
+/// a later time, so a finalization through it ends with an error and the session goes on.
+@Test(.timeLimit(.minutes(1)), arguments: [TimedCall.finalize, .finalizeAndFinish])
+func aFinalizationOfLaterAudioFailsWhileAChangeReplacesEveryModule(call: TimedCall) async throws {
+    let (analyzer, _, continuation) = try await sessionWithReadInput([FakeExecutor()])
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let added = SpeechTranscriber(model: FakeModel(executor: executor))
+    let change = Task { try await analyzer.setModules([added]) }
+    await executor.prepareEntered.wait()
+    // The removed module has finalized the input that it read.
+    try await completing { try await analyzer.finalize(through: seconds(1)) }
+    await #expect(throws: CancellationError.self) {
+        try await completing {
+            if call == .finalize {
+                try await analyzer.finalize(through: seconds(2))
+            } else {
+                try await analyzer.finalizeAndFinish(through: seconds(2))
+            }
+        }
+    }
+    #expect(await analyzer.state == .analyzing)
+    await gate.open()
+    try await completing { try await change.value }
+    continuation.yield(input(frames: 16_000))
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await executor.pulledFrames == 16_000)
+    #expect(await analyzer.state == .finished)
+}
+
 /// A finish after a time that no module reached does not succeed.
 @Test(.timeLimit(.minutes(1))) func removingTheOnlyModuleDoesNotCompleteAFinishAfterATime()
     async throws

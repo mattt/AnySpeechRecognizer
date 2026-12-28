@@ -883,6 +883,8 @@ public final actor SpeechAnalyzer {
     ///   the call goes on with the other modules.
     ///   If none of them remains, the call throws `CancellationError`
     ///   and the session continues.
+    ///   The same applies to a call for a time that input has not reached
+    ///   while a change prepares new modules and the session has no other module.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -939,6 +941,11 @@ public final actor SpeechAnalyzer {
     private func finalizeEngines(through time: CMTime) async throws {
         // The native engine stays without a module after the removal of the last one.
         let slots = slots.filter { !$0.moduleIDs.isEmpty }
+        // While a change prepares the modules that replace every other one,
+        // no module can reach a time after the input.
+        if slots.isEmpty, !bindings.isEmpty, timeline.lastEnd.map({ $0 < time }) ?? true {
+            throw CancellationError()
+        }
         do {
             try await withThrowingTaskGroup(of: Bool.self) { group in
                 for slot in slots {
@@ -995,6 +1002,8 @@ public final actor SpeechAnalyzer {
     ///   or of a custom model, or `CancellationError`.
     ///   If a module change removes every module before one finalizes through the time,
     ///   the call throws `CancellationError` and the session continues.
+    ///   The same applies to a call for a time that input has not reached
+    ///   while a change prepares new modules and the session has no other module.
     ///   After a file that started with `finishAfterFile: true` ends,
     ///   the call waits for the analyzer's own finish,
     ///   also when the time is after the end of the file.
