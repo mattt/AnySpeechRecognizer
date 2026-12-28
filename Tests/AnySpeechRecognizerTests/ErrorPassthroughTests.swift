@@ -385,18 +385,26 @@ private struct InputFailure: Error, Equatable { let id: Int }
 
     /// A finish that still waits for a module's input ends when the input throws
     /// `CancellationError`, also after another module has read through the time.
-    @Test(.timeLimit(.minutes(1))) func anInputThatThrowsCancellationEndsAWaitingFinish()
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func anInputThatThrowsCancellationEndsAWaitingFinish(anotherModuleHasFinished: Bool)
         async throws
     {
         let first = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
-        let analyzer = SpeechAnalyzer(modules: [first])
+        // This module does not read its input until cancellation opens the gate.
+        let held = SpeechTranscriber(model: FakeModel(executor: FakeExecutor(analyzeGate: Gate())))
+        let analyzer = SpeechAnalyzer(modules: anotherModuleHasFinished ? [first, held] : [first])
         let (stream, continuation) = AsyncThrowingStream<AnalyzerInput, any Error>.makeStream()
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
         await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
-        // The input has not reached the time, so the finish waits for it.
-        let finish = Task { try await analyzer.finish(after: seconds(2)) }
-        await eventually { await analyzer.inputs.first?.branch.waiterCount == 1 }
+        // One finish waits for later input, and the other for the module that does not read.
+        let time = seconds(anotherModuleHasFinished ? 1 : 2)
+        let finish = Task { try await analyzer.finish(after: time) }
+        await eventually {
+            let branches = await analyzer.inputs.map(\.branch)
+            guard branches.last?.waiterCount == 1 else { return false }
+            return branches[0].isFinished == anotherModuleHasFinished
+        }
         continuation.finish(throwing: CancellationError())
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(5)) { try await finish.value }

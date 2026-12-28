@@ -531,10 +531,11 @@ struct AppleIntegration {
         // The custom module does not read its input until cancellation opens the gate.
         let custom = SpeechTranscriber(model: FakeModel(executor: FakeExecutor(analyzeGate: Gate())))
         let analyzer = SpeechAnalyzer(modules: [apple, custom])
+        // The limit below does not include the preparation.
+        try await analyzer.prepareToAnalyze(in: nil)
         let (stream, continuation) = liveInput()
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
-        await eventually { await analyzer.native != nil }
         try await #require(analyzer.native).use(finishAfter: { _, _ in throw CancellationError() })
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(2)) { try await analyzer.finish(after: seconds(1)) }
