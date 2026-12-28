@@ -279,19 +279,27 @@ public final actor SpeechAnalyzer {
 
     /// Loads local resources for the modules without downloading assets.
     /// Analysis prepares automatically if this method has not been called.
+    ///
+    /// Cancelling the call cancels the session if the call has started the preparation.
+    /// If an input operation or another call has started it, only this call ends.
     /// - Parameter audioFormat: The expected input format, or `nil` if unknown.
     /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
-    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
+    ///   or assets that are missing, the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` if the session or the call is cancelled.
     public func prepareToAnalyze(in audioFormat: AVAudioFormat?) async throws {
         try await prepareToAnalyze(in: audioFormat, withProgressReadyHandler: nil)
     }
 
     /// Loads local resources and reports preparation progress.
+    ///
+    /// Cancelling the call cancels the session if the call has started the preparation.
+    /// If an input operation or another call has started it, only this call ends.
     /// - Parameters:
     ///   - audioFormat: The expected input format, or `nil` if unknown.
     ///   - progressReadyHandler: Receives a progress object for preparation.
     /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
-    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
+    ///   or assets that are missing, the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` if the session or the call is cancelled.
     public func prepareToAnalyze(
         in audioFormat: AVAudioFormat?,
         withProgressReadyHandler progressReadyHandler: sending ((Progress) -> Void)?
@@ -299,7 +307,11 @@ public final actor SpeechAnalyzer {
         try checkUsable()
         let progress = Progress(totalUnitCount: 1)
         progressReadyHandler?(progress)
-        try await ensurePrepared(natural: audioFormat)
+        if !prepared, preparation != nil {
+            try await waitForPreparation()
+        } else {
+            try await ensurePrepared(natural: audioFormat)
+        }
         progress.completedUnitCount = 1
     }
 

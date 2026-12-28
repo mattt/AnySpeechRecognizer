@@ -135,6 +135,32 @@ import Testing
     #expect(await analyzer.preparingEngineCount == 0)
 }
 
+/// Cancelling a call that waits for a preparation that the input has started
+/// ends only that call. The input operation still needs the preparation.
+@Test(.timeLimit(.minutes(1))) func cancellingACallThatJoinsAPreparationKeepsTheSession()
+    async throws
+{
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    try await completing { await executor.prepareEntered.wait() }
+    let joined = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    try await Task.sleep(for: .milliseconds(20))
+    joined.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await completing(within: .seconds(5)) { try await joined.value }
+    }
+    #expect(await analyzer.state == .preparing)
+    await gate.open()
+    await eventually { await executor.pulledFrames == 16_000 }
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await analyzer.state == .finished)
+}
+
 /// A model whose format lookup waits until a test opens its gate.
 /// Cancellation of the lookup also opens the gate, unless the model ignores cancellation.
 private struct SlowFormatModel: SpeechRecognitionModel {
