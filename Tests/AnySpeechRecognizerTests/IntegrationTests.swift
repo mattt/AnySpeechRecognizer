@@ -1054,6 +1054,49 @@ struct AppleIntegration {
         #expect(await native.closed)
     }
 
+    /// A finish after a time cancels Speech's analyzer if a change has removed the Apple-backed
+    /// module that the finish waited for. A finalization for the module that replaced it
+    /// then ends with an error, because its results are lost.
+    @Test(.timeLimit(.minutes(1)))
+    func aFinishThatCancelsSpeechEndsItsFinalizations() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [apple, kept])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.prepareToAnalyze(in: nil)
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.allSatisfy { $0.branch.processed == 1 } }
+        let finish = Task { try await analyzer.finish(after: seconds(3)) }
+        await eventually { await analyzer.inputs.allSatisfy { $0.branch.waiterCount == 1 } }
+        try await completing { try await analyzer.setModules([kept, added]) }
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.allSatisfy { $0.branch.processed == 2 } }
+        let native = try #require(await analyzer.native)
+        let branch = try #require(await analyzer.inputs.first).branch
+        let entered = Gate()
+        let answer = Gate()
+        await native.use(finalize: { _, _ in
+            await entered.open()
+            await answer.wait()
+        })
+        let finalization = Task { try await analyzer.finalize(through: seconds(2)) }
+        try await completing { await entered.wait() }
+        continuation.yield(input(frames: 16_000))
+        try await completing { try await finish.value }
+        await answer.open()
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await finalization.value }
+        }
+        // A request that reaches Speech later has no results either.
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await native.finalize(through: seconds(2), branch: branch) }
+        }
+        #expect(await analyzer.state == .finished)
+    }
+
     /// The call that waits in Speech when the last Apple-backed module is removed
     /// does not keep Speech's analyzer in memory after the session has finished.
     @Test(.timeLimit(.minutes(1))) func aFinishReleasesSpeechAfterAnAbandonedFinalization() async throws {

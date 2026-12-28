@@ -334,6 +334,9 @@ actor NativeEngine: AnalysisEngine {
     private var speechFinishes = false
     /// Whether Speech's analyzer has finished.
     private var speechFinished = false
+    /// Whether the engine has cancelled Speech's analyzer, which then answers a finalization
+    /// also when it has discarded the results.
+    private var speechCancelled = false
     private var cancelled = false
     /// The input that the engine reads, once analysis has started.
     private var branch: AudioBranch?
@@ -588,7 +591,7 @@ actor NativeEngine: AnalysisEngine {
     /// The call then reports a later failure, other than `CancellationError`,
     /// to the session itself.
     private func callSpeech(_ body: @escaping @Sendable () async throws -> Void) async throws {
-        guard !cancelled else { throw CancellationError() }
+        guard !cancelled, !speechCancelled else { throw CancellationError() }
         try Task.checkCancellation()
         let events = events
         let call = Task {
@@ -727,6 +730,9 @@ actor NativeEngine: AnalysisEngine {
             // and the call that the removal of the last module abandoned,
             // which would otherwise keep Speech's analyzer in memory.
             closed = true
+            // The finalizations that are still in Speech have lost their results.
+            speechCancelled = true
+            for wait in speechWaits.values { wait.cancel() }
             await analyzer?.cancelAndFinishNow()
         }
         for forwarder in forwarders.values { await forwarder.value }
