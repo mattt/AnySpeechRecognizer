@@ -229,9 +229,12 @@ actor ExecutorEngine: AnalysisEngine {
         try await FinalizationQueue.wait(for: task)
     }
 
+    /// Whether the executor has read input that is not final through a time.
     /// - Throws: `CancellationError` if the session ended first.
     private func needsFinalization(through time: CMTime) throws -> Bool {
         guard !closed else { throw CancellationError() }
+        // A module that is added after the last input reads nothing.
+        guard let branch, branch.pulled > 0 else { return false }
         return finalization.map { $0 <= time } ?? true
     }
 
@@ -473,8 +476,7 @@ actor NativeEngine: AnalysisEngine {
     /// after the one that contains the time.
     func finalize(through time: CMTime, branch: AudioBranch) async throws {
         guard let analyzer, !cancelled else { throw CancellationError() }
-        try await branch.waitUntilProcessed(through: time)
-        guard let speechTime = speechTime(for: time, in: branch) else { return }
+        guard let speechTime = try await speechTime(for: time, in: branch) else { return }
         let finalizeSpeech = finalizeSpeech
         // Speech answers a request for results that a finish has already finalized.
         try await callSpeech(finalizing: true) { try await finalizeSpeech(analyzer, speechTime) }
@@ -488,13 +490,18 @@ actor NativeEngine: AnalysisEngine {
         !members.isEmpty && branch.pulled > pulledBeforeModules
     }
 
-    /// The time to give to Speech for a source time that the engine has read:
+    /// Waits until Speech has processed input through a source time,
+    /// and finds the time to give to Speech for it:
     /// at most the start of the last sample that Speech received.
     /// - Returns: The time, or `nil` if Speech has no audio for a module.
-    private func speechTime(for time: CMTime, in branch: AudioBranch) -> CMTime? {
+    private func speechTime(for time: CMTime, in branch: AudioBranch) async throws -> CMTime? {
+        try await branch.waitUntilProcessed(through: time)
         guard hasModuleAudio(in: branch), let end = branch.pulledAudioEnd else { return nil }
         let sample = CMTime(value: 1, timescale: CMTimeScale(branch.format.sampleRate))
-        return min(time, end - sample)
+        // The sample at the end of one buffer is in the next one, which Speech can already have.
+        try await branch.waitUntilProcessed(mark: branch.pulled)
+        // The modules can change during the wait.
+        return hasModuleAudio(in: branch) ? min(time, end - sample) : nil
     }
 
     /// Calls Speech's analyzer.
@@ -609,30 +616,34 @@ actor NativeEngine: AnalysisEngine {
     {
         branch.finish()
         await run.value
+        var finished = false
         if let analyzer, hasModuleAudio(in: branch) {
             let finish = finishSpeechThroughEndOfInput
-            try await callSpeech(finalizing: true) { try await finish(analyzer) }
+            finished = try await callSpeech(finalizing: true) { try await finish(analyzer) }
         }
-        await settle(branch)
+        await settle(speechFinished: finished)
     }
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
         // As in a finalization, the branch waits for the time.
-        try await branch.waitUntilProcessed(through: time)
-        if let analyzer, let speechTime = speechTime(for: time, in: branch) {
+        var finished = false
+        if let speechTime = try await speechTime(for: time, in: branch), let analyzer {
             let finish = finishSpeechAfter
-            try await callSpeech(finalizing: true) { try await finish(analyzer, speechTime) }
+            finished = try await callSpeech(finalizing: true) {
+                try await finish(analyzer, speechTime)
+            }
         }
         branch.finish()
         await run.value
-        await settle(branch)
+        await settle(speechFinished: finished)
     }
 
-    /// Closes the modules' results after Speech's analyzer has finished.
-    private func settle(_ branch: AudioBranch) async {
-        if !hasModuleAudio(in: branch) {
-            // Speech's analyzer has not finished, and it has no results for a module.
-            // Cancelling it ends the results that wait for a module's first audio,
+    /// Closes the modules' results.
+    /// - Parameter speechFinished: Whether Speech's analyzer has finished.
+    private func settle(speechFinished: Bool) async {
+        if !speechFinished {
+            // Speech had no results for a module when the finish started.
+            // Cancelling its analyzer ends the results that wait for a module's first audio,
             // and the call that the removal of the last module abandoned,
             // which would otherwise keep Speech's analyzer in memory.
             closed = true

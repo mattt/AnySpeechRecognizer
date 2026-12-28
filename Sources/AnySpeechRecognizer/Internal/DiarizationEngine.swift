@@ -160,9 +160,12 @@ actor DiarizationEngine: AnalysisEngine {
         try await FinalizationQueue.wait(for: task)
     }
 
+    /// Whether the executor has read input that is not final through a time.
     /// - Throws: `CancellationError` if the session ended first.
     private func needsFinalization(through time: CMTime) throws -> Bool {
         guard !closed else { throw CancellationError() }
+        // A module that is added after the last input reads nothing.
+        guard let branch, branch.pulled > 0 else { return false }
         return finalization.map { $0 <= time } ?? true
     }
 
