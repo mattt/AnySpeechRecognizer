@@ -995,7 +995,10 @@ public final actor SpeechAnalyzer {
     ///   If a module change removes every module before one finalizes through the time,
     ///   the call throws `CancellationError` and the session continues.
     ///   After a file that started with `finishAfterFile: true` ends,
-    ///   the call waits for the session to finish, also when the time is after the end of the file.
+    ///   the call waits for the analyzer's own finish,
+    ///   also when the time is after the end of the file.
+    ///   If another call is finishing the session, this call throws an error,
+    ///   although the session can finish without one.
     public func finalizeAndFinish(through time: CMTime) async throws {
         do {
             try await finalize(through: time)
@@ -1436,12 +1439,16 @@ public final actor SpeechAnalyzer {
 
     /// Replaces the analysis context.
     ///
-    /// A module that is not prepared yet receives the new context when the analyzer prepares it.
+    /// A module that is not prepared yet receives the new context when the analyzer prepares it,
+    /// and a module that is preparing receives it when its preparation ends.
+    /// If the module cannot apply it then, its error fails the session,
+    /// and this method, which has returned, does not throw it.
     /// A prepared module receives it at once.
     /// A module whose model applies the context uses it as soon as possible;
     /// another model ignores it without an error.
     /// - Parameter newContext: The replacement context.
-    /// - Throws: An error if a module cannot apply a context that its model uses.
+    /// - Throws: An error if a prepared module cannot apply a context that its model uses.
+    ///   The session continues.
     public func setContext(_ newContext: AnalysisContext) async throws {
         try checkUsable()
         contextValue = newContext
@@ -1450,6 +1457,11 @@ public final actor SpeechAnalyzer {
     }
 
     /// Sets or clears the volatile range handler.
+    ///
+    /// When no range is volatile any more, the handler receives an empty range
+    /// at the end of the last one.
+    /// This also happens when a range is still volatile
+    /// and a change removes its module, or the session finishes, fails, or is cancelled.
     /// - Parameter handler: Called with the new range and whether its start and end changed.
     public func setVolatileRangeChangedHandler(
         _ handler:
