@@ -98,6 +98,8 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         /// or the `timeoutIntervalForRequest` of the model's session when that is longer.
         /// A shorter `timeoutIntervalForRequest` does not apply;
         /// set this property to wait less.
+        /// The session's `timeoutIntervalForResource`, 7 days by default,
+        /// still limits the time of the whole request.
         ///
         /// A server sends nothing until it has transcribed a segment.
         /// A request that waits longer fails the session with `URLError.timedOut`.
@@ -346,7 +348,7 @@ public struct GeminiSpeechModelError: Error, Sendable, CustomStringConvertible, 
     /// The response's body, with the API key replaced, or `nil` when it was not read.
     /// A body larger than 4 MiB is not read to its end and is `nil`,
     /// and so is a body that is larger than 4 MiB after the API key is replaced.
-    /// A body that keeps the key in an encoded form,
+    /// With an API key, a body that keeps the key in an encoded form,
     /// that is not UTF-8, or that starts as JSON but does not parse, is `nil`.
     public let body: Data?
 
