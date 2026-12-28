@@ -48,7 +48,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.4.0")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.0")
 ```
 
 The package uses
@@ -170,13 +170,6 @@ A newer volatile result replaces an unread one,
 but final results are never dropped;
 too many unread final results fail the session with
 `SpeechRecognitionError.bufferOverflow`.
-
-If a module that is not Apple-backed was added after the last buffer,
-its removal with `setModules(_:)` waits until the next buffer arrives,
-the active input operation ends after it has read audio,
-or the session is cancelled.
-`finish(after:)` does not end this wait.
-To avoid the wait, remove the module after it has received a buffer.
 
 If you stop reading results early, cancel the analyzer:
 
@@ -449,7 +442,7 @@ and those of Transcribe 2 in int8:
 
 | Model | Files | Peak memory on a Mac | First segment in a process |
 | --- | --- | --- | --- |
-| Nano | 0.94 GB | about 0.6 GB (1.6 GB resident) | about 0.4 seconds longer |
+| Nano | 0.94 GB | about 0.5 GB (1.6 GB resident) | about 0.4 seconds longer |
 | Transcribe 2 | 2.24 GB | about 9 GB (4.3 GB resident) | 9 to 13 seconds longer |
 
 Peak memory is the physical footprint, which includes memory that the GPU uses
@@ -843,6 +836,21 @@ shows the changes to preparation, availability, and asset installation.
   (match `error.kind == .missingAssets`).
   Convert staged Cohere directories again with the current
   [`Tools/CohereConversion`](Tools/CohereConversion) tool.
+- The built-in Cohere conversions also have new revisions,
+  so files that version 0.4.1 installed no longer count as installed.
+  Until the new files are installed,
+  `CohereSpeechModel` reports `.unavailable(.assetsNotInstalled)`,
+  and analysis throws `SpeechRecognitionError` of kind `.missingAssets`.
+  Request an installation with `AssetInventory` again,
+  or run `hear prepare --backend cohere`,
+  with `--version 2.0` for Transcribe 2.
+  The files are 0.94 GB for Nano and 2.24 GB for Transcribe 2.
+  Files that did not change are not downloaded again while the old revision is in the cache,
+  which leaves about 0.89 GB for Nano and 0.15 GB for Transcribe 2.
+  The old revision's files stay on disk,
+  and you can delete them after the new installation.
+- Nano's transcripts can differ slightly from those of version 0.4.1:
+  5 of the 845 files of our evaluation had a different transcript.
 
 ## Migrating to 0.4.0
 
@@ -1051,17 +1059,9 @@ was 25.73% for v2 and 23.42% for v2.1.
   with only two short recordings of synthetic speech.
   It has not been run against OpenRouter, Groq, or a local server,
   and the opt-in integration tests have not been run.
-- With Apple's analyzer, `finalize(through:)` for the newest audio
-  can wait until more input arrives while the input stream stays open.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
-- If you remove the last Apple-backed module during live input
-  and add another Apple-backed module after the last audio has arrived,
-  `finalize(through:)`, `finalizeAndFinish(through:)`,
-  and `finalizeAndFinishThroughEndOfInput()` wait until you cancel the session.
-  To avoid this, add the module before the last audio arrives.
-  `finish(after:)` returns, but it does not finalize the other modules.
 - An interrupted download keeps the files that finished,
   but a partial file starts over
   ([swift-huggingface#97](https://github.com/huggingface/swift-huggingface/issues/97)).

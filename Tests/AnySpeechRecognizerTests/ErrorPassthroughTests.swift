@@ -394,17 +394,40 @@ private struct InputFailure: Error, Equatable { let id: Int }
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
         await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
-        // The added module has received no input, so the finish waits for it.
-        let added = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
-        try await analyzer.setModules([first, added])
-        let finish = Task { try await analyzer.finish(after: seconds(1)) }
-        await eventually { await analyzer.inputs.first?.branch.isFinished == true }
+        // The input has not reached the time, so the finish waits for it.
+        let finish = Task { try await analyzer.finish(after: seconds(2)) }
+        await eventually { await analyzer.inputs.first?.branch.waiterCount == 1 }
         continuation.finish(throwing: CancellationError())
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(5)) { try await finish.value }
         }
         #expect(await analyzer.state == .cancelled)
         await analyzer.cancelAndFinishNow()
+    }
+
+    /// An input can throw `CancellationError` after a finish has ended the modules' input,
+    /// while the finish waits for a module's cancellation. The session then still finishes.
+    @Test(.timeLimit(.minutes(1))) func aCancellationAfterAFinishEndedTheInputLeavesTheSessionFinished()
+        async throws
+    {
+        let gate = Gate()
+        let executor = FakeExecutor(cancelGate: gate)
+        let transcriber = SpeechTranscriber(model: FakeModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let (stream, continuation) = AsyncThrowingStream<AnalyzerInput, any Error>.makeStream()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.pulled == 1 }
+        let finish = Task { try await analyzer.finish(after: seconds(1)) }
+        try await completing { await executor.cancelEntered.wait() }
+        let reader = try #require(await analyzer.reader)
+        continuation.finish(throwing: CancellationError())
+        // The input's task records the cancellation before it ends.
+        try await completing { _ = await reader.result }
+        await gate.open()
+        try await completing { try await finish.value }
+        #expect(await analyzer.state == .finished)
+        #expect(try await completing { try await collect(transcriber) }.isEmpty)
     }
 
     /// An input that gives one buffer, then waits, and throws `CancellationError`
@@ -531,4 +554,9 @@ private struct InputFailure: Error, Equatable { let id: Int }
             #expect(error.code == requestError.code)
         }
     }
+}
+
+extension SpeechAnalyzer {
+    /// The task that reads the current or last input.
+    fileprivate var reader: Task<CMTime?, any Error>? { input.withLock { $0 } }
 }

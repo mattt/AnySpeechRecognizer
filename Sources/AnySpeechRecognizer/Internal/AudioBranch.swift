@@ -69,6 +69,8 @@ final class AudioBranch: Sendable {
         var consumer: Consumer?
         var producers: [CheckedContinuation<Void, any Error>] = []
         var pulledThrough: CMTime?
+        /// The end of the last buffer that the consumer pulled.
+        var pulledAudioEnd: CMTime?
         var processedThrough: CMTime?
         /// Whether the consumer has a buffer and has not asked for more input.
         var isProcessing = false
@@ -152,6 +154,9 @@ final class AudioBranch: Sendable {
 
     /// The end of the source input the consumer has pulled.
     var pulledThrough: CMTime? { state.withLock { $0.pulledThrough } }
+    /// The end of the last buffer that the consumer pulled, or `nil` when it pulled none.
+    /// Conversion latency can make it earlier than ``pulledThrough``.
+    var pulledAudioEnd: CMTime? { state.withLock { $0.pulledAudioEnd } }
     /// The number of waits for the consumer, for tests.
     var waiterCount: Int { state.withLock { $0.waiters.count } }
     /// The number of sends that wait for capacity, for tests.
@@ -215,6 +220,7 @@ final class AudioBranch: Sendable {
                 state.isProcessing = true
                 state.sent += 1
                 state.pulled += 1
+                state.pulledAudioEnd = item.audio.endTime
                 Self.markPulled(item.sourceEnd, in: &state, &resumptions)
                 Self.resumeMarkWaiters(in: &state, &resumptions)
                 resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
@@ -285,6 +291,7 @@ final class AudioBranch: Sendable {
                             state.queuedItems -= 1
                             state.isProcessing = true
                             state.pulled += 1
+                            state.pulledAudioEnd = item.audio.endTime
                             Self.markPulled(item.sourceEnd, in: &state, &resumptions)
                             Self.resumeMarkWaiters(in: &state, &resumptions)
                             if !state.producers.isEmpty {

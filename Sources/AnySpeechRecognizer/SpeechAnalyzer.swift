@@ -97,7 +97,7 @@ public final actor SpeechAnalyzer {
     var isInputReserved: Bool { inputActive }
     /// Whether the analyzer holds an input task, for tests.
     var hasInputTask: Bool { input.withLock { $0 != nil } }
-    private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    private var preparationWaiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
     /// The last module change, which the next one waits for.
     private var moduleChange: Task<Void, any Error>?
     /// The module changes that have not ended, by the order of their calls.
@@ -494,6 +494,8 @@ public final actor SpeechAnalyzer {
                     _ = await self?.fail(error)
                 }
             }
+            // The module gets no input from before its start, so it does not wait for that input.
+            if let end = timeline.lastEnd { branch.advance(sourceEnd: end) }
             slots.append(Slot(engine: engine, input: input, run: run, moduleIDs: ids))
         }
         preparingEngines.removeAll()
@@ -732,7 +734,8 @@ public final actor SpeechAnalyzer {
                 try await input.flush(sourceEnd: last)
                 input.branch.sendBoundary()
             }
-            for slot in slots {
+            // A module that a change added during the flush did not get the end of this input.
+            for slot in slots where inputs.contains(where: { $0 === slot.input }) {
                 // Converted buffers can end a fraction of a frame before the source.
                 let converted = last - CMTime(value: 1, timescale: 1000)
                 try await slot.input.untilRemoved {
@@ -847,16 +850,42 @@ public final actor SpeechAnalyzer {
     }
 
     /// Waits until the first input prepares the modules, or the session ends.
+    /// Cancelling the caller ends the wait and leaves the session as it is.
     private func waitForPreparation() async throws {
-        if let preparation { return try await settle(preparation) }
-        try await withCheckedThrowingContinuation { preparationWaiters.append($0) }
+        if let preparation {
+            do {
+                try await CancellableWait.value(of: preparation)
+            } catch {
+                if let failure { throw failure }
+                throw error
+            }
+        } else {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<Void, any Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        preparationWaiters.append((id, continuation))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelPreparationWaiter(id) }
+            }
+        }
         try checkUsable()
+    }
+
+    private func cancelPreparationWaiter(_ id: UUID) {
+        guard let index = preparationWaiters.firstIndex(where: { $0.id == id }) else { return }
+        preparationWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     private func resumePreparationWaiters(throwing error: (any Error)?) {
         let waiters = preparationWaiters
         preparationWaiters.removeAll()
-        for waiter in waiters {
+        for (_, waiter) in waiters {
             if let error { waiter.resume(throwing: error) } else { waiter.resume() }
         }
     }
@@ -1138,15 +1167,7 @@ public final actor SpeechAnalyzer {
     /// A module that is not Apple-backed first finalizes its consumed input.
     /// An Apple-backed module discards its results that are not final yet:
     /// to keep them, first call ``finalize(through:)`` with a time that the input has passed.
-    /// If you remove the last Apple-backed module during live input
-    /// and add another Apple-backed module after the last audio has arrived,
-    /// ``finalize(through:)``, ``finalizeAndFinish(through:)``,
-    /// and ``finalizeAndFinishThroughEndOfInput()`` wait until the session is cancelled.
-    /// If a module that is not Apple-backed was added after the last buffer,
-    /// its removal waits until the next buffer arrives, the active input operation ends
-    /// after it has read audio, or the session is cancelled.
-    /// ``finish(after:)`` does not end this wait.
-    /// To avoid the wait, remove the module after it has received a buffer.
+    /// The analyzer does not wait for a module to read input from before its addition.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
