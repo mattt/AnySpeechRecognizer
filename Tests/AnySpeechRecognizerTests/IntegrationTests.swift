@@ -845,6 +845,24 @@ struct AppleIntegration {
         #expect(texts(try await completing { try await collect(kept) }) == ["Kept."])
     }
 
+    /// Speech can report a range just before a change removes the last Apple-backed module.
+    /// The analyzer ignores the range if it arrives after the change.
+    @Test(.timeLimit(.minutes(1))) func aLateRangeOfARemovedAppleModuleIsIgnored() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let kept = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+        let analyzer = SpeechAnalyzer(modules: [apple, kept])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let native = try #require(await analyzer.native)
+        let range = CMTimeRange(start: .zero, end: seconds(1))
+        await analyzer.updateVolatileRange(native.id, range)
+        #expect(await analyzer.volatileRange == range)
+        try await completing { try await analyzer.setModules([kept]) }
+        #expect(await analyzer.volatileRange == nil)
+        await analyzer.updateVolatileRange(native.id, range)
+        #expect(await analyzer.volatileRange == nil)
+        await analyzer.cancelAndFinishNow()
+    }
+
     /// A finalization that waits in Speech ends when the last Apple-backed module is removed,
     /// and then waits only for the module that remains.
     @Test(.timeLimit(.minutes(1)))

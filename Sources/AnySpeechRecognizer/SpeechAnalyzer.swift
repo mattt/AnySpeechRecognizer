@@ -1451,9 +1451,11 @@ public final actor SpeechAnalyzer {
         volatileHandler = handler
     }
 
-    private func updateVolatileRange(_ id: ObjectIdentifier, _ range: CMTimeRange?) {
-        // An engine can report a range after its module or the session has ended.
-        guard cleanup == nil, state != .finished, slots.contains(where: { $0.engine.id == id })
+    /// Records the volatile range of an engine. Tests also call this method.
+    func updateVolatileRange(_ id: ObjectIdentifier, _ range: CMTimeRange?) {
+        // An engine can report a range after its modules or the session has ended.
+        guard cleanup == nil, state != .finished,
+            slots.contains(where: { $0.engine.id == id && !$0.moduleIDs.isEmpty })
         else { return }
         engineRanges[id] = range
         reportVolatileRange()
