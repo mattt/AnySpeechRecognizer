@@ -645,6 +645,63 @@ func aClosedModuleCompletesAFinalizationThroughItsLastTime(diarization: Bool) as
     await eventually { await analyzer.state == .finished }
 }
 
+/// An input sequence whose iterator does not react to the cancellation of its task.
+private struct StubbornInput: AsyncSequence, Sendable {
+    typealias Element = AnalyzerInput
+    let release: Gate
+    let entered = Gate()
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        let input: StubbornInput
+        var sent = false
+        mutating func next() async throws -> AnalyzerInput? {
+            if !sent {
+                sent = true
+                return AnySpeechRecognizerTests.input(frames: 16_000)
+            }
+            await input.entered.open()
+            await input.release.wait()
+            return nil
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator { AsyncIterator(input: self) }
+}
+
+/// Cancelling a finish that waits for the end of open input cancels the session and its input,
+/// and the call returns although the input sequence does not react.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true])
+func cancellingAFinishThatWaitsForOpenInputCancelsTheSession(inputReacts: Bool) async throws {
+    let transcriber = SpeechTranscriber(model: FakeModel(executor: FakeExecutor()))
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    let release = Gate()
+    let terminated = Gate()
+    let (stream, continuation) = liveInput()
+    continuation.onTermination = { _ in Task { await terminated.open() } }
+    if inputReacts {
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+    } else {
+        try await analyzer.start(inputSequence: StubbornInput(release: release))
+    }
+    await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+    let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await analyzer.state == .analyzing)
+    finish.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await completing(within: .seconds(5)) { try await finish.value }
+    }
+    #expect(await analyzer.state == .cancelled)
+    if inputReacts { try await completing(within: .seconds(5)) { await terminated.wait() } }
+    await release.open()
+    continuation.finish()
+    await #expect(throws: CancellationError.self) {
+        try await completing { try await collect(transcriber) }
+    }
+    await analyzer.cancelAndFinishNow()
+}
+
 /// A finish that waits for the preparation of the modules also ends with an empty file.
 @Test(.timeLimit(.minutes(1)), arguments: CallersFinish.allCases)
 func aFinishOfAnEmptyFileEndsDuringPreparation(call: CallersFinish) async throws {

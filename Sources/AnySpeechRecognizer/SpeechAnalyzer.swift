@@ -1055,7 +1055,14 @@ public final actor SpeechAnalyzer {
         finishTime = time
         defer { finishing = false }
         if finalizing, let active = input.withLock({ $0 }) {
-            _ = await active.result
+            // The input's own failure is the session's, which the check below throws.
+            let ended = Task<Void, any Error> { _ = await active.result }
+            do {
+                try await CancellableWait.value(of: ended)
+            } catch {
+                // The caller is cancelled, which cancels the session and its input.
+                throw fail(error)
+            }
         }
         try checkUsable()
         if !prepared {
