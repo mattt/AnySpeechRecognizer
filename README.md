@@ -508,6 +508,10 @@ A body that keeps it in an encoded form, or that starts as JSON but does not par
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
 Requests and answers do not go into the URL cache of the model's session.
+Versions 0.3.0 to 0.5.0 stored them there, with the key and the audio,
+and an update alone does not remove them.
+After the update, call `removeAllCachedResponses()` once on that cache,
+which is `URLCache.shared` unless you pass a `session` with another one.
 Do not put credentials in the base URL,
 because the `URLError` of a request that fails on the way names the request's URL.
 The model reads at most 4 MiB of a response;

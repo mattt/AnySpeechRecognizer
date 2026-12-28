@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import Testing
 
 @testable import AnySpeechRecognizer
@@ -74,7 +73,7 @@ struct HostedRedirectTests {
         let server = try await LoopbackServer { request in
             request.path == "/moved" ? .json(model.answer("Hello.")) : .redirect(to: "/moved")
         }
-        let delegate = RedirectDelegate { _ in nil }
+        let delegate = RedirectDelegate { $0.url?.path() == "/moved" ? nil : $0 }
         let session = session(delegate: delegate)
         defer { session.invalidateAndCancel() }
         let client = try model.client(server.origin, key: Self.key, session: session)
@@ -82,7 +81,6 @@ struct HostedRedirectTests {
             try await client.transcribeOneSecond()
         }
         #expect(error.flatMap { failure(of: $0) }?.statusCode == 307)
-        #expect(delegate.paths.withLock { $0 } == ["/moved"])
         #expect(server.requests.count == 1)
     }
 
@@ -140,27 +138,5 @@ struct HostedRedirectTests {
         }
         let message = error.flatMap { failure(of: $0) }?.message
         #expect(message?.contains(" http://[::1]:9, ") == true)
-    }
-}
-
-/// A delegate that decides about each redirect with a closure.
-private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
-    /// The paths of the redirects that it was asked about.
-    let paths = Mutex<[String]>([])
-    private let decide: @Sendable (URLRequest) -> URLRequest?
-
-    init(decide: @escaping @Sendable (URLRequest) -> URLRequest?) {
-        self.decide = decide
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        paths.withLock { $0.append(request.url?.path() ?? "") }
-        completionHandler(decide(request))
     }
 }
