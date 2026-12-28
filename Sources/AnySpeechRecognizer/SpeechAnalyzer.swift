@@ -919,7 +919,8 @@ public final actor SpeechAnalyzer {
                 Task { await self.cancelPreparationWaiter(id) }
             }
         }
-        try checkUsable()
+        // The session can finish between the end of the preparation and this line.
+        if state != .finished || !prepared { try checkUsable() }
     }
 
     private func cancelPreparationWaiter(_ id: UUID) {
