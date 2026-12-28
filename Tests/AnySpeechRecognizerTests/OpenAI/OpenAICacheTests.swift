@@ -72,10 +72,19 @@ struct OpenAICacheTests {
         #expect(stored == [])
     }
 
-    /// The session's delegate still decides about a redirect.
-    @Test func followsNoRedirectThatTheDelegateRefuses() async throws {
-        let server = try await LoopbackServer { _ in .redirect(to: "/moved") }
-        let probe = try URLCacheProbe(delegate: RedirectDelegate { _ in nil })
+    /// The session's delegate still decides about a redirect,
+    /// also when its class does not declare the protocol of the method.
+    @Test(
+        arguments: [
+            RedirectDelegate { _ in nil }, UndeclaredRedirectDelegate(),
+            ForwardingDelegate(target: RedirectDelegate { _ in nil }),
+        ] as [any URLSessionDelegate]
+    )
+    func followsNoRedirectThatTheDelegateRefuses(delegate: any URLSessionDelegate) async throws {
+        let server = try await LoopbackServer { request in
+            request.path == "/moved" ? .json(#"{"text": "Hello."}"#) : .redirect(to: "/moved")
+        }
+        let probe = try URLCacheProbe(delegate: delegate)
         let error = await #expect(throws: OpenAISpeechModelError.self) {
             try await transcribe(server, probe)
         }

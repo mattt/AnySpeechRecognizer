@@ -440,7 +440,9 @@ private final class UncachedDelegate: NSObject, URLSessionDataDelegate {
             decided?.setValue("no-store", forHTTPHeaderField: "Cache-Control")
             completionHandler(decided)
         }
-        let decided: Void? = (session.delegate as? any URLSessionTaskDelegate)?.urlSession?(
+        // A call on `AnyObject` asks whether the delegate responds to the message, as URLSession does.
+        // Its class can have the method without declaring `URLSessionTaskDelegate`.
+        let decided: Void? = (session.delegate as AnyObject?)?.urlSession?(
             session,
             task: task,
             willPerformHTTPRedirection: response,
