@@ -447,6 +447,30 @@ func finishingAFileThatFinishesByItselfKeepsItsResults() async throws {
     #expect(texts(try await completing { try await collect(transcriber) }) == ["Kept."])
 }
 
+/// A module can report a volatile range while the analyzer cancels it.
+/// The session has ended, so the analyzer does not show that range.
+@Test(.timeLimit(.minutes(1))) func aRangeReportedDuringCancellationIsNotShown() async throws {
+    let gate = Gate()
+    // The analysis runs, and can report, until the cancellation ends.
+    let executor = FakeExecutor(analyzeGate: Gate(), cancelGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let range = CMTimeRange(start: .zero, duration: seconds(1))
+    try await analyzer.prepareToAnalyze(in: nil)
+    try await completing { await executor.analyzeEntered.wait() }
+    await executor.reportVolatile(range)
+    await eventually { await analyzer.volatileRange == range }
+    let cancellation = Task { await analyzer.cancelAndFinishNow() }
+    try await completing { await executor.cancelEntered.wait() }
+    #expect(await analyzer.volatileRange == nil)
+    await executor.reportVolatile(CMTimeRange(start: .zero, duration: seconds(2)))
+    // Give the range time to reach the analyzer.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(await analyzer.volatileRange == nil)
+    await gate.open()
+    try await completing { await cancellation.value }
+    #expect(await analyzer.volatileRange == nil)
+}
+
 /// The ways in which a caller can finish a session.
 enum CallersFinish: CaseIterable, Sendable {
     case throughEndOfInput, finalizeAndFinish, finish
