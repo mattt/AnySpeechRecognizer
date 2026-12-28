@@ -16,6 +16,8 @@ struct HostedResponse {
 
     /// Sends a request and reads the answer.
     /// A redirect to another origin is not followed and fails the request.
+    /// Neither the request nor the answer goes into the session's URL cache,
+    /// which would store the secret, the audio, and the transcript on disk.
     ///
     /// - Parameters:
     ///   - request: The request.
@@ -27,7 +29,10 @@ struct HostedResponse {
         -> HostedResponse
     {
         let redactor = SecretRedactor(secret: secret)
-        let delegate = RedirectDelegate()
+        let delegate = HostedRequestDelegate()
+        // URLSession stores neither the request nor an answer to it, also not a redirect.
+        var request = request
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         // The body is `nil` when it is larger than the limit.
         let data: Data?
         let response: URLResponse
@@ -75,7 +80,7 @@ struct HostedResponse {
     }
 
     /// The failure for a redirect that was not followed.
-    private static func failure(_ refusal: RedirectDelegate.Refusal, redactor: SecretRedactor)
+    private static func failure(_ refusal: HostedRequestDelegate.Refusal, redactor: SecretRedactor)
         -> HostedRequestFailure
     {
         let message =
@@ -176,8 +181,10 @@ struct HostedResponse {
     }
 }
 
-/// Refuses a redirect to another origin, which would get the audio and could get the secret.
-private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
+/// Keeps a request and its answer from other places:
+/// from a redirect to another origin, which would get the audio and could get the secret,
+/// and from the session's URL cache.
+private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
     /// A redirect that was refused: its answer, and the origin that it names.
     struct Refusal {
         let response: HTTPURLResponse
@@ -211,6 +218,19 @@ private final class RedirectDelegate: NSObject, URLSessionTaskDelegate {
             completionHandler: completionHandler
         )
         if decided == nil { completionHandler(request) }
+    }
+
+    /// Refuses to store an answer.
+    ///
+    /// URLSession does not ask a delegate about a permanent redirect, which it also stores,
+    /// so a request needs the header `Cache-Control: no-store` too.
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+    ) {
+        completionHandler(nil)
     }
 
     /// The scheme, the host, and the port of a URL, such as `https://example.com:443`.
