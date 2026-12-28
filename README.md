@@ -495,6 +495,11 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
+A request for `.audioTimeRange` fails
+with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
+when the last path component of the model ID starts with
+`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, such as `openai/gpt-4o-transcribe`.
+This check applies to every server, also one that you pass as `baseURL`.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
@@ -613,7 +618,8 @@ The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for wor
 It does not ask for Google's speaker labels;
 use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
 
-Segments, results, finalization, and the handling of the key in errors
+Segments, results, finalization, the handling of the key in errors,
+and the URL cache, which stores no request and no answer,
 are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
 These points are different:
 
