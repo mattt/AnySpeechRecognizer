@@ -506,6 +506,7 @@ and a header that keeps it in an encoded form is left out.
 A body that keeps it in an encoded form, or that starts as JSON but does not parse,
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
+Requests and answers do not go into the URL cache of the model's session.
 Do not put credentials in the base URL,
 because the `URLError` of a request that fails on the way names the request's URL.
 The model reads at most 4 MiB of a response;
