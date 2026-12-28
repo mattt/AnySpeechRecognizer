@@ -519,7 +519,8 @@ actor NativeEngine: AnalysisEngine {
         let finalizeSpeech = finalizeSpeech
         try await untilRemoved { engine in
             guard let speechTime = try await engine.speechTime(for: time, in: branch) else {
-                return
+                // Without this check, a removal during the wait would count as an answer.
+                return try Task.checkCancellation()
             }
             // Speech answers a request for results that a finish has already finalized.
             try await engine.callSpeech { try await finalizeSpeech(analyzer, speechTime) }
@@ -702,7 +703,7 @@ actor NativeEngine: AnalysisEngine {
             // As in a finalization, the branch waits for the time.
             guard let speechTime = try await engine.speechTime(for: time, in: branch),
                 let analyzer = engine.analyzer
-            else { return }
+            else { return try Task.checkCancellation() }
             engine.speechFinishes = true
             try await engine.callSpeech { try await finish(analyzer, speechTime) }
             engine.speechFinished = true

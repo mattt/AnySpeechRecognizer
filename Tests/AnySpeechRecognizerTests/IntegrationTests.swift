@@ -957,6 +957,53 @@ struct AppleIntegration {
         #expect(texts(try await completing { try await collect(added) }) == ["Kept."])
     }
 
+    /// The same holds when the input arrives just after the change has removed the module.
+    /// The request then has nothing to ask Speech, but it has not succeeded.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func inputThatArrivesWithTheRemovalDoesNotCompleteTheRequest(finishes: Bool) async throws {
+        let (engine, _, transcriber) = try await preparedEngine { modules, natural in
+            await Speech.SpeechAnalyzer.bestAvailableAudioFormat(
+                compatibleWith: modules,
+                considering: natural
+            )
+        }
+        let branch = AudioBranch(format: input(frames: 1).buffer.format)
+        try await branch.send(Self.item(from: .zero))
+        let run = Task<Void, Never> { _ = try? await engine.run(branch) }
+        await eventually { branch.processed == 1 }
+        let request = Task {
+            if finishes {
+                try await engine.finish(after: seconds(2), branch: branch, run: run)
+            } else {
+                try await engine.finalize(through: seconds(2), branch: branch)
+            }
+        }
+        await eventually { branch.waiterCount == 1 }
+        let removed = Gate()
+        let answer = Latch()
+        await engine.use(replaceModules: {
+            try await $0.setModules($1)
+            await removed.open()
+            await answer.wait()
+        })
+        let removal = Task { try await engine.setMembers([]) }
+        try await completing { await removed.wait() }
+        await engine.occupy {
+            answer.open()
+            // The change now waits for the engine, before the request does.
+            Thread.sleep(forTimeInterval: 0.1)
+            branch.advance(sourceEnd: seconds(2))
+        }
+        await #expect(throws: ModulesRemoved.self) {
+            try await completing { try await request.value }
+        }
+        _ = try await completing { try await removal.value }
+        branch.finish()
+        await run.value
+        await engine.cancel(error: nil)
+        withExtendedLifetime(transcriber) {}
+    }
+
     /// The same holds for a request that already waits in Speech.
     @Test(.timeLimit(.minutes(1)))
     func replacingTheOnlyAppleModuleEndsItsRequestInSpeech() async throws {
@@ -1226,4 +1273,9 @@ func liveBlocks(_ url: URL, seconds: Double) throws -> [AnalyzerInput] {
     }
     converted += try converter.flush()
     return converted.map { AnalyzerInput(buffer: $0.buffer, bufferStartTime: $0.startTime) }
+}
+
+extension NativeEngine {
+    /// Runs work on the engine's actor, which nothing else can use until the work returns.
+    fileprivate func occupy(_ work: @Sendable () -> Void) { work() }
 }
