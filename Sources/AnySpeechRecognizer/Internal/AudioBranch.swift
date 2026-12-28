@@ -94,6 +94,15 @@ final class AudioBranch: Sendable {
             limitedProgress.contains(progress) && (lastInputEnd.map { $0 < time } ?? true)
         }
 
+        /// The end of the input that the consumer has pulled or can still pull,
+        /// or `nil` when there is none.
+        var availableEnd: CMTime? {
+            for entry in queue.reversed() {
+                if case .item(let item) = entry { return item.sourceEnd }
+            }
+            return pulledThrough
+        }
+
         func reached(_ progress: Progress, _ time: CMTime) -> Bool {
             let end = progress == .pulled ? pulledThrough : processedThrough
             return end.map { $0 >= time } ?? false
@@ -171,8 +180,6 @@ final class AudioBranch: Sendable {
     var pulled: Int { state.withLock { $0.pulled } }
     /// The number of buffers that the consumer processed.
     var processed: Int { state.withLock { $0.processed } }
-    /// The number of waits for a source time, for tests.
-    var timeWaiterCount: Int { state.withLock { $0.waiters.count } }
     /// The number of waits for a mark, for tests.
     var markWaiterCount: Int { state.withLock { $0.markWaiters.count } }
 
@@ -427,13 +434,13 @@ final class AudioBranch: Sendable {
     }
 
     /// Waits until the consumer has pulled source input through a time.
-    /// - Throws: `CancellationError` if input ends first.
+    /// - Throws: `CancellationError` if input ends first, also before this call.
     func waitUntilPulled(through time: CMTime) async throws {
         try await wait(until: .pulled, through: time)
     }
 
     /// Waits until the consumer has processed source input through a time.
-    /// - Throws: `CancellationError` if input ends before the consumer pulls it.
+    /// - Throws: `CancellationError` if input ends before the time, also before this call.
     func waitUntilProcessed(through time: CMTime) async throws {
         try await wait(until: .processed, through: time)
     }
@@ -501,9 +508,8 @@ final class AudioBranch: Sendable {
                         resumptions.resume(continuation)
                     } else if let error = state.error {
                         resumptions.resume(continuation, with: .failure(error))
-                    } else if state.finished && state.queuedItems == 0
-                        && !state.reached(.pulled, time)
-                    {
+                    } else if state.finished, state.availableEnd.map({ $0 < time }) ?? true {
+                        // Waits can complete only from pulled or queued input.
                         resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else if Task.isCancelled || state.isBeyondInput(progress, time) {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
@@ -581,14 +587,7 @@ final class AudioBranch: Sendable {
                 return
             }
             // Waits can complete only from pulled or queued input.
-            var end = state.pulledThrough
-            for entry in state.queue.reversed() {
-                if case .item(let item) = entry {
-                    end = item.sourceEnd
-                    break
-                }
-            }
-            Self.failWaiters(after: end, in: &state, &resumptions)
+            Self.failWaiters(after: state.availableEnd, in: &state, &resumptions)
         }
     }
 }

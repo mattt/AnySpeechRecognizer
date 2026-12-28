@@ -250,12 +250,7 @@ func finishingThroughEndOfInputEndsAFinalizationOfAudioThatNeverArrives(diarizat
     try await analyzer.start(inputSequence: stream)
     continuation.yield(input(frames: 16_000))
     let finalized = Task { try await analyzer.finalize(through: time(32_000)) }
-    await eventually {
-        guard let engine = await analyzer.engines.first else { return false }
-        if let engine = engine as? ExecutorEngine { return await engine.queue.count == 1 }
-        if let engine = engine as? DiarizationEngine { return await engine.queue.count == 1 }
-        return false
-    }
+    await eventually { await finalizationWaiterCount(of: analyzer, engine: 0) == 1 }
     continuation.finish()
     let finish = await finishing(within: .seconds(10)) {
         try await analyzer.finalizeAndFinishThroughEndOfInput()
@@ -272,9 +267,7 @@ func finishingThroughEndOfInputEndsAFinalizationOfAudioThatNeverArrives(diarizat
     }
 }
 
-/// Two finalizations wait for audio that never arrives. The second waits behind the first,
-/// so it asks the module's input for its audio only after the finish has ended the first.
-/// The finish must end the second as well.
+/// The finish ends every finalization that waits for audio that never arrives.
 @Test(.timeLimit(.minutes(1)), arguments: [false, true])
 func finishingThroughEndOfInputEndsEveryFinalizationOfAudioThatNeverArrives(diarization: Bool)
     async throws
@@ -288,9 +281,9 @@ func finishingThroughEndOfInputEndsEveryFinalizationOfAudioThatNeverArrives(diar
     try await analyzer.start(inputSequence: stream)
     continuation.yield(input(frames: 16_000))
     let first = Task { try await analyzer.finalize(through: time(32_000)) }
-    await eventually { await finalizationCount(of: analyzer, engine: 0) == 1 }
+    await eventually { await finalizationWaiterCount(of: analyzer, engine: 0) == 1 }
     let second = Task { try await analyzer.finalize(through: time(48_000)) }
-    await eventually { await finalizationCount(of: analyzer, engine: 0) == 2 }
+    await eventually { await finalizationWaiterCount(of: analyzer, engine: 0) == 2 }
     continuation.finish()
     let finish = await finishing(within: .seconds(10)) {
         try await analyzer.finalizeAndFinishThroughEndOfInput()
@@ -314,9 +307,9 @@ func finishingThroughEndOfInputEndsEveryFinalizationOfAudioThatNeverArrives(diar
     try await analyzer.start(inputSequence: stream)
     continuation.yield(input(frames: 16_000))
     let first = Task { try await analyzer.finalize(through: time(32_000)) }
-    await eventually { await finalizationCount(of: analyzer, engine: 1) == 1 }
+    await eventually { await finalizationWaiterCount(of: analyzer, engine: 1) == 1 }
     let second = Task { try await analyzer.finalize(through: time(48_000)) }
-    await eventually { await finalizationCount(of: analyzer, engine: 1) == 2 }
+    await eventually { await finalizationWaiterCount(of: analyzer, engine: 1) == 2 }
 
     let removal = await finishing(within: .seconds(10)) { try await analyzer.setModules([kept]) }
     #expect(throws: Never.self) { try #require(removal).get() }
@@ -342,13 +335,49 @@ func finishingThroughEndOfInputEndsEveryFinalizationOfAudioThatNeverArrives(diar
     }
 }
 
-/// The number of finalization requests that one of an analyzer's engines has received.
-private func finalizationCount(of analyzer: SpeechAnalyzer, engine index: Int) async -> Int {
-    let engines = await analyzer.engines
-    guard engines.indices.contains(index) else { return 0 }
-    if let engine = engines[index] as? ExecutorEngine { return await engine.queue.count }
-    if let engine = engines[index] as? DiarizationEngine { return await engine.queue.count }
-    return 0
+/// The number of finalizations that wait for the input of one of an analyzer's engines.
+private func finalizationWaiterCount(of analyzer: SpeechAnalyzer, engine index: Int) async -> Int {
+    let inputs = await analyzer.inputs
+    return inputs.indices.contains(index) ? inputs[index].branch.waiterCount : 0
+}
+
+/// A finalization of audio that never arrives holds no other finalization,
+/// neither in a pause of the input nor after its end.
+@Test(.timeLimit(.minutes(1)), arguments: [false, true], [false, true])
+func aFinalizationOfLaterAudioHoldsNoOtherFinalization(diarization: Bool, inputEnds: Bool)
+    async throws
+{
+    let executor = FakeExecutor()
+    let diarizationExecutor = FakeDiarizationExecutor()
+    let module: any SpeechModule =
+        diarization
+        ? SpeakerDiarizer(model: FakeDiarizationModel(executor: diarizationExecutor))
+        : SpeechTranscriber(model: FakeModel(executor: executor))
+    let analyzer = SpeechAnalyzer(modules: [module])
+    let (stream, continuation) = liveInput()
+    defer { continuation.finish() }
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    let later = Task { try await analyzer.finalize(through: time(16_016)) }
+    await eventually { await finalizationWaiterCount(of: analyzer, engine: 0) == 1 }
+    if inputEnds {
+        continuation.finish()
+        let reader = try #require(await analyzer.input.withLock { $0 })
+        _ = try await reader.value
+    }
+    do {
+        try await completing(within: .seconds(5)) { try await analyzer.finalize(through: nil) }
+        // This is the finish that Apple documents for a time that analysis returned.
+        try await completing(within: .seconds(5)) {
+            try await analyzer.finalizeAndFinish(through: time(16_000))
+        }
+        #expect(await analyzer.state == .finished)
+    } catch { Issue.record(error) }
+    // This ends the finalizations that a fault leaves behind.
+    await analyzer.cancelAndFinishNow()
+    await #expect(throws: CancellationError.self) { try await completing { try await later.value } }
+    let times = diarization ? await diarizationExecutor.finalizeTimes : await executor.finalizeTimes
+    #expect(times == [time(16_000), time(16_000)])
 }
 
 /// A live input sequence that reports when the analyzer asks it for an element.
@@ -544,7 +573,7 @@ func aFinishAfterTheEndOfTheFileEndsWithTheFile(call: CallersFinish) async throw
     // One millisecond is less than the difference between two measures of a duration.
     let finish = Task { try await call(analyzer, seconds(1.001)) }
     // The input operation and the call wait for the module.
-    await eventually { branch.timeWaiterCount == 2 }
+    await eventually { branch.waiterCount == 2 }
     await gate.open()
     try await completing { try await finish.value }
     #expect(await analyzer.state == .finished)
@@ -573,9 +602,9 @@ func aFinalizationAfterTheEndOfTheFileDoesNotHoldTheFinish(finalizationFinishes:
         }
     }
     // The input operation, the finalization, and then the finish wait for the module.
-    await eventually { branch.timeWaiterCount == 2 }
+    await eventually { branch.waiterCount == 2 }
     let finish = Task { try await analyzer.finish(after: seconds(5)) }
-    await eventually { branch.timeWaiterCount == 3 }
+    await eventually { branch.waiterCount == 3 }
     await gate.open()
     try await completing { try await finish.value }
     #expect(await analyzer.state == .finished)

@@ -135,6 +135,32 @@ import Testing
     #expect(await analyzer.preparingEngineCount == 0)
 }
 
+/// Cancelling a call that waits for a preparation that the input has started
+/// ends only that call. The input operation still needs the preparation.
+@Test(.timeLimit(.minutes(1))) func cancellingACallThatJoinsAPreparationKeepsTheSession()
+    async throws
+{
+    let gate = Gate()
+    let executor = FakeExecutor(prepareGate: gate)
+    let analyzer = SpeechAnalyzer(modules: [SpeechTranscriber(model: FakeModel(executor: executor))])
+    let (stream, continuation) = liveInput()
+    try await analyzer.start(inputSequence: stream)
+    continuation.yield(input(frames: 16_000))
+    try await completing { await executor.prepareEntered.wait() }
+    let joined = Task { try await analyzer.prepareToAnalyze(in: nil) }
+    try await Task.sleep(for: .milliseconds(20))
+    joined.cancel()
+    await #expect(throws: CancellationError.self) {
+        try await completing(within: .seconds(5)) { try await joined.value }
+    }
+    #expect(await analyzer.state == .preparing)
+    await gate.open()
+    await eventually { await executor.pulledFrames == 16_000 }
+    continuation.finish()
+    try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+    #expect(await analyzer.state == .finished)
+}
+
 /// A model whose format lookup waits until a test opens its gate.
 /// Cancellation of the lookup also opens the gate, unless the model ignores cancellation.
 private struct SlowFormatModel: SpeechRecognitionModel {
@@ -670,7 +696,7 @@ private func sessionWithReadInput(
     let branches = await analyzer.inputs.map(\.branch)
     let finish = Task { try await analyzer.finish(after: CMTime(value: 2, timescale: 1)) }
     // The finish waits in both modules.
-    await eventually { branches.allSatisfy { $0.timeWaiterCount == 1 } }
+    await eventually { branches.allSatisfy { $0.waiterCount == 1 } }
     try await completing { try await analyzer.setModules([transcribers[0]]) }
     #expect(await analyzer.state == .analyzing)
     continuation.yield(input(frames: 16_000))
@@ -691,7 +717,7 @@ private func sessionWithReadInput(
     let branches = await analyzer.inputs.map(\.branch)
     let end = CMTime(value: 2, timescale: 1)
     let finish = Task { try await analyzer.finalizeAndFinish(through: end) }
-    await eventually { branches.allSatisfy { $0.timeWaiterCount == 1 } }
+    await eventually { branches.allSatisfy { $0.waiterCount == 1 } }
     try await completing { try await analyzer.setModules([transcribers[0]]) }
     continuation.yield(input(frames: 16_000))
     // The fake executor processes a buffer when it asks for the next one.
@@ -710,7 +736,7 @@ private func sessionWithReadInput(
     let branch = try #require(await analyzer.inputs.first).branch
     let end = CMTime(value: 2, timescale: 1)
     let finish = Task { try await analyzer.finalizeAndFinish(through: end) }
-    await eventually { branch.timeWaiterCount == 1 }
+    await eventually { branch.waiterCount == 1 }
     let executor = FakeExecutor()
     let added = SpeechTranscriber(model: FakeModel(executor: executor))
     try await completing { try await analyzer.setModules([added]) }
@@ -732,7 +758,7 @@ private func sessionWithReadInput(
     let (analyzer, _, _) = try await sessionWithReadInput([FakeExecutor()])
     let branch = try #require(await analyzer.inputs.first).branch
     let finish = Task { try await analyzer.finish(after: CMTime(value: 2, timescale: 1)) }
-    await eventually { branch.timeWaiterCount == 1 }
+    await eventually { branch.waiterCount == 1 }
     _ = try? await completing { try await analyzer.setModules([]) }
     await #expect(throws: CancellationError.self) {
         try await completing { try await finish.value }

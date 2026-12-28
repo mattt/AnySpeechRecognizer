@@ -288,19 +288,27 @@ public final actor SpeechAnalyzer {
 
     /// Loads local resources for the modules without downloading assets.
     /// Analysis prepares automatically if this method has not been called.
+    ///
+    /// Cancelling the call cancels the session if the call has started the preparation.
+    /// If an input operation or another call has started it, only this call ends.
     /// - Parameter audioFormat: The expected input format, or `nil` if unknown.
     /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
-    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
+    ///   or assets that are missing, the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` if the session or the call is cancelled.
     public func prepareToAnalyze(in audioFormat: AVAudioFormat?) async throws {
         try await prepareToAnalyze(in: audioFormat, withProgressReadyHandler: nil)
     }
 
     /// Loads local resources and reports preparation progress.
+    ///
+    /// Cancelling the call cancels the session if the call has started the preparation.
+    /// If an input operation or another call has started it, only this call ends.
     /// - Parameters:
     ///   - audioFormat: The expected input format, or `nil` if unknown.
     ///   - progressReadyHandler: Receives a progress object for preparation.
     /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
-    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
+    ///   or assets that are missing, the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` if the session or the call is cancelled.
     public func prepareToAnalyze(
         in audioFormat: AVAudioFormat?,
         withProgressReadyHandler progressReadyHandler: sending ((Progress) -> Void)?
@@ -308,7 +316,11 @@ public final actor SpeechAnalyzer {
         try checkUsable()
         let progress = Progress(totalUnitCount: 1)
         progressReadyHandler?(progress)
-        try await ensurePrepared(natural: audioFormat)
+        if !prepared, preparation != nil {
+            try await waitForPreparation()
+        } else {
+            try await ensurePrepared(natural: audioFormat)
+        }
         progress.completedUnitCount = 1
     }
 
@@ -601,9 +613,7 @@ public final actor SpeechAnalyzer {
         // so the results become final, as in the automatic finish, and then the wait ends.
         guard let finishTime, timeline.lastEnd.map({ $0 < finishTime }) ?? true else { return }
         if prepared, let end = timeline.lastEnd {
-            // A module's executor finalizes one request at a time,
-            // so the finalization below would wait behind one for later audio.
-            // Speech's requests do not wait for each other.
+            // A finalization of later audio cannot complete, as in the automatic finish.
             for slot in slots where slot.engine.id != native?.id {
                 slot.input.branch.failFinalizationWaits(after: end)
             }
@@ -955,6 +965,11 @@ public final actor SpeechAnalyzer {
 
     /// Finishes after the current input ends, finalizing all results.
     ///
+    /// If no input operation has started, the session finishes at once,
+    /// also when its modules are prepared.
+    /// Speech's analyzer waits for an input sequence instead,
+    /// so start the input before you call this method.
+    ///
     /// If the analyzer already finishes by itself after a file,
     /// the call waits for that finish. Cancelling the call cancels the session.
     /// - Throws: ``SpeechRecognitionError``,
@@ -1117,6 +1132,14 @@ public final actor SpeechAnalyzer {
             for binding in bindings { binding.finish(nil, false) }
             engineRanges.removeAll()
             reportVolatileRange()
+            // A change can still wait for a module that prepares,
+            // and the finish does not wait for that module to stop.
+            let preparing = cancelModuleChanges()
+            Task.detached {
+                await withTaskGroup(of: Void.self) { group in
+                    for engine in preparing { group.addTask { await engine.cancel(error: nil) } }
+                }
+            }
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
@@ -1158,14 +1181,9 @@ public final actor SpeechAnalyzer {
         let active = input.withLock { $0 }
         active?.cancel()
         preparation?.cancel()
-        // A change that is preparing a module stops, and so does each change queued behind it.
-        // A cancelled preparation does not reach its executor, which cleanup cancels below.
-        for change in pendingModuleChanges.values { change.cancel() }
+        let preparing = cancelModuleChanges()
         let slots = slots
         let bindings = bindings
-        // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
-        let preparing = preparingEngines
-        preparingEngines.removeAll()
         // The results close with the session's error before a finish or a release of the analyzer
         // can let a module end its results without it.
         let discarded = DiscardedResults(bindings.map { $0.close(error, error == nil) })
@@ -1192,6 +1210,18 @@ public final actor SpeechAnalyzer {
         engineRanges.removeAll()
         reportVolatileRange()
         return task
+    }
+
+    /// Cancels the module changes that have not ended, and takes the engines that prepare,
+    /// so that the analyzer does not keep them after it ends.
+    ///
+    /// A change that is preparing a module stops, and so does each change queued behind it.
+    /// - Returns: The engines, which the caller must cancel:
+    ///   the cancellation of a preparation does not reach its executor.
+    private func cancelModuleChanges() -> [any AnalysisEngine] {
+        for change in pendingModuleChanges.values { change.cancel() }
+        defer { preparingEngines.removeAll() }
+        return preparingEngines
     }
 
     /// Records a session failure, closes every module's results, and starts cleanup.
@@ -1235,6 +1265,7 @@ public final actor SpeechAnalyzer {
     /// a change waits until the change before it has prepared and installed its modules.
     /// A finish does not wait for a change. If the session finishes while a change is adding
     /// a module, the module's results close without a finalization,
+    /// the finish cancels the module's preparation,
     /// and the change throws `CancellationError` if it has not installed the module.
     /// A finish chooses its modules when it starts to wait for them.
     /// A module that is installed later can read audio until the session finishes,

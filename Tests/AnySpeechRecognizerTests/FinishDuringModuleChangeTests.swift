@@ -24,11 +24,13 @@ import Testing
     }
 
     /// The finish does not wait for the preparation of an added module.
-    /// The module's results end, and the change throws when the preparation returns.
+    /// The module's results end, and the finish cancels the module's executor,
+    /// whose preparation returns only then, so the change throws.
     @Test(arguments: Finish.allCases)
     func aFinishClosesAModuleThatIsPreparing(finish: Finish) async throws {
         let gate = Gate()
-        let late = FakeExecutor(prepareGate: gate)
+        let cancelGate = Gate()
+        let late = FakeExecutor(prepareGate: gate, cancelGate: cancelGate)
         let (kept, added) = (module(FakeExecutor()), module(late))
         let analyzer = SpeechAnalyzer(modules: [kept])
         let (_, file) = try audioFile()
@@ -39,10 +41,14 @@ import Testing
         #expect(await analyzer.state == .finished)
         #expect(await !gate.isOpen)
         #expect(try await completing { try await collect(added) }.isEmpty)
-        await gate.open()
+        await cancelGate.open()
         await #expect(throws: CancellationError.self) {
-            try await completing { try await change.value }
+            try await completing(within: .seconds(5)) { try await change.value }
         }
+        #expect(await late.cancelCount == 1)
+        #expect(await analyzer.preparingEngineCount == 0)
+        // This ends a preparation that nothing has cancelled.
+        await gate.open()
         #expect(await late.analyzeCount == 0)
         #expect(await analyzer.state == .finished)
     }

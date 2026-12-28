@@ -531,10 +531,11 @@ struct AppleIntegration {
         // The custom module does not read its input until cancellation opens the gate.
         let custom = SpeechTranscriber(model: FakeModel(executor: FakeExecutor(analyzeGate: Gate())))
         let analyzer = SpeechAnalyzer(modules: [apple, custom])
+        // The limit below does not include the preparation.
+        try await analyzer.prepareToAnalyze(in: nil)
         let (stream, continuation) = liveInput()
         try await analyzer.start(inputSequence: stream)
         continuation.yield(input(frames: 16_000))
-        await eventually { await analyzer.native != nil }
         try await #require(analyzer.native).use(finishAfter: { _, _ in throw CancellationError() })
         await #expect(throws: CancellationError.self) {
             try await completing(within: .seconds(2)) { try await analyzer.finish(after: seconds(1)) }
@@ -734,6 +735,51 @@ struct AppleIntegration {
         await gate.open()
         try await completing { try await finish.value }
         #expect(await analyzer.state == .finished)
+    }
+
+    /// Speech ignores a change of the modules of an analyzer that has finished.
+    /// A change that adds a module while Speech finishes therefore installs nothing,
+    /// and the finish does not wait for that module, whichever call reaches Speech first.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aModuleAddedWhileSpeechFinishesIsNotInstalled(changeStartsFirst: Bool) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        _ = try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        let (changing, change) = (Gate(), Gate())
+        let (finished, answer) = (Gate(), Gate())
+        try await #require(analyzer.native).use(
+            replaceModules: {
+                await changing.open()
+                await change.wait()
+                try await $0.setModules($1)
+            },
+            finishThroughEndOfInput: {
+                try await $0.finalizeAndFinishThroughEndOfInput()
+                await finished.open()
+                await answer.wait()
+            }
+        )
+        let added = DictationTranscriber(locale: locale, preset: .longDictation)
+        let modules: [any AnySpeechRecognizer.SpeechModule] = [apple, added]
+        let add = { @Sendable in Task { try await analyzer.setModules(modules) } }
+        var addition: Task<Void, any Error>?
+        if changeStartsFirst {
+            addition = add()
+            try await completing { await changing.wait() }
+        }
+        let finish = Task { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        try await completing { await finished.wait() }
+        let task = addition ?? add()
+        await change.open()
+        await #expect(throws: CancellationError.self) {
+            try await completing(within: .seconds(5)) { try await task.value }
+        }
+        await answer.open()
+        try await completing(within: .seconds(5)) { try await finish.value }
+        #expect(await analyzer.state == .finished)
+        #expect(await analyzer.modules.count == 1)
+        #expect(try await completing { try await collect(added) }.isEmpty)
+        await analyzer.cancelAndFinishNow()
     }
 
     /// Ways to finish a session after its last input.

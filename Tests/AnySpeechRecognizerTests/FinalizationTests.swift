@@ -202,15 +202,18 @@ struct FinalizationTests {
         try await inside.value
         try await end.value
         let times = await executor.finalizations
-        #expect(times.count == 4)
+        // The buffer completes both waits. If the later time reaches the executor first,
+        // the earlier one is already final.
+        #expect((3 ... 4).contains(times.count))
+        #expect(times.last?.time == seconds(2))
         #expect(times.prefix(2).allSatisfy { $0.handled == seconds(1) })
         #expect(times.dropFirst(2).allSatisfy { $0.handled == seconds(2) })
         #expect(await analyzer.state == .analyzing)
 
         // Audio that has not arrived.
         let later = Task { try await analyzer.finalize(through: seconds(3)) }
-        await executor.finalizationArrives(count: 5)
-        #expect(await executor.finalizations.count == 4)
+        await executor.finalizationArrives(count: times.count + 1)
+        #expect(await executor.finalizations.count == times.count)
         continuation.yield(input(frames: 16_000))
         try await later.value
         #expect(await executor.finalizations.last?.handled == seconds(3))
@@ -331,14 +334,13 @@ struct FinalizationTests {
     private func finishEndsTheWait(ending: SteppingExecutor.Ending) async throws {
         let executor = SteppingExecutor(holding: 2, then: ending, releasesOnCancel: false)
         let (analyzer, continuation) = try await start(executor, seconds: 3)
-        let engine = try #require(await analyzer.engines.first as? ExecutorEngine)
         let inProgress = Task { try await analyzer.finalize(through: seconds(2)) }
         await executor.finalizationArrives()
         let queued = Task { try await analyzer.finalize(through: seconds(3)) }
-        await eventually { await engine.queue.count == 2 }
+        let branch = try #require(await executor.branch)
+        await eventually { branch.waiterCount == 2 }
         // Release the buffer only after the finish has closed the branch.
         let finish = Task { try await analyzer.finish(after: seconds(1)) }
-        let branch = try #require(await executor.branch)
         await eventually { branch.isFinished }
         await executor.release.open()
 
@@ -609,6 +611,31 @@ struct AudioBranchProcessingTests {
         try await branch.waitUntilProcessed(through: seconds(1.5))
         branch.finish()
         #expect(try await pull.value == nil)
+    }
+
+    /// Input that has ended reaches no time after its last buffer,
+    /// so a wait for one ends at once, also while buffers are queued.
+    @Test func aWaitThatStartsAfterTheEndOfInputDoesNotWaitForLaterInput() async throws {
+        try await branch.send(item(0))
+        try await branch.send(item(1, sourceEnd: 2.25))
+        branch.finish()
+        let branch = branch
+        for time in [2.5, 3] {
+            await #expect(throws: CancellationError.self) {
+                try await completing(within: .seconds(2)) {
+                    try await branch.waitUntilProcessed(through: seconds(time))
+                }
+            }
+            await #expect(throws: CancellationError.self) {
+                try await completing(within: .seconds(2)) {
+                    try await branch.waitUntilPulled(through: seconds(time))
+                }
+            }
+        }
+        // The queued buffers still complete a wait for their own time.
+        let last = await wait(through: 2.25)
+        while try await branch.next() != nil {}
+        try await completing { try await last.value }
     }
 
     /// A pull that returns the next buffer or a boundary completes only the buffer before it.
