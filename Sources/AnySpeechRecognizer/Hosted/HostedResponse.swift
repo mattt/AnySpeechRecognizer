@@ -216,17 +216,19 @@ private final class HostedRequestDelegate: NSObject, URLSessionDataDelegate {
         // here, because the session's delegate can send the request to another origin.
         var request = request
         for field in Self.keyFields { request.setValue(nil, forHTTPHeaderField: field) }
-        // The first server still needs the key, and no other server gets it.
         let original = task.originalRequest
         let follow: @Sendable (URLRequest?) -> Void = { decided in
-            guard var decided, Self.origin(decided.url) == Self.origin(original?.url) else {
-                return completionHandler(decided)
-            }
-            for field in Self.keyFields where decided.value(forHTTPHeaderField: field) == nil {
-                decided.setValue(
-                    original?.value(forHTTPHeaderField: field),
-                    forHTTPHeaderField: field
-                )
+            guard var decided else { return completionHandler(nil) }
+            // The session's delegate can give a new request, which does not have this header.
+            decided.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            // The first server still needs the key, and no other server gets it.
+            if Self.origin(decided.url) == Self.origin(original?.url) {
+                for field in Self.keyFields where decided.value(forHTTPHeaderField: field) == nil {
+                    decided.setValue(
+                        original?.value(forHTTPHeaderField: field),
+                        forHTTPHeaderField: field
+                    )
+                }
             }
             completionHandler(decided)
         }

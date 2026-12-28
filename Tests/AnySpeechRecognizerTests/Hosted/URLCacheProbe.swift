@@ -8,7 +8,7 @@ final class URLCacheProbe {
     /// A session that stores answers as `URLSession.shared` does.
     let session: URLSession
 
-    init() throws {
+    init(delegate: (any URLSessionDelegate)? = nil, protocolClasses: [AnyClass] = []) throws {
         directory = FileManager.default.temporaryDirectory
             .appending(path: "URLCacheProbe-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -19,7 +19,8 @@ final class URLCacheProbe {
         )
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = cache
-        session = URLSession(configuration: configuration)
+        configuration.protocolClasses = protocolClasses + (configuration.protocolClasses ?? [])
+        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 
     deinit {

@@ -54,24 +54,88 @@ struct HostedCacheTests {
 
     /// The answers that URLSession stores by default: a transcript, an error,
     /// and a permanent redirect, which it stores with the request that it answers.
-    @Test(arguments: HostedModel.allCases, ["transcript", "error", "redirect"])
-    func storesNothingInTheURLCache(model: HostedModel, answer: String) async throws {
+    /// The session's delegate can replace a redirected request with a new one,
+    /// which has the key but not the header fields of the first request.
+    @Test(
+        arguments: HostedModel.allCases,
+        [
+            ([200], false), ([404], false), ([308, 200], false),
+            ([308, 200], true), ([308, 308, 200], true), ([302, 301, 200], true),
+        ]
+    )
+    func storesNothingInTheURLCache(model: HostedModel, answers: (statuses: [Int], areReplaced: Bool))
+        async throws
+    {
+        let statuses = answers.statuses
         let server = try await LoopbackServer { request in
             if request.path == "/marker" { return .json("{}") }
-            if request.path == "/moved" || answer == "transcript" {
-                return .json(model.answer(Self.transcript))
-            }
-            if answer == "redirect" { return .redirect(to: "/moved", status: 308) }
-            var response = LoopbackServer.Response.json(#"{"error": "\#(Self.transcript)"}"#)
-            response.status = 404
+            // The path of a redirected request is its number.
+            let number = Int(request.path.dropFirst()) ?? 0
+            let status = statuses[number]
+            if status / 100 == 3 { return .redirect(to: "/\(number + 1)", status: status) }
+            var response = LoopbackServer.Response.json(
+                status == 200 ? model.answer(Self.transcript) : #"{"error": "\#(Self.transcript)"}"#
+            )
+            response.status = status
             return response
         }
-        let probe = try URLCacheProbe()
+        let delegate = RedirectDelegate { request in
+            guard answers.areReplaced, let url = request.url else { return request }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.setValue(model.keyValue(Self.key), forHTTPHeaderField: model.keyHeader)
+            request.httpBody = Data("WAVEfmt ".utf8)
+            return request
+        }
+        let probe = try URLCacheProbe(delegate: delegate)
         let client = try model.client(server.origin, key: Self.key, session: probe.session)
         _ = try? await client.transcribeOneSecond()
-        #expect(server.requests.count == (answer == "redirect" ? 2 : 1))
+        #expect(server.requests.count == statuses.count)
         #expect(server.requests.first?.headers[model.keyHeader] == model.keyValue(Self.key))
         let stored = try await probe.stored(Self.secrets, flushingWith: server)
         #expect(stored == [])
     }
+
+    /// A protocol class of the session can allow storage, whatever the request's header says.
+    @Test(arguments: HostedModel.allCases)
+    func storesNothingThatAProtocolClassAllows(model: HostedModel) async throws {
+        let server = try await LoopbackServer { _ in .json("{}") }
+        let probe = try URLCacheProbe(protocolClasses: [StoringProtocol.self])
+        let client = try model.client(server.origin, key: Self.key, session: probe.session)
+        #expect(try await client.transcribeOneSecond().text == Self.transcript)
+        #expect(server.requests.isEmpty)
+        let stored = try await probe.stored(Self.secrets, flushingWith: server)
+        #expect(stored == [])
+    }
+}
+
+/// Answers each request except the probe's with a transcript that the cache can store.
+private final class StoringProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.path() != "/marker"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let model = HostedModel.allCases.first {
+            request.value(forHTTPHeaderField: $0.keyHeader) != nil
+        }
+        guard let model, let url = request.url,
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json", "Cache-Control": "max-age=3600"]
+            )
+        else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .allowed)
+        client?.urlProtocol(
+            self,
+            didLoad: Data(model.answer(HostedCacheTests.transcript).utf8)
+        )
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
