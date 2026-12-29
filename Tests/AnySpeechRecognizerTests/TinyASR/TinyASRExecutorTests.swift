@@ -404,7 +404,7 @@ struct CoreMLTinyASREncoderTests {
     final class Log {
         var loads: [String] = []
         var runs: [String] = []
-        var failing: Set<String> = []
+        var failing: [String: any Error] = [:]
         var failsToLoad: Set<String> = []
     }
 
@@ -413,7 +413,7 @@ struct CoreMLTinyASREncoderTests {
         let log: Log
         func encode(_ features: [Float], frames: Int) throws -> [Float] {
             log.runs.append(name)
-            if log.failing.contains(name) { throw TestFailure.backend }
+            if let error = log.failing[name] { throw error }
             return [Float(frames)]
         }
     }
@@ -450,23 +450,34 @@ struct CoreMLTinyASREncoderTests {
         #expect(log.loads == ["cpuAndGPU 256", "cpuAndGPU 512", "cpuAndGPU 1088"])
     }
 
-    /// While the GPU fails, each piece runs on the CPU after the GPU has failed again.
+    /// Preparation goes on with the CPU when the GPU does not load a window, as inference does.
+    @Test func loadsWindowsOnTheCPUWhenTheGPUFails() throws {
+        let log = Log()
+        log.failsToLoad = ["cpuAndGPU 256"]
+        let encoder = encoder(log)
+        try encoder.loadWindows()
+        #expect(log.loads == ["cpuAndGPU 256", "cpuOnly 256", "cpuOnly 512", "cpuOnly 1088"])
+        #expect(try encoder.encode(features(frames: 300)) == [300])
+    }
+
+    /// After a failure of the GPU, some pieces run on the CPU before the GPU is tried again.
     @Test func runsOnTheCPUWhileTheGPUFails() throws {
         let log = Log()
         let encoder = encoder(log)
-        _ = try encoder.encode(features(frames: 100))
-        log.failing = ["cpuAndGPU 256"]
-        #expect(try encoder.encode(features(frames: 100)) == [100])
-        #expect(try encoder.encode(features(frames: 101)) == [101])
-        log.failing = []
-        #expect(try encoder.encode(features(frames: 100)) == [100])
+        func units(_ count: Int) throws -> String {
+            log.runs = []
+            for _ in 0 ..< count { #expect(try encoder.encode(features(frames: 100)) == [100]) }
+            return log.runs.map { $0.hasPrefix("cpuOnly") ? "C" : "G" }.joined()
+        }
+        #expect(try units(2) == "GG")
+        log.failing = ["cpuAndGPU 256": TestFailure.backend]
+        #expect(try units(8) == "GCCCGCCCCC")
+        log.failing = [:]
+        #expect(try units(2) == "GG")
         #expect(log.loads == ["cpuAndGPU 256", "cpuOnly 256"])
-        #expect(
-            log.runs == [
-                "cpuAndGPU 256", "cpuAndGPU 256", "cpuOnly 256", "cpuAndGPU 256", "cpuOnly 256",
-                "cpuAndGPU 256",
-            ]
-        )
+        // A lasting fault costs few attempts.
+        log.failing = ["cpuAndGPU 256": TestFailure.backend]
+        #expect(try units(1_000).count { $0 == "G" } == 34)
     }
 
     @Test func runsOnTheCPUWhenTheGPUWindowDoesNotLoad() throws {
@@ -475,16 +486,33 @@ struct CoreMLTinyASREncoderTests {
         #expect(try encoder(log).encode(features(frames: 300)) == [300])
     }
 
-    @Test func reportsAFailureOfBoth() {
+    /// The CPU cannot help with a cancellation or with a model that does not match its pack.
+    @Test func doesNotRepeatOtherErrorsOnTheCPU() {
         let log = Log()
-        log.failing = ["cpuAndGPU 256", "cpuOnly 256"]
-        #expect(throws: TestFailure.backend) { try encoder(log).encode(features(frames: 100)) }
-        let cpu = Log()
-        cpu.failing = ["cpuOnly 256"]
-        #expect(throws: TestFailure.backend) {
-            try encoder(cpu, .cpuOnly).encode(features(frames: 100))
+        log.failing = ["cpuAndGPU 256": CancellationError()]
+        #expect(throws: CancellationError.self) { try encoder(log).encode(features(frames: 100)) }
+        log.failing = ["cpuAndGPU 256": SpeechRecognitionError.missingAssets("")]
+        let error = #expect(throws: SpeechRecognitionError.self) {
+            try encoder(log).encode(features(frames: 100))
         }
-        #expect(cpu.runs == ["cpuOnly 256"])
+        #expect(error?.kind == .missingAssets)
+        #expect(log.runs == ["cpuAndGPU 256", "cpuAndGPU 256"])
+    }
+
+    /// When the CPU fails too, the error is that of the selected compute units.
+    @Test func reportsAFailureOfBoth() {
+        struct Failure: Error, Equatable { let units: String }
+        let log = Log()
+        log.failing = [
+            "cpuAndGPU 256": Failure(units: "GPU"), "cpuOnly 256": Failure(units: "CPU"),
+        ]
+        #expect(throws: Failure(units: "GPU")) { try encoder(log).encode(features(frames: 100)) }
+        #expect(log.runs == ["cpuAndGPU 256", "cpuOnly 256"])
+        log.runs = []
+        #expect(throws: Failure(units: "CPU")) {
+            try encoder(log, .cpuOnly).encode(features(frames: 100))
+        }
+        #expect(log.runs == ["cpuOnly 256"])
     }
 
     /// The output must have the type, the shape, and the layout that the token search reads.

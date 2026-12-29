@@ -1,6 +1,7 @@
 import Accelerate
 import CoreML
 import Foundation
+import os
 
 /// Runs `AudioEncoder.mlmodelc` of a TinyASR pack with Core ML.
 ///
@@ -9,9 +10,11 @@ import Foundation
 /// so that in exact arithmetic the window does not change the result.
 ///
 /// The encoder loads a window when a piece first needs it, unless ``loadWindows()`` has loaded all of
-/// them. When a prediction fails on compute units that include the GPU, the encoder runs that piece on
-/// the CPU, and the next piece tries the selected compute units again. An iOS app loses the GPU in the
-/// background, for example.
+/// them. When Core ML cannot load or run a window on the selected compute units, the encoder uses the
+/// CPU for it, and also for the next pieces: 2 after the first failure, and twice as many after each
+/// further one, up to 32. Then it tries the selected compute units again. An iOS app loses the GPU in
+/// the background, for example, and gets it back later. A cancellation and a model that does not
+/// match its pack are not failures of the compute units, so the encoder throws them.
 ///
 /// One owner uses an instance at a time.
 final class CoreMLTinyASREncoder: TinyASREncoder {
@@ -33,6 +36,12 @@ final class CoreMLTinyASREncoder: TinyASREncoder {
     private var loaded: [Int: any Window] = [:]
     /// The windows on the CPU that replace the selected compute units while those fail.
     private var fallback: [Int: any Window] = [:]
+    /// The failures of the selected compute units since they last worked.
+    private var failures = 0
+    /// The uses of the CPU that remain before the selected compute units are tried again.
+    private var usesOfCPU = 0
+    private static let maximumUsesOfCPU = 32
+    private static let logger = Logger(subsystem: "AnySpeechRecognizer", category: "TinyASR")
 
     /// Creates an encoder that loads its windows with a function, which tests replace.
     /// - Parameter windows: The lengths of the windows in frames of 20 ms, in ascending order.
@@ -70,7 +79,7 @@ final class CoreMLTinyASREncoder: TinyASREncoder {
                 computeUnits: units
             )
         }
-        _ = try window(configuration.windows[0])
+        try withWindow(configuration.windows[0]) { _ in }
     }
 
     /// The number of encoder input frames, of 20 ms, that feature frames of 10 ms make.
@@ -84,30 +93,61 @@ final class CoreMLTinyASREncoder: TinyASREncoder {
                     + "\(frames) frames."
             )
         }
-        do {
-            let encoded = try window(length).encode(features, frames: frames)
-            fallback.removeAll()
-            return encoded
-        } catch  where computeUnits != .cpuOnly {
-            do {
-                if fallback[length] == nil { fallback[length] = try load(length, .cpuOnly) }
-                return try fallback[length]!.encode(features, frames: frames)
-            } catch _ {
-                // The first error says more about the selected compute units.
-                throw error
-            }
-        }
+        return try withWindow(length) { try $0.encode(features, frames: frames) }
     }
 
     /// Loads every window, so that no piece waits for its window.
     func loadWindows() throws {
-        for frames in windows { _ = try window(frames) }
+        for frames in windows { try withWindow(frames) { _ in } }
     }
 
-    private func window(_ frames: Int) throws -> any Window {
-        if let window = loaded[frames] { return window }
+    /// Loads a window if necessary, and uses it, on the CPU while the selected compute units fail.
+    private func withWindow<Value>(
+        _ frames: Int,
+        _ body: (any Window) throws -> Value
+    ) throws -> Value {
+        guard computeUnits != .cpuOnly else {
+            return try body(window(frames, in: &loaded, .cpuOnly))
+        }
+        if usesOfCPU > 0 {
+            usesOfCPU -= 1
+            return try body(window(frames, in: &fallback, .cpuOnly))
+        }
+        do {
+            let value = try body(window(frames, in: &loaded, computeUnits))
+            if failures > 0 {
+                failures = 0
+                fallback.removeAll()
+                Self.logger.notice("The TinyASR encoder uses \(self.computeUnits.name) again.")
+            }
+            return value
+        } catch let error where !(error is CancellationError || error is SpeechRecognitionError) {
+            let value: Value
+            do {
+                value = try body(window(frames, in: &fallback, .cpuOnly))
+            } catch let error where error is CancellationError || error is SpeechRecognitionError {
+                throw error
+            } catch _ {
+                // The first error says more about the selected compute units.
+                throw error
+            }
+            failures += 1
+            usesOfCPU = failures < 5 ? 1 << failures : Self.maximumUsesOfCPU
+            Self.logger.error(
+                "The TinyASR encoder failed on \(self.computeUnits.name) and uses the CPU for now: \(error)"
+            )
+            return value
+        }
+    }
+
+    private func window(
+        _ frames: Int,
+        in cache: inout [Int: any Window],
+        _ computeUnits: MLComputeUnits
+    ) throws -> any Window {
+        if let window = cache[frames] { return window }
         let window = try load(frames, computeUnits)
-        loaded[frames] = window
+        cache[frames] = window
         return window
     }
 
