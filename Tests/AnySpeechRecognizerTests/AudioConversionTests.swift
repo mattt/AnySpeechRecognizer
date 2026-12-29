@@ -103,3 +103,36 @@ private func blocks(
     defer { try? FileManager.default.removeItem(at: url) }
     #expect(throws: (any Error).self) { try AVAudioFile(forReading: url) }
 }
+
+/// Integer and interleaved input with more than two channels converts to a mono target.
+@Test(arguments: [3, 4, 6, 8] as [AVAudioChannelCount], [16_000.0, 48_000.0])
+func multichannelIntegerInputConverts(channels: AVAudioChannelCount, sampleRate: Double) throws {
+    let layout = try #require(
+        AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | channels)
+    )
+    let format = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: sampleRate,
+        interleaved: true,
+        channelLayout: layout
+    )
+    let frames = Int(sampleRate)
+    let buffer = try #require(
+        AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))
+    )
+    buffer.frameLength = AVAudioFrameCount(frames)
+    let samples = try #require(buffer.int16ChannelData)[0]
+    // Only the last channel has a signal, so the average shows that every channel counts.
+    for frame in 0 ..< frames {
+        for channel in 0 ..< Int(channels) {
+            samples[frame * Int(channels) + channel] = channel == Int(channels) - 1 ? 16_384 : 0
+        }
+    }
+    let output = try convert(
+        [TimedAudioBuffer(buffer: buffer, startTime: .zero)],
+        to: AudioFormats.monoFloat16k
+    )
+    #expect(output.reduce(0) { $0 + Int($1.buffer.frameLength) } == 16_000)
+    let middle = try #require(output.first?.buffer.floatChannelData)[0][4_000]
+    #expect(abs(middle - 0.5 / Float(channels)) < 0.001)
+}

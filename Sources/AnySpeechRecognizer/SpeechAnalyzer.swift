@@ -13,9 +13,10 @@ import Synchronization
 ///
 /// Keep a reference to an analyzer that reads input by itself.
 /// Releasing it ends the input and closes the modules' results.
-/// Two operations delay the release until they end:
+/// Three operations delay the release until they end:
 /// the preparation of the modules for the first buffer,
-/// and, after the last buffer, the wait until each module has read its input.
+/// after the last buffer, the wait until each module has read its input,
+/// and, after an input without audio, the check that each model is available.
 public final actor SpeechAnalyzer {
     /// Native analysis options: task priority, model retention, and resource limits.
     ///
@@ -63,6 +64,9 @@ public final actor SpeechAnalyzer {
 
     private let options: Options?
     private var contextValue: AnalysisContext
+    /// The number of context changes. A caller can change a context and set it again,
+    /// so its identity does not tell whether it changed.
+    private var contextChangeCount = 0
     private var volatileHandler: ((CMTimeRange, Bool, Bool) -> Void)?
     private var bindings: [ModuleBinding] = []
     private var configurationError: (any Error)?
@@ -80,6 +84,12 @@ public final actor SpeechAnalyzer {
     private var failure: (any Error)?
     private var cleanup: Task<Void, Never>?
     private var finishing = false
+    /// The time that the current finish waits for, or `nil` for the end of input.
+    private var finishTime: CMTime?
+    /// Whether a file that finishes the session has ended while a finish waits for a later time.
+    private var fileEndedBeforeFinishTime = false
+    /// The finish that the analyzer started after a file, which a caller's finish waits for.
+    private var automaticFinish: Task<Void, any Error>?
     /// The wait of a finish for its modules, which cleanup ends.
     private var finishWait: CancellableWait?
     /// The last finish's work on its modules, for tests.
@@ -91,7 +101,7 @@ public final actor SpeechAnalyzer {
     var isInputReserved: Bool { inputActive }
     /// Whether the analyzer holds an input task, for tests.
     var hasInputTask: Bool { input.withLock { $0 != nil } }
-    private var preparationWaiters: [CheckedContinuation<Void, any Error>] = []
+    private var preparationWaiters: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
     /// The last module change, which the next one waits for.
     private var moduleChange: Task<Void, any Error>?
     /// The module changes that have not ended, by the order of their calls.
@@ -278,19 +288,27 @@ public final actor SpeechAnalyzer {
 
     /// Loads local resources for the modules without downloading assets.
     /// Analysis prepares automatically if this method has not been called.
+    ///
+    /// Cancelling the call cancels the session if the call has started the preparation.
+    /// If an input operation or another call has started it, only this call ends.
     /// - Parameter audioFormat: The expected input format, or `nil` if unknown.
     /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
-    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
+    ///   or assets that are missing, the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` if the session or the call is cancelled.
     public func prepareToAnalyze(in audioFormat: AVAudioFormat?) async throws {
         try await prepareToAnalyze(in: audioFormat, withProgressReadyHandler: nil)
     }
 
     /// Loads local resources and reports preparation progress.
+    ///
+    /// Cancelling the call cancels the session if the call has started the preparation.
+    /// If an input operation or another call has started it, only this call ends.
     /// - Parameters:
     ///   - audioFormat: The expected input format, or `nil` if unknown.
     ///   - progressReadyHandler: Receives a progress object for preparation.
     /// - Throws: ``SpeechRecognitionError`` for a configuration that a module does not support
-    ///   or assets that are missing, or the error of Apple's Speech framework or of a custom model.
+    ///   or assets that are missing, the error of Apple's Speech framework or of a custom model,
+    ///   or `CancellationError` if the session or the call is cancelled.
     public func prepareToAnalyze(
         in audioFormat: AVAudioFormat?,
         withProgressReadyHandler progressReadyHandler: sending ((Progress) -> Void)?
@@ -298,7 +316,11 @@ public final actor SpeechAnalyzer {
         try checkUsable()
         let progress = Progress(totalUnitCount: 1)
         progressReadyHandler?(progress)
-        try await ensurePrepared(natural: audioFormat)
+        if !prepared, preparation != nil {
+            try await waitForPreparation()
+        } else {
+            try await ensurePrepared(natural: audioFormat)
+        }
         progress.completedUnitCount = 1
     }
 
@@ -436,6 +458,7 @@ public final actor SpeechAnalyzer {
             }
         }
         let context = contextValue
+        var appliedContextChange = contextChangeCount
         // If preparation throws, these engines stay here until cleanup takes them.
         // No suspension separates the last check of the session from this line,
         // so cleanup has not started yet and takes these engines when it does.
@@ -462,6 +485,13 @@ public final actor SpeechAnalyzer {
             return formats
         }
         try checkUsable()
+        // The engines are not in `slots` yet, so a context that was set
+        // during their preparation has not reached them.
+        while appliedContextChange != contextChangeCount {
+            appliedContextChange = contextChangeCount
+            for (engine, _) in engines { try await engine.setContext(contextValue) }
+            try checkUsable()
+        }
         for (index, format) in prepared.sorted(by: { $0.0 < $1.0 }) {
             let (engine, ids) = engines[index]
             let input = BranchInput(format: format)
@@ -480,6 +510,8 @@ public final actor SpeechAnalyzer {
                     _ = await self?.fail(error)
                 }
             }
+            // The module gets no input from before its start, so it does not wait for that input.
+            if let end = timeline.lastEnd { branch.advance(sourceEnd: end) }
             slots.append(Slot(engine: engine, input: input, run: run, moduleIDs: ids))
         }
         preparingEngines.removeAll()
@@ -564,7 +596,38 @@ public final actor SpeechAnalyzer {
     /// Optionally finishes after autonomous input ends. ``consume(_:for:)`` records its failure.
     private func inputEnded(_ result: Result<CMTime?, any Error>, finishAfter: Bool) async {
         guard finishAfter, case .success = result else { return }
-        do { try await finalizeAndFinishThroughEndOfInput() } catch { _ = fail(error) }
+        guard finishing else {
+            let finish = Task {
+                do {
+                    try await self.finish(finalizing: true, after: nil, isAutomatic: true)
+                } catch {
+                    throw self.fail(error)
+                }
+            }
+            automaticFinish = finish
+            _ = await finish.result
+            return
+        }
+        // The finish that the caller has started ends the session.
+        // If it waits for audio after the end of the file, no more audio can come,
+        // so the results become final, as in the automatic finish, and then the wait ends.
+        guard let finishTime, timeline.lastEnd.map({ $0 < finishTime }) ?? true else { return }
+        if prepared, let end = timeline.lastEnd {
+            // A finalization of later audio cannot complete, as in the automatic finish.
+            for slot in slots where slot.engine.id != native?.id {
+                slot.input.branch.failFinalizationWaits(after: end)
+            }
+            // An error has failed the session, or the finish throws the same cancellation.
+            try? await finalizeEngines(through: end)
+        }
+        fileEndedBeforeFinishTime = true
+        endWaitsForFinishTime()
+    }
+
+    /// Lets every module pass the time of the current finish, which no input reaches.
+    private func endWaitsForFinishTime() {
+        guard fileEndedBeforeFinishTime, let finishTime else { return }
+        for slot in slots { slot.input.branch.advance(sourceEnd: finishTime) }
     }
 
     /// Claims the single input slot.
@@ -618,19 +681,30 @@ public final actor SpeechAnalyzer {
         } catch {
             if let failure { throw failure }
             if state == .cancelled || Task.isCancelled { throw CancellationError() }
-            // Finishing after a time ends the modules' input under this operation.
-            // That ends the operation, but it is not a session failure.
-            if finishing, error is CancellationError,
-                slots.contains(where: { $0.input.branch.isFinished })
-            {
-                throw error
-            }
+            if error is CancellationError, isFinishEndingInput { throw error }
             throw fail(error)
         }
     }
 
+    /// Whether finishing after a time has ended the modules' input under an input operation.
+    /// That ends the operation with a `CancellationError`, but it is not a session failure.
+    private var isFinishEndingInput: Bool {
+        finishing && slots.contains { $0.input.branch.isFinished }
+    }
+
+    /// Records a `CancellationError` that an input sequence threw as the session's failure,
+    /// unless a finish has ended the input of every module and needs no more of it.
+    private func recordCancellation(_ error: CancellationError) {
+        if finishing, !slots.isEmpty, slots.allSatisfy({ $0.input.branch.isFinished }) { return }
+        fail(error)
+    }
+
     /// Reads one source, and records its failure before the input's task ends,
     /// so that no finish that waits for the task, or starts after it, can miss the failure.
+    ///
+    /// A `CancellationError` is a failure only when the input sequence throws it.
+    /// The end of the session, a finish, and the release of the analyzer
+    /// end the input with the same error.
     /// - Parameters:
     ///   - source: The input.
     ///   - cancelled: Whether the caller of an input operation cancelled it.
@@ -643,6 +717,9 @@ public final actor SpeechAnalyzer {
     ) async throws -> CMTime? {
         do {
             return try await read(source, for: owner)
+        } catch let cancellation as SourceCancellation {
+            if !cancelled() { await owner()?.recordCancellation(cancellation.error) }
+            throw cancellation.error
         } catch {
             if !(error is CancellationError), !cancelled() { _ = await owner()?.fail(error) }
             throw error
@@ -687,6 +764,7 @@ public final actor SpeechAnalyzer {
     private func releaseInput() { inputActive = false }
 
     /// Flushes the modules after the last buffer, and waits until they have read their input.
+    /// After an input without audio, checks instead that each model is available.
     private func completeInput(through last: CMTime?) async throws -> CMTime? {
         defer { inputActive = false }
         // Each input operation delivers all of its audio, then ends its native segment.
@@ -698,20 +776,79 @@ public final actor SpeechAnalyzer {
                 try await input.flush(sourceEnd: last)
                 input.branch.sendBoundary()
             }
-            for slot in slots {
+            // A module that a change added during the flush did not get the end of this input.
+            for slot in slots where inputs.contains(where: { $0 === slot.input }) {
                 // Converted buffers can end a fraction of a frame before the source.
                 let converted = last - CMTime(value: 1, timescale: 1000)
-                try await slot.engine.waitUntilConsumed(
-                    through: converted,
-                    branch: slot.input.branch
-                )
+                try await slot.input.untilRemoved {
+                    try await slot.engine.waitUntilConsumed(
+                        through: converted,
+                        branch: slot.input.branch
+                    )
+                }
             }
+        } else {
+            for slot in slots { slot.input.branch.sendBoundary() }
+            try await checkAvailabilityWithoutPreparation()
         }
         try checkUsable()
         if state == .analyzing { state = .draining }
         guard let last else { return nil }
         let rate = CMTimeScale(lastInputFormat?.sampleRate ?? 16_000)
         return last - CMTime(value: 1, timescale: rate)
+    }
+
+    /// Checks that each provider module's model is available,
+    /// after an input operation that read no audio.
+    ///
+    /// The first buffer of a session starts the preparation that reports an unavailable model.
+    /// An input without audio starts no preparation, so the session could finish
+    /// without that error. This check reports it before the input operation returns.
+    /// It prepares no executor, and it does not check modules on Apple's native analyzer.
+    /// - Throws: The session's error if the session ends during the check,
+    ///   or the ``SpeechRecognitionError`` for an unavailable model.
+    private func checkAvailabilityWithoutPreparation() async throws {
+        // A session that has ended asks no model.
+        try checkUsable()
+        var checked: Set<ObjectIdentifier> = []
+        // A preparation that has started checks its modules, and each module change
+        // after it checks the modules that it adds, so the check stops for either.
+        // A module change during a query can add a module, which the next pass checks.
+        while !prepared, preparation == nil,
+            let binding = bindings.first(where: { !checked.contains($0.id) })
+        {
+            checked.insert(binding.id)
+            let query = Task { try await Self.checkAvailability(of: binding) }
+            do {
+                // Cancelling the input ends the wait, because cleanup waits for the input.
+                defer { query.cancel() }
+                try await CancellableWait.value(of: query)
+            } catch {
+                // The session can end during the query, and its error comes first.
+                try checkUsable()
+                try Task.checkCancellation()
+                // A module change can remove the module during the query.
+                if bindings.contains(where: { $0.id == binding.id }) { throw error }
+            }
+            try checkUsable()
+        }
+    }
+
+    /// Asks a provider module's model whether analysis of the module's request can start.
+    /// - Throws: The error that preparation throws for an unavailable model.
+    private static func checkAvailability(of binding: ModuleBinding) async throws {
+        switch binding.backend {
+        case .model(let model, let request):
+            if case .unavailable(let reason) = await model.availability(for: request) {
+                throw SpeechRecognitionError.unavailable(reason, modelID: model.modelID)
+            }
+        case .diarization(let member):
+            let model = member.model
+            if case .unavailable(let reason) = await model.availability(for: member.request) {
+                throw SpeechRecognitionError.unavailable(reason, modelID: model.modelID)
+            }
+        case .native: break
+        }
     }
 
     /// Stamps a buffer, prepares modules on first input, and assigns the buffer
@@ -736,7 +873,18 @@ public final actor SpeechAnalyzer {
 
     /// Finalizes results through a time, waiting until input reaches it.
     /// - Parameter time: The inclusive source time, or `nil` for the last consumed input.
-    /// - Throws: `CancellationError` if the session ends before input reaches the time.
+    /// - Throws: The session's error if the session fails, also when its input fails
+    ///   before it reaches the time, or `CancellationError` if the call is cancelled,
+    ///   or if the session is cancelled or finishes
+    ///   before the results through the time are final.
+    ///   If the session has already finished when you call the method, the call throws
+    ///   an error of the kind ``SpeechRecognitionError/Kind/invalidSessionState``.
+    ///   If a module change removes a module during the call,
+    ///   the call goes on with the other modules.
+    ///   If none of them remains, the call throws `CancellationError`
+    ///   and the session continues.
+    ///   The same applies to a call for a time that input has not reached
+    ///   while a change prepares new modules and the session has no other module.
     public func finalize(through time: CMTime?) async throws {
         try checkUsable()
         if !prepared {
@@ -749,34 +897,72 @@ public final actor SpeechAnalyzer {
     }
 
     /// Waits until the first input prepares the modules, or the session ends.
+    /// Cancelling the caller ends the wait and leaves the session as it is.
     private func waitForPreparation() async throws {
-        if let preparation { return try await settle(preparation) }
-        try await withCheckedThrowingContinuation { preparationWaiters.append($0) }
-        try checkUsable()
+        if let preparation {
+            do {
+                try await CancellableWait.value(of: preparation)
+            } catch {
+                if let failure { throw failure }
+                throw error
+            }
+        } else {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<Void, any Error>) in
+                    if Task.isCancelled {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        preparationWaiters.append((id, continuation))
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancelPreparationWaiter(id) }
+            }
+        }
+        // The session can finish between the end of the preparation and this line.
+        if state != .finished || !prepared { try checkUsable() }
+    }
+
+    private func cancelPreparationWaiter(_ id: UUID) {
+        guard let index = preparationWaiters.firstIndex(where: { $0.id == id }) else { return }
+        preparationWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
     }
 
     private func resumePreparationWaiters(throwing error: (any Error)?) {
         let waiters = preparationWaiters
         preparationWaiters.removeAll()
-        for waiter in waiters {
+        for (_, waiter) in waiters {
             if let error { waiter.resume(throwing: error) } else { waiter.resume() }
         }
     }
 
     private func finalizeEngines(through time: CMTime) async throws {
-        let slots = slots
+        // The native engine stays without a module after the removal of the last one.
+        let slots = slots.filter { !$0.moduleIDs.isEmpty }
+        // While a change prepares the modules that replace every other one,
+        // no module can reach a time after the input.
+        if slots.isEmpty, !bindings.isEmpty, timeline.lastEnd.map({ $0 < time }) ?? true {
+            throw CancellationError()
+        }
         do {
-            try await withThrowingTaskGroup(of: Void.self) { group in
+            try await withThrowingTaskGroup(of: Bool.self) { group in
                 for slot in slots {
                     group.addTask {
-                        try await slot.engine.finalize(through: time, branch: slot.input.branch)
+                        try await slot.input.untilRemoved {
+                            try await slot.engine.finalize(through: time, branch: slot.input.branch)
+                        }
                     }
                 }
                 // A cancelled call leaves the session as it is; another error fails it,
                 // as the same error would during analysis, before the group waits for
                 // the other modules.
                 do {
-                    while try await group.next() != nil {}
+                    var completed = slots.isEmpty
+                    while let result = try await group.next() { completed = completed || result }
+                    // A change removed every module, so none reached the time.
+                    guard completed else { throw CancellationError() }
                 } catch {
                     if error is CancellationError { throw error }
                     throw fail(error)
@@ -786,10 +972,23 @@ public final actor SpeechAnalyzer {
             if let failure { throw failure }
             throw error
         }
-        try checkUsable()
+        // The results are final, also if the session has finished since then.
+        if state != .finished { try checkUsable() }
     }
 
     /// Finishes after the current input ends, finalizing all results.
+    ///
+    /// If no input operation has started, the session finishes without input,
+    /// at once or after a preparation that is in progress.
+    /// Speech's analyzer waits for an input sequence instead,
+    /// so start the input before you call this method.
+    ///
+    /// If the analyzer already finishes by itself after a file,
+    /// the call waits for that finish. Cancelling the call cancels the session.
+    ///
+    /// If the session fails or another call cancels it while this call waits for the input,
+    /// this call returns only after the input operation has ended.
+    /// An input sequence whose `next()` ignores cancellation delays that end until it returns.
     /// - Throws: ``SpeechRecognitionError``,
     ///   the error of Apple's Speech framework or of a custom model,
     ///   or `CancellationError` when the session is cancelled before it finishes.
@@ -805,8 +1004,24 @@ public final actor SpeechAnalyzer {
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
+    ///   If a module change removes every module before one finalizes through the time,
+    ///   the call throws `CancellationError` and the session continues.
+    ///   The same applies to a call for a time that input has not reached
+    ///   while a change prepares new modules and the session has no other module.
+    ///   After a file that started with `finishAfterFile: true` ends,
+    ///   the call waits for the analyzer's own finish,
+    ///   also when the time is after the end of the file.
+    ///   If another call is finishing the session, this call throws an error,
+    ///   although the session can finish without one.
     public func finalizeAndFinish(through time: CMTime) async throws {
-        try await finalize(through: time)
+        do {
+            try await finalize(through: time)
+        } catch {
+            // The automatic finish ends a finalization of later audio, and it finalizes
+            // all results itself, so the call has the result of that finish.
+            guard automaticFinish != nil, failure == nil, state != .cancelled, !Task.isCancelled
+            else { throw error }
+        }
         try await finish(after: time)
     }
 
@@ -817,33 +1032,62 @@ public final actor SpeechAnalyzer {
     /// without an error. A module can read audio after the time before the session finishes.
     /// A session whose preparation has not started finishes at once, and no module reads audio.
     /// A session that is preparing or prepared waits, also when it has received no input,
-    /// until every module has read through the time or the session ends.
+    /// until the modules have read through the time or the session ends.
+    /// These are the modules that are installed when the wait starts:
+    /// the finish does not wait for a module that ``setModules(_:)`` installs later.
+    /// If a file that started with `finishAfterFile: true` ends before the time,
+    /// the results become final and the session finishes without an error.
     /// - Parameter time: The requested source time.
     ///   A session that is preparing or prepared finishes
-    ///   when every module has read through this time.
+    ///   when the modules that the finish waits for have read through this time.
     /// - Throws: The session's error if the session fails before it finishes,
     ///   or `CancellationError` if the session is cancelled before it finishes,
     ///   also after input has passed the time.
+    ///   If a module change removes every module that the finish waits for,
+    ///   the call throws `CancellationError` and the session is cancelled,
+    ///   together with the modules that the change adds.
     public func finish(after time: CMTime) async throws {
         try await finish(finalizing: false, after: time)
     }
 
-    private func finish(finalizing: Bool, after time: CMTime?) async throws {
+    private func finish(
+        finalizing: Bool,
+        after time: CMTime?,
+        isAutomatic: Bool = false
+    ) async throws {
         if state == .finished { return }
         try checkUsable()
+        if let automaticFinish, !isAutomatic {
+            do {
+                return try await CancellableWait.value(of: automaticFinish)
+            } catch {
+                // As in a finish of the caller's own, a cancelled caller cancels the session.
+                throw failure ?? fail(error)
+            }
+        }
         guard !finishing else {
             throw SpeechRecognitionError.invalidSessionState("The analyzer is already finishing.")
         }
         finishing = true
+        finishTime = time
         defer { finishing = false }
         if finalizing, let active = input.withLock({ $0 }) {
-            _ = await active.result
+            // The input's own failure is the session's, which the check below throws.
+            let ended = Task<Void, any Error> { _ = await active.result }
+            do {
+                try await CancellableWait.value(of: ended)
+            } catch {
+                // The caller is cancelled, which cancels the session and its input.
+                throw fail(error)
+            }
         }
         try checkUsable()
         if !prepared {
             if let preparation { try await settle(preparation) }
         }
         if !prepared {
+            // An input operation can still wait for its first buffer.
+            input.withLock { $0 }?.cancel()
             for binding in bindings { binding.finish(nil, false) }
             state = .finished
             // A finalization that waits for the first input cannot complete.
@@ -855,33 +1099,45 @@ public final actor SpeechAnalyzer {
             // Cleanup can start during the flush, and it ends only a wait that it can see,
             // so the check and the registration of the wait below do not suspend between them.
             try checkUsable()
+            endWaitsForFinishTime()
             let end = timeline.lastEnd
             let slots = slots
             // The work holds the analyzer weakly, so that a module that is slow to stop
             // does not keep a session that has ended alive.
             let work = Task<Void, any Error> { [weak self] in
-                try await withThrowingTaskGroup(of: Void.self) { group in
+                try await withThrowingTaskGroup(of: Bool.self) { group in
                     for slot in slots {
                         group.addTask {
-                            if let time {
-                                try await slot.engine.finish(
-                                    after: time,
-                                    branch: slot.input.branch,
-                                    run: slot.run
-                                )
-                            } else {
-                                try await slot.engine.finishThroughEndOfInput(
-                                    end: end,
-                                    branch: slot.input.branch,
-                                    run: slot.run
-                                )
+                            try await slot.input.untilRemoved {
+                                if let time {
+                                    try await slot.engine.finish(
+                                        after: time,
+                                        branch: slot.input.branch,
+                                        run: slot.run
+                                    )
+                                } else {
+                                    try await slot.engine.finishThroughEndOfInput(
+                                        end: end,
+                                        branch: slot.input.branch,
+                                        run: slot.run
+                                    )
+                                }
                             }
                         }
                     }
                     // The first error ends the session, and cleanup then ends the other modules,
                     // which could otherwise wait for input that does not come.
                     do {
-                        while try await group.next() != nil {}
+                        var completed = slots.allSatisfy(\.moduleIDs.isEmpty)
+                        while let result = try await group.next() {
+                            completed = completed || result
+                        }
+                        // A change removed every module, so none reached the time.
+                        guard completed || time == nil else { throw CancellationError() }
+                        for slot in slots {
+                            guard let engine = slot.engine as? NativeEngine else { continue }
+                            await engine.close(slot.input.branch, run: slot.run)
+                        }
                     } catch {
                         throw await self?.fail(error) ?? error
                     }
@@ -910,6 +1166,16 @@ public final actor SpeechAnalyzer {
             // A module change can add modules after the finish took its slots above.
             for slot in self.slots { slot.input.branch.finish() }
             for binding in bindings { binding.finish(nil, false) }
+            engineRanges.removeAll()
+            reportVolatileRange()
+            // A change can still wait for a module that prepares,
+            // and the finish does not wait for that module to stop.
+            let preparing = cancelModuleChanges()
+            Task.detached {
+                await withTaskGroup(of: Void.self) { group in
+                    for engine in preparing { group.addTask { await engine.cancel(error: nil) } }
+                }
+            }
         } catch {
             if let failure { throw failure }
             if state == .cancelled { throw CancellationError() }
@@ -938,6 +1204,10 @@ public final actor SpeechAnalyzer {
 
     /// Cancels input and analysis, closes results, and waits for module cleanup.
     /// Buffered results are discarded. Repeated calls are safe.
+    ///
+    /// Unless the session has already finished, the call also waits
+    /// for the input operation to end.
+    /// An input sequence whose `next()` ignores cancellation delays that end until it returns.
     public func cancelAndFinishNow() async {
         if state == .finished { return }
         if state != .failed { state = .cancelled }
@@ -951,14 +1221,9 @@ public final actor SpeechAnalyzer {
         let active = input.withLock { $0 }
         active?.cancel()
         preparation?.cancel()
-        // A change that is preparing a module stops, and so does each change queued behind it.
-        // A cancelled preparation does not reach its executor, which cleanup cancels below.
-        for change in pendingModuleChanges.values { change.cancel() }
+        let preparing = cancelModuleChanges()
         let slots = slots
         let bindings = bindings
-        // Cleanup takes the engines, so that the analyzer does not keep them after it ends.
-        let preparing = preparingEngines
-        preparingEngines.removeAll()
         // The results close with the session's error before a finish or a release of the analyzer
         // can let a module end its results without it.
         let discarded = DiscardedResults(bindings.map { $0.close(error, error == nil) })
@@ -982,7 +1247,21 @@ public final actor SpeechAnalyzer {
             _ = await active?.result
         }
         cleanup = task
+        engineRanges.removeAll()
+        reportVolatileRange()
         return task
+    }
+
+    /// Cancels the module changes that have not ended, and takes the engines that prepare,
+    /// so that the analyzer does not keep them after it ends.
+    ///
+    /// A change that is preparing a module stops, and so does each change queued behind it.
+    /// - Returns: The engines, which the caller must cancel:
+    ///   the cancellation of a preparation does not reach its executor.
+    private func cancelModuleChanges() -> [any AnalysisEngine] {
+        for change in pendingModuleChanges.values { change.cancel() }
+        defer { preparingEngines.removeAll() }
+        return preparingEngines
     }
 
     /// Records a session failure, closes every module's results, and starts cleanup.
@@ -1017,25 +1296,24 @@ public final actor SpeechAnalyzer {
     /// A module that is not Apple-backed first finalizes its consumed input.
     /// An Apple-backed module discards its results that are not final yet:
     /// to keep them, first call ``finalize(through:)`` with a time that the input has passed.
-    /// After you remove the last Apple-backed module during live input,
-    /// ``finalize(through:)``, ``finalizeAndFinish(through:)``,
-    /// and ``finalizeAndFinishThroughEndOfInput()`` wait until the session is cancelled,
-    /// unless you add another Apple-backed module before the last audio arrives.
-    /// If a module that is not Apple-backed was added after the last buffer,
-    /// its removal waits until the next buffer arrives, the active input operation ends
-    /// after it has read audio, or the session is cancelled.
-    /// ``finish(after:)`` does not end this wait.
-    /// To avoid the wait, remove the module after it has received a buffer.
+    /// The analyzer does not wait for a module to read input from before its addition.
+    /// If a running session has no Apple-backed module and you add one,
+    /// audio that arrives during the change can produce no results for that module
+    /// when no more audio follows.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
     /// A finish does not wait for a change. If the session finishes while a change is adding
     /// a module, the module's results close without a finalization,
+    /// the finish cancels the module's preparation,
     /// and the change throws `CancellationError` if it has not installed the module.
+    /// A change that still waits for its turn then throws an error of the kind
+    /// ``SpeechRecognitionError/Kind/invalidSessionState`` and does not claim its modules.
     /// A finish chooses its modules when it starts to wait for them.
     /// A module that is installed later can read audio until the session finishes,
     /// but loses the results that it has not published by then,
     /// also when this method has returned.
+    /// A change that removes every module of a waiting ``finish(after:)`` cancels the session.
     /// Cancelling the task that calls this method cancels the session.
     /// - Parameter newModules: Package modules.
     /// - Throws: A configuration error, or an error from preparing added modules.
@@ -1116,6 +1394,11 @@ public final actor SpeechAnalyzer {
 
     private func removeEngines(for removed: [ModuleBinding]) async throws {
         let removedIDs = Set(removed.map(\.id))
+        // An input operation can send to a module until its slot is removed below.
+        for slot in slots
+        where slot.engine.id != native?.id && !slot.moduleIDs.isDisjoint(with: removedIDs) {
+            slot.input.markRemoved()
+        }
         if let native, let index = slots.firstIndex(where: { $0.engine.id == native.id }) {
             let remaining = slots[index].moduleIDs.subtracting(removedIDs)
             if remaining.count != slots[index].moduleIDs.count {
@@ -1131,13 +1414,44 @@ public final actor SpeechAnalyzer {
         let end = timeline.lastEnd
         for slot in slots
         where slot.engine.id != native?.id && !slot.moduleIDs.isDisjoint(with: removedIDs) {
-            try await slot.engine.finishThroughEndOfInput(
-                end: end,
-                branch: slot.input.branch,
-                run: slot.run
-            )
+            do {
+                if let end { try await flushConverter(of: slot.input, through: end) }
+                try await slot.engine.finishThroughEndOfInput(
+                    end: end,
+                    branch: slot.input.branch,
+                    run: slot.run
+                )
+            } catch is CancellationError where finishing && slot.input.branch.isFinished {
+                // A finish closed the module first, and still waits for the other modules.
+                try checkUsable()
+                try Task.checkCancellation()
+            }
         }
         slots.removeAll { $0.engine.id != native?.id && !$0.moduleIDs.isDisjoint(with: removedIDs) }
+        let remainingIDs = Set(slots.filter { !$0.moduleIDs.isEmpty }.map(\.engine.id))
+        engineRanges = engineRanges.filter { remainingIDs.contains($0.key) }
+        reportVolatileRange()
+    }
+
+    /// Gives a module the frames that its converter holds, before a change removes the module.
+    ///
+    /// An input operation can still be sending to the module, and it uses the converter,
+    /// so the flush waits until the assigned work has settled.
+    /// The flush itself does not suspend, so no input operation can start work during it.
+    /// The method returns when the module has processed the frames.
+    private func flushConverter(of input: BranchInput, through end: CMTime) async throws {
+        // Later input also pushes out the held frames, so a feeder that is always ahead
+        // of this method does not extend the wait.
+        while input.assignedEnd != nil, input.pending > 0, input.coverage(of: end) == nil,
+            let settlement = input.captureSettlement()
+        {
+            _ = try await settlement.value()
+        }
+        // The frames have the source end of the buffer before them,
+        // so the finalization's wait for that time does not include them.
+        if input.pending == 0, let mark = try input.flushNow() {
+            try await input.branch.waitUntilProcessed(mark: mark)
+        }
     }
 
     /// The analysis context for the modules.
@@ -1145,19 +1459,29 @@ public final actor SpeechAnalyzer {
 
     /// Replaces the analysis context.
     ///
-    /// A module that is not prepared yet receives the new context when the analyzer prepares it.
+    /// A module that is not prepared yet receives the new context when the analyzer prepares it,
+    /// and a module that is preparing receives it when its preparation ends.
+    /// If the module cannot apply it then, its error fails the session,
+    /// and this method, which has returned, does not throw it.
     /// A prepared module receives it at once.
     /// A module whose model applies the context uses it as soon as possible;
     /// another model ignores it without an error.
     /// - Parameter newContext: The replacement context.
-    /// - Throws: An error if a module cannot apply a context that its model uses.
+    /// - Throws: An error if a prepared module cannot apply a context that its model uses.
+    ///   The session continues, and the other modules can keep the previous context.
     public func setContext(_ newContext: AnalysisContext) async throws {
         try checkUsable()
         contextValue = newContext
+        contextChangeCount += 1
         for slot in slots { try await slot.engine.setContext(newContext) }
     }
 
     /// Sets or clears the volatile range handler.
+    ///
+    /// When no range is volatile any more, the handler receives an empty range
+    /// at the end of the last one.
+    /// This also happens when a range is still volatile
+    /// and a change removes its module, or the session finishes, fails, or is cancelled.
     /// - Parameter handler: Called with the new range and whether its start and end changed.
     public func setVolatileRangeChangedHandler(
         _ handler:
@@ -1166,8 +1490,18 @@ public final actor SpeechAnalyzer {
         volatileHandler = handler
     }
 
-    private func updateVolatileRange(_ id: ObjectIdentifier, _ range: CMTimeRange?) {
+    /// Records the volatile range of an engine. Tests also call this method.
+    func updateVolatileRange(_ id: ObjectIdentifier, _ range: CMTimeRange?) {
+        // An engine can report a range after its modules or the session has ended.
+        guard cleanup == nil, state != .finished,
+            slots.contains(where: { $0.engine.id == id && !$0.moduleIDs.isEmpty })
+        else { return }
         engineRanges[id] = range
+        reportVolatileRange()
+    }
+
+    /// Updates the range that covers every engine's range, and reports a change.
+    private func reportVolatileRange() {
         let ranges = engineRanges.values
         let union = ranges.reduce(nil as CMTimeRange?) { union, range in
             guard let union else { return range }
@@ -1246,13 +1580,24 @@ enum InputIterator {
     mutating func next() async throws -> (AVAudioPCMBuffer, CMTime?)? {
         switch self {
         case .sequence(let iterator):
-            let input = try await iterator.next()
+            let input: AnalyzerInput?
+            do {
+                input = try await iterator.next()
+            } catch let error as CancellationError {
+                throw SourceCancellation(error: error)
+            }
             guard let input else { return nil }
             return (input.buffer, input.bufferStartTime)
         case .file(let source, let base, let start):
             return try source.read(base: base, start: start)
         }
     }
+}
+
+/// A `CancellationError` that an input sequence threw,
+/// marked to tell it from the one that the end of the session throws.
+private struct SourceCancellation: Error {
+    let error: CancellationError
 }
 
 /// A type-erased native input sequence.

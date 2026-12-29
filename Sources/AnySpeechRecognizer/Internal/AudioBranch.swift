@@ -69,6 +69,8 @@ final class AudioBranch: Sendable {
         var consumer: Consumer?
         var producers: [CheckedContinuation<Void, any Error>] = []
         var pulledThrough: CMTime?
+        /// The end of the last buffer that the consumer pulled.
+        var pulledAudioEnd: CMTime?
         var processedThrough: CMTime?
         /// Whether the consumer has a buffer and has not asked for more input.
         var isProcessing = false
@@ -82,14 +84,23 @@ final class AudioBranch: Sendable {
         var markWaiters: [MarkWaiter] = []
         /// Whether the consumer returned from analysis, after which it pulls nothing.
         var consumerReturned = false
-        /// Whether the producer has said that no input arrives after ``lastInputEnd``.
-        var inputIsLimited = false
+        /// The waits that end because no input arrives after ``lastInputEnd``.
+        var limitedProgress: Set<Progress> = []
         /// The end of the last input, or `nil` when no input arrives at all.
         var lastInputEnd: CMTime?
 
         /// Whether no input can reach a time, because the producer sends none after its limit.
-        func isBeyondInput(_ time: CMTime) -> Bool {
-            inputIsLimited && (lastInputEnd.map { $0 < time } ?? true)
+        func isBeyondInput(_ progress: Progress, _ time: CMTime) -> Bool {
+            limitedProgress.contains(progress) && (lastInputEnd.map { $0 < time } ?? true)
+        }
+
+        /// The end of the input that the consumer has pulled or can still pull,
+        /// or `nil` when there is none.
+        var availableEnd: CMTime? {
+            for entry in queue.reversed() {
+                if case .item(let item) = entry { return item.sourceEnd }
+            }
+            return pulledThrough
         }
 
         func reached(_ progress: Progress, _ time: CMTime) -> Bool {
@@ -152,6 +163,9 @@ final class AudioBranch: Sendable {
 
     /// The end of the source input the consumer has pulled.
     var pulledThrough: CMTime? { state.withLock { $0.pulledThrough } }
+    /// The end of the last buffer that the consumer pulled, or `nil` when it pulled none.
+    /// Conversion latency can make it earlier than ``pulledThrough``.
+    var pulledAudioEnd: CMTime? { state.withLock { $0.pulledAudioEnd } }
     /// The number of waits for the consumer, for tests.
     var waiterCount: Int { state.withLock { $0.waiters.count } }
     /// The number of sends that wait for capacity, for tests.
@@ -175,26 +189,7 @@ final class AudioBranch: Sendable {
     func send(_ item: Item) async throws -> Int {
         let capacity = capacity
         while true {
-            let mark: Int? = try withState { state, resumptions in
-                if let error = state.error { throw error }
-                guard !state.finished else { throw CancellationError() }
-                if state.queue.isEmpty, let consumer = state.consumer {
-                    state.consumer = nil
-                    state.isProcessing = true
-                    state.sent += 1
-                    state.pulled += 1
-                    Self.markPulled(item.sourceEnd, in: &state, &resumptions)
-                    Self.resumeMarkWaiters(in: &state, &resumptions)
-                    resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
-                    return state.sent
-                }
-                guard state.queuedItems < capacity else { return nil }
-                state.queue.append(.item(item))
-                state.queuedItems += 1
-                state.sent += 1
-                return state.sent
-            }
-            if let mark { return mark }
+            if let mark = try accept(item, capacity: capacity) { return mark }
             try await withCheckedThrowingContinuation {
                 (continuation: CheckedContinuation<Void, any Error>) in
                 withState { state, resumptions in
@@ -209,6 +204,40 @@ final class AudioBranch: Sendable {
                     }
                 }
             }
+        }
+    }
+
+    /// Sends a buffer without waiting, also when the queue is full.
+    /// - Returns: The mark after the buffer.
+    func sendNow(_ item: Item) throws -> Int {
+        guard let mark = try accept(item, capacity: .max) else {
+            preconditionFailure("A queue without a limit accepts every buffer.")
+        }
+        return mark
+    }
+
+    /// Gives a buffer to the waiting consumer, or to the queue if it has room.
+    /// - Returns: The mark after the buffer, or `nil` when the queue is full.
+    private func accept(_ item: Item, capacity: Int) throws -> Int? {
+        try withState { state, resumptions in
+            if let error = state.error { throw error }
+            guard !state.finished else { throw CancellationError() }
+            if state.queue.isEmpty, let consumer = state.consumer {
+                state.consumer = nil
+                state.isProcessing = true
+                state.sent += 1
+                state.pulled += 1
+                state.pulledAudioEnd = item.audio.endTime
+                Self.markPulled(item.sourceEnd, in: &state, &resumptions)
+                Self.resumeMarkWaiters(in: &state, &resumptions)
+                resumptions.resume(consumer.continuation, with: .success(.audio(item.audio)))
+                return state.sent
+            }
+            guard state.queuedItems < capacity else { return nil }
+            state.queue.append(.item(item))
+            state.queuedItems += 1
+            state.sent += 1
+            return state.sent
         }
     }
 
@@ -269,6 +298,7 @@ final class AudioBranch: Sendable {
                             state.queuedItems -= 1
                             state.isProcessing = true
                             state.pulled += 1
+                            state.pulledAudioEnd = item.audio.endTime
                             Self.markPulled(item.sourceEnd, in: &state, &resumptions)
                             Self.resumeMarkWaiters(in: &state, &resumptions)
                             if !state.producers.isEmpty {
@@ -365,11 +395,14 @@ final class AudioBranch: Sendable {
 
     /// Fails the waits for source input after a time, or every wait when the time is `nil`.
     private static func failWaiters(
+        for progress: Set<Progress> = [.pulled, .processed],
         after end: CMTime?,
         in state: inout State,
         _ resumptions: inout Resumptions
     ) {
-        let unreachable = state.waiters.filter { waiter in end.map { $0 < waiter.time } ?? true }
+        let unreachable = state.waiters.filter { waiter in
+            progress.contains(waiter.progress) && (end.map { $0 < waiter.time } ?? true)
+        }
         state.waiters.removeAll { waiter in unreachable.contains { $0.id == waiter.id } }
         for waiter in unreachable {
             resumptions.resume(waiter.continuation, with: .failure(CancellationError()))
@@ -382,21 +415,32 @@ final class AudioBranch: Sendable {
     /// The waits for later input end with `CancellationError`, as they do when input ends,
     /// and so does a wait for later input that starts after this call.
     func failWaits(after end: CMTime?) {
+        failWaits(for: [.pulled, .processed], after: end)
+    }
+
+    /// Does the same as ``failWaits(after:)``, but only for the waits
+    /// until the consumer has processed input, which an executor's finalizations use.
+    /// A finish that waits until the consumer has pulled input keeps its wait.
+    func failFinalizationWaits(after end: CMTime?) {
+        failWaits(for: [.processed], after: end)
+    }
+
+    private func failWaits(for progress: Set<Progress>, after end: CMTime?) {
         withState { state, resumptions in
-            state.inputIsLimited = true
+            state.limitedProgress.formUnion(progress)
             state.lastInputEnd = end
-            Self.failWaiters(after: end, in: &state, &resumptions)
+            Self.failWaiters(for: progress, after: end, in: &state, &resumptions)
         }
     }
 
     /// Waits until the consumer has pulled source input through a time.
-    /// - Throws: `CancellationError` if input ends first.
+    /// - Throws: `CancellationError` if input ends first, also before this call.
     func waitUntilPulled(through time: CMTime) async throws {
         try await wait(until: .pulled, through: time)
     }
 
     /// Waits until the consumer has processed source input through a time.
-    /// - Throws: `CancellationError` if input ends before the consumer pulls it.
+    /// - Throws: `CancellationError` if input ends before the time, also before this call.
     func waitUntilProcessed(through time: CMTime) async throws {
         try await wait(until: .processed, through: time)
     }
@@ -464,11 +508,10 @@ final class AudioBranch: Sendable {
                         resumptions.resume(continuation)
                     } else if let error = state.error {
                         resumptions.resume(continuation, with: .failure(error))
-                    } else if state.finished && state.queuedItems == 0
-                        && !state.reached(.pulled, time)
-                    {
+                    } else if state.finished, state.availableEnd.map({ $0 < time }) ?? true {
+                        // Waits can complete only from pulled or queued input.
                         resumptions.resume(continuation, with: .failure(CancellationError()))
-                    } else if Task.isCancelled || state.isBeyondInput(time) {
+                    } else if Task.isCancelled || state.isBeyondInput(progress, time) {
                         resumptions.resume(continuation, with: .failure(CancellationError()))
                     } else {
                         state.waiters.append(
@@ -544,14 +587,7 @@ final class AudioBranch: Sendable {
                 return
             }
             // Waits can complete only from pulled or queued input.
-            var end = state.pulledThrough
-            for entry in state.queue.reversed() {
-                if case .item(let item) = entry {
-                    end = item.sourceEnd
-                    break
-                }
-            }
-            Self.failWaiters(after: end, in: &state, &resumptions)
+            Self.failWaiters(after: state.availableEnd, in: &state, &resumptions)
         }
     }
 }
