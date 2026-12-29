@@ -190,3 +190,25 @@ final class FakeTinyASREncoder: TinyASREncoder, @unchecked Sendable {
         return values
     }
 }
+
+/// Writes words at chosen frames, for the times at which a trained model writes them.
+/// A test changes it only while no executor uses it.
+final class ScriptedTinyASREncoder: TinyASREncoder, @unchecked Sendable {
+    /// The words of each call, by encoder frame. Later calls have no words.
+    private var script: [[Int: Int]]
+    private(set) var calls = 0
+
+    init(_ script: [[Int: Int]]) { self.script = script }
+
+    func encode(_ features: [Float]) throws -> [Float] {
+        calls += 1
+        let words = script.isEmpty ? [:] : script.removeFirst()
+        let count = (CoreMLTinyASREncoder.frameCount(featureFrames: features.count / 80) + 1) / 2
+        let size = TinyASRTestSupport.vocabulary.count
+        var values = [Float](repeating: 0, count: count * size)
+        for frame in 0 ..< count {
+            values[frame * size + (words[frame].map { TinyASRTestSupport.firstWord + $0 } ?? 0)] = 1
+        }
+        return values
+    }
+}

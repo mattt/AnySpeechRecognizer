@@ -176,6 +176,79 @@ struct TinyASRRecognizerTests {
         #expect(try recognizer.next()?.words.map(\.text) == ["One."])
     }
 
+    /// A turn check that is cancelled is repeated, so the sentences do not run together.
+    @Test func repeatsACancelledTurnCheck() throws {
+        let encoder = FakeTinyASREncoder()
+        let recognizer = TinyASRRecognizer(networks: try T.networks(encoder))
+        recognizer.append(T.speech([(0.5, 0), (1, 1)], tail: 2))
+        encoder.willEncode = { throw CancellationError() }
+        #expect(throws: CancellationError.self) { try recognizer.next() }
+        encoder.willEncode = nil
+        #expect(texts([try #require(try recognizer.next())]) == ["One."])
+        #expect(texts([try #require(try recognizer.next())]) == ["Two."])
+    }
+
+    /// The model writes a word after its sound, so the sound of the first word after a cut is before
+    /// the cut. The word does not start before a point up to which the caller has asked for the words.
+    @Test func startsLaterWordsAfterARequestedPoint() throws {
+        let encoder = ScriptedTinyASREncoder([[490: 0, 492: 1], [101: 1]])
+        let recognizer = TinyASRRecognizer(networks: try T.networks(encoder, endsTurns: nil))
+        recognizer.append(T.tone(T.words[0].frequency, count: 23 * 16_000))
+        #expect(texts([try #require(try recognizer.next())]) == ["One"])
+        #expect(try recognizer.next() == nil)
+        let count = 490 * 640 + 1
+        #expect(recognizer.finish(at: count) == nil)
+        recognizer.finish()
+        let segment = try #require(try recognizer.next())
+        #expect(texts([segment]) == ["two"])
+        #expect(segment.samples.lowerBound >= count)
+        #expect(segment.words.allSatisfy { $0.samples.lowerBound >= count && !$0.samples.isEmpty })
+    }
+
+    /// The voice detector hears nothing of the audio after a cut, even when it has read it before.
+    @Test func cutsSilenceBeforeSpeech() throws {
+        let encoder = FakeTinyASREncoder()
+        let recognizer = TinyASRRecognizer(networks: try T.networks(encoder))
+        let silence = [Float](repeating: 0, count: 6_001)
+        let tone = T.tone(T.words[0].frequency, count: 16_000)
+        recognizer.append(silence + tone)
+        #expect(try recognizer.next() == nil)
+        #expect(recognizer.finish(at: silence.count) == tone)
+        #expect(try recognizer.next() == nil)
+        #expect(encoder.calls.isEmpty)
+    }
+
+    /// A piece can reach its limit in silence. It then keeps all of its words,
+    /// and the silence that follows does not stay in memory.
+    @Test func discardsSilenceAfterACut() throws {
+        let encoder = ScriptedTinyASREncoder([[470: 0, 490: 1]])
+        let recognizer = TinyASRRecognizer(networks: try T.networks(encoder, endsTurns: nil))
+        recognizer.append(T.tone(T.words[0].frequency, count: 19 * 16_000))
+        var found: [TinyASRRecognizer.Segment] = []
+        for _ in 0 ..< 4 {
+            recognizer.append([Float](repeating: 0, count: 10 * 16_000))
+            while let segment = try recognizer.next() { found.append(segment) }
+            #expect(recognizer.retainedSampleCount <= 6 * 16_000)
+        }
+        recognizer.finish()
+        while let segment = try recognizer.next() { found.append(segment) }
+        #expect(texts(found) == ["One two"])
+    }
+
+    /// The words after a cut are written also when the audio ends before the speech that follows them.
+    @Test func keepsTheWordsBetweenACutAndTheEnd() throws {
+        let encoder = ScriptedTinyASREncoder([[468: 0, 484: 1], [108: 1]])
+        let recognizer = TinyASRRecognizer(networks: try T.networks(encoder, endsTurns: nil))
+        let tone = T.tone(T.words[0].frequency, count: 474 * 640)
+        recognizer.append(tone)
+        recognizer.append([Float](repeating: 0, count: 16 * 640))
+        recognizer.append(tone[..<(100 * 640)])
+        #expect(texts([try #require(try recognizer.next())]) == ["One"])
+        #expect(recognizer.finish(at: 486 * 640) != nil)
+        #expect(texts([try #require(try recognizer.next())]) == ["two"])
+        #expect(try recognizer.next() == nil)
+    }
+
     @Test func shortensLongPauses() {
         func kept(_ speech: Range<Int>..., count: Int) -> [Int] {
             TinyASRRecognizer.framesToKeep(count: count) { frame in
