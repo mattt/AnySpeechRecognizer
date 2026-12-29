@@ -1305,8 +1305,11 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Apple's Speech framework ends the process
   when a session starts with a `SpeechDetector` and no Apple-backed transcriber.
   It can also end the process when `setModules(_:)` adds a `SpeechDetector`
-  to a session that has none and keeps an Apple-backed transcriber.
-- If you add an Apple-backed module to a running session that has none,
+  and the session has no detector with the same sensitivity,
+  also if the change replaces a detector or the session has only model-backed modules.
+  Replacing a detector with an equal one can do the same
+  if the change also removes another Apple-backed module.
+- If you add an Apple-backed module to a running session,
   audio that arrives while `setModules(_:)` adds the module
   can produce no results for it when no more audio follows.
 - An interrupted download keeps the files that finished,

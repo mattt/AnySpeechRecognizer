@@ -1007,6 +1007,8 @@ public final actor SpeechAnalyzer {
     /// That operation then throws `CancellationError`, although the session finishes
     /// without an error. A module can read audio after the time before the session finishes.
     /// If a module change is removing a module, the finish waits for its final results.
+    /// The removal can first wait for the input, which waits for the slowest module that stays,
+    /// such as a hosted model that uploads audio.
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
@@ -1321,14 +1323,15 @@ public final actor SpeechAnalyzer {
     /// An Apple-backed module discards its results that are not final yet:
     /// to keep them, first call ``finalize(through:)`` with a time that the input has passed.
     /// The analyzer does not wait for a module to read input from before its addition.
-    /// If a running session has no Apple-backed module and you add one,
+    /// If you add an Apple-backed module to a running session,
     /// audio that arrives during the change can produce no results for that module
     /// when no more audio follows.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
-    /// A finish does not wait for a change. If the session finishes while a change is adding
-    /// a module, the module's results close without a finalization,
+    /// A finish does not wait for a change to add a module.
+    /// If the session finishes while a change is adding a module,
+    /// the module's results close without a finalization,
     /// the finish cancels the module's preparation,
     /// and the change throws `CancellationError` if it has not installed the module.
     /// The change ends only after the preparation does, and a preparation can ignore
