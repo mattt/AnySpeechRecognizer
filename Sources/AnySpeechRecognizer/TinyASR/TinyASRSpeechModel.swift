@@ -21,8 +21,9 @@ import Speech
 /// With the reporting option `volatileResults`, the model also publishes the words so far of the piece
 /// that has not ended, and replaces them about every third of a second. The final results are the same
 /// with and without this option.
-/// The model does not support fast results, confidence, alternatives, contextual strings,
-/// or dictation; requests for them fail before the model processes audio.
+/// The model does not support fast results, confidence, alternatives, or dictation;
+/// requests for them fail before the model processes audio.
+/// It ignores contextual strings.
 ///
 /// No conversion is published yet, so ``Assets/builtIn`` has no files to install.
 /// Convert a pack with `Tools/TinyASRConversion`,
@@ -59,6 +60,11 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
     /// The source of model files.
     public let assets: Assets
     /// The compute units for the audio encoder. The other parts of the model run on the CPU.
+    ///
+    /// The conversions were verified on the GPU and on the CPU. The CPU is slower, and its output differs
+    /// more from the reference. The Cantonese pack, `yue`, did not pass the verification on the CPU:
+    /// the encoder's output for one of 8 clips had an error of 8.9%, over the limit of 5%.
+    /// The words of all 8 clips were the same.
     public let encoderComputeUnits: MLComputeUnits
     /// The pack and the code of the language, or `nil` if no pack has it.
     let packLanguage: TinyASRLanguage?
@@ -74,6 +80,10 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
     public var modelID: String { pack.map { "tinyasr-\($0)" } ?? "tinyasr" }
 
     /// The license and attribution text that applications show.
+    ///
+    /// An application that contains or distributes the files of a pack must also include
+    /// the pack's `LICENSE` and `NOTICE` files, which are among the installed and staged files.
+    /// They have the Apache License, the MIT License of Silero VAD, and the changes to the files.
     public var attribution: String {
         "TinyASR by its authors (https://huggingface.co/TelegramMessenger/TinyASR), licensed under the "
             + "Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). Converted to "
@@ -97,9 +107,10 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
     ///     The script selects a variant that is written in it, and the region selects a variety of
     ///     Arabic. A language that no pack has makes the model unavailable.
     ///   - assets: The source of model files.
-    ///   - encoderComputeUnits: The compute units for the audio encoder. When a prediction on the GPU
-    ///     fails, as in an iOS app in the background, the model repeats it on the CPU.
-    ///     Preparation rejects `cpuAndNeuralEngine`, which gives wrong transcripts with some packs.
+    ///   - encoderComputeUnits: The compute units for the audio encoder. When Core ML cannot use the
+    ///     GPU, as in an iOS app in the background, the model uses the CPU and later tries the GPU again.
+    ///     The model is unavailable with `cpuAndNeuralEngine`, which gives wrong transcripts with some
+    ///     packs.
     public init(
         language: Locale.Language,
         assets: Assets = .builtIn,
@@ -148,13 +159,25 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
 
     public func makeExecutor() -> any SpeechRecognitionExecutor { TinyASRExecutor(model: self) }
 
-    /// Reports the language, and the installed or staged files without reading their contents.
-    /// Every request needs the same files.
+    /// Reports the language, the compute units, and the installed or staged files without reading their
+    /// contents. Every request needs the same files.
+    ///
+    /// The reason for the compute units `cpuAndNeuralEngine` is
+    /// ``SpeechRecognitionAvailability/UnavailableReason/unsupportedHardware``.
     public func availability(for request: SpeechRecognitionRequest) async
         -> SpeechRecognitionAvailability
     {
-        fileAvailability()
+        guard packLanguage == nil || supportsComputeUnits else {
+            return .unavailable(.unsupportedHardware)
+        }
+        return fileAvailability()
     }
+
+    /// Whether the encoder's output is correct on the compute units.
+    ///
+    /// Core ML loads the encoder for the CPU and the Neural Engine without an error, but the output of a
+    /// Zapformer pack is wrong, and a Zipformer pack runs on the CPU after a load of minutes.
+    var supportsComputeUnits: Bool { encoderComputeUnits != .cpuAndNeuralEngine }
 
     private func fileAvailability() -> SpeechRecognitionAvailability {
         #if !arch(arm64)
@@ -294,9 +317,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             )
         }
         guard let language = model.packLanguage else { throw model.unsupportedLanguage }
-        // Core ML loads the encoder for these units without an error, but the output of a Zapformer
-        // pack is wrong, and a Zipformer pack runs on the CPU after a load of minutes.
-        guard model.encoderComputeUnits != .cpuAndNeuralEngine else {
+        guard model.supportsComputeUnits else {
             throw SpeechRecognitionError.unsupportedConfiguration(
                 "TinyASR's encoder does not support the compute units cpuAndNeuralEngine; "
                     + "use cpuAndGPU, all, or cpuOnly."
