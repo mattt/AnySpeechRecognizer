@@ -33,7 +33,11 @@ fi
 if [ -n "${ANYSPEECH_COHERE_MODELS:-}" ]; then
     filters+=(--filter CohereAnalyzer)
 fi
-if [ -n "${ANYSPEECH_TINYASR_MODELS:-}" ]; then
+if [ -n "${ANYSPEECH_TINYASR_MODELS:-}${ANYSPEECH_TINYASR_AUDIO:-}" ]; then
+    if [ -z "${ANYSPEECH_TINYASR_MODELS:-}" ] || [ -z "${ANYSPEECH_TINYASR_AUDIO:-}" ]; then
+        echo "error: Set ANYSPEECH_TINYASR_MODELS and ANYSPEECH_TINYASR_AUDIO together." >&2
+        exit 1
+    fi
     filters+=(--filter TinyASRAnalyzer)
 fi
 openai_settings=0

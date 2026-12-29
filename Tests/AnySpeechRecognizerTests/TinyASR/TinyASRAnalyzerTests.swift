@@ -23,7 +23,8 @@ enum TinyASRFixtures {
 /// Opt-in tests of the TinyASR backend through the public analyzer.
 /// Set `ANYSPEECH_TINYASR_MODELS` to a directory that `Tools/TinyASRConversion/convert.py` wrote,
 /// `ANYSPEECH_TINYASR_AUDIO` to a speech recording, and `ANYSPEECH_TINYASR_LANGUAGE` to its language
-/// unless that is English.
+/// unless that is English. The recording must have sentences of several words,
+/// in a language that writes spaces between words.
 @Suite(
     .enabled(if: TinyASRFixtures.modelDirectory != nil && TinyASRFixtures.audio != nil),
     .serialized
@@ -65,14 +66,19 @@ struct TinyASRAnalyzer {
         #expect(!values.isEmpty)
         #expect(values.allSatisfy { $0.isFinal })
         #expect(zip(values, values.dropFirst()).allSatisfy { $0.range.end <= $1.range.start })
+        var count = 0
         for value in values {
             let times = value.text.runs.compactMap {
                 $0[AttributeScopes.SpeechAttributes.TimeRangeAttribute.self]
             }
-            #expect(!times.isEmpty)
+            // Each word has its own time.
+            #expect(times.count == value.text.characters.split(whereSeparator: \.isWhitespace).count)
+            #expect(times.allSatisfy { $0.duration > .zero })
+            count += times.count
             #expect(times.allSatisfy { value.range.start <= $0.start && $0.end <= value.range.end })
             #expect(zip(times, times.dropFirst()).allSatisfy { $0.end <= $1.start })
         }
+        #expect(count > values.count)
     }
 
     /// Volatile results do not change the final ones.
