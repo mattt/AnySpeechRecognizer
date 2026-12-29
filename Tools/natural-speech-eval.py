@@ -249,6 +249,15 @@ def build(args) -> None:
                     rows.append((utterance, audio.relative_to(root), duration, text))
                     total += duration
         write_subset(subsets / f"{prefix}-utt.tsv", rows)
+        # Every utterance of the split.
+        write_subset(
+            subsets / f"{prefix}-all.tsv",
+            [
+                (utterance, audio.relative_to(root), duration, text)
+                for utterances in chapters.values()
+                for utterance, audio, duration, text in utterances
+            ],
+        )
         # Long files: the longest chapters of distinct speakers, from their first utterance,
         # concatenated without added silence until the target length.
         ranked = sorted(
@@ -557,6 +566,7 @@ def score(args) -> None:
     summary = {}
     asr_sets = [
         "ls-clean-utt",
+        "ls-clean-all",
         "ls-other-utt",
         "ls-clean-long",
         "ls-other-long",
@@ -568,6 +578,11 @@ def score(args) -> None:
         "fleurs-ja",
         "fleurs-ko",
         "fleurs-yue",
+        "fleurs-en",
+        "fleurs-es",
+        "fleurs-it",
+        "fleurs-pt",
+        "fleurs-bn",
         "synthetic",
         "ls-dev-clean-utt",
         "ls-dev-other-utt",
