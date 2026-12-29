@@ -59,9 +59,9 @@ struct HostedRedirectTests {
             let error = await #expect(throws: (any Error).self) {
                 try await client.transcribeOneSecond()
             }
-            let failure = error.flatMap { failure(of: $0) }
-            #expect(failure?.statusCode == 307)
-            #expect(failure?.message?.contains(target) == true)
+            let details = error.flatMap { failure(of: $0) }
+            #expect(details?.statusCode == 307)
+            #expect(details?.message?.contains(target) == true)
             #expect(server.requests.count == 1)
         }
         #expect(other.requests.isEmpty)

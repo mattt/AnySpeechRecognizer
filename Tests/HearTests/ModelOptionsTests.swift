@@ -57,6 +57,21 @@ struct ModelOptionsTests {
         _ = try Transcribe.parse(["recording.wav", "--backend", "cohere", "--diarize"])
     }
 
+    /// `--request-timeout` reaches the model of a hosted backend, and no other backend takes it.
+    @Test func passesTheRequestTimeout() throws {
+        let timeout = ["--request-timeout", "900"]
+        let (openai, _) = try parse(["--backend", "openai", "--model", "m"] + timeout)
+        let openaiModel = try #require(openai.model() as? OpenAISpeechModel)
+        #expect(openaiModel.options.requestTimeout == .seconds(900))
+        let (gemini, _) = try parse(["--backend", "gemini"] + timeout)
+        let geminiModel = try #require(gemini.model() as? GeminiSpeechModel)
+        #expect(geminiModel.options.requestTimeout == .seconds(900))
+        #expect(throws: (any Error).self) { try parse(["--backend", "cohere"] + timeout) }
+        #expect(throws: (any Error).self) {
+            try parse(["--backend", "gemini", "--request-timeout", "0"])
+        }
+    }
+
     /// `--backend gemini` has a default model, and otherwise takes the options of `openai`.
     @Test func selectsGemini() throws {
         let (options, results) = try parse(["--backend", "gemini", "--live"])

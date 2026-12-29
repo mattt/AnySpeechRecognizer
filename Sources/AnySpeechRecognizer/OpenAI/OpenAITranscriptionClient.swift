@@ -55,6 +55,8 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
     let model: String
     let language: String?
     let options: OpenAISpeechModel.Options
+    /// How long a request waits for data, in seconds.
+    let timeout: TimeInterval
 
     /// Sends 16 kHz mono samples and returns their transcription.
     ///
@@ -118,7 +120,7 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
             contentType: "audio/wav",
             data: WAVEncoding.encode(samples, sampleRate: AudioSegmenter.sampleRate)
         )
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

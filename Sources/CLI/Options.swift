@@ -83,11 +83,26 @@ struct ModelOptions: ParsableArguments {
     )
     var wordTimes = false
 
+    @Option(
+        help: ArgumentHelp(
+            "How long a request to Gemini or an OpenAI-compatible server waits for data "
+                + "(default: 300).",
+            valueName: "seconds"
+        )
+    )
+    var requestTimeout: Int?
+
     func validate() throws {
-        if !backend.isHosted, baseURL != nil || modelName != nil || wordTimes {
+        if !backend.isHosted,
+            baseURL != nil || modelName != nil || wordTimes || requestTimeout != nil
+        {
             throw ValidationError(
-                "--base-url, --model, and --word-times apply only to --backend openai and gemini."
+                "--base-url, --model, --word-times, and --request-timeout "
+                    + "apply only to --backend openai and gemini."
             )
+        }
+        if let requestTimeout, !(1 ... 86_400).contains(requestTimeout) {
+            throw ValidationError("--request-timeout must be from 1 to 86400 seconds.")
         }
         switch backend {
         case .apple:
@@ -205,14 +220,16 @@ struct ModelOptions: ParsableArguments {
                 baseURL: baseURL.flatMap(URL.init(string:)) ?? OpenAISpeechModel.defaultBaseURL,
                 apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
                 model: modelName ?? "",
-                language: locale.map { Locale.Language(identifier: $0) }
+                language: locale.map { Locale.Language(identifier: $0) },
+                options: .init(requestTimeout: requestTimeout.map { .seconds($0) })
             )
         case .gemini:
             GeminiSpeechModel(
                 baseURL: baseURL.flatMap(URL.init(string:)) ?? GeminiSpeechModel.defaultBaseURL,
                 apiKey: ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? "",
                 model: modelName ?? Self.defaultGeminiModel,
-                language: locale.map { Locale.Language(identifier: $0) }
+                language: locale.map { Locale.Language(identifier: $0) },
+                options: .init(requestTimeout: requestTimeout.map { .seconds($0) })
             )
         }
     }

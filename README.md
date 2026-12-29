@@ -545,6 +545,13 @@ the model cuts live input only when more than 64 seconds of audio wait.
 Each request also takes time, and the model reads no more input
 until a request that analysis sends is answered,
 so a slow server can delay later results further.
+A request fails the session with `URLError.timedOut`
+when the server sends no data for five times the longest segment,
+which is 5 minutes with the default of 60 seconds, and never less than 60 seconds.
+`Options.requestTimeout` sets another time.
+Without it, a longer `timeoutIntervalForRequest` of the model's `session` applies,
+and a shorter one does not.
+The session's `timeoutIntervalForResource` still limits the whole request.
 `finalize(through:)` waits until the results of every segment through its time arrive,
 including a segment whose request is in flight.
 A cancelled finalization stops waiting, but the request continues,
@@ -622,7 +629,8 @@ The model asks for a `verbatim` transcript, and, with `.audioTimeRange`, for wor
 It does not ask for Google's speaker labels;
 use [`SpeakerDiarizer`](#speaker-diarization) to identify speakers.
 
-Segments, results, finalization, the handling of the key in errors,
+Segments, results, finalization, the time limit of a request,
+the handling of the key in errors,
 and the URL cache, which stores no request and no answer,
 are the same as for [`OpenAISpeechModel`](#openai-compatible-servers).
 These points are different:
@@ -630,8 +638,6 @@ These points are different:
 - `Options.maximumSegmentDuration` accepts 10 to 1,800 seconds, and the default is 60.
   Google limits the number of requests per minute and per day,
   and longer segments need fewer requests.
-  For long segments, pass a `session` whose `timeoutIntervalForRequest` is longer
-  than the default of 60 seconds.
 - Each word's time goes on the text at the byte indices that Google sends,
   whatever the word's spelling, so "ten" gives "10" a time.
   A word without usable indices is matched by its spelling,
@@ -1031,6 +1037,9 @@ and it takes `--locale`, `--word-times`, and `--live` as `--backend openai` does
 $ swift run hear transcribe recording.wav --backend gemini --locale en-US --word-times
 ```
 
+With `--backend openai` or `gemini`, `--request-timeout` sets how many seconds
+a request waits for a slow server, in place of the default of 300.
+
 `hear` keeps no URL cache on disk.
 When it starts, it deletes the one that versions 0.3.0 to 0.5.0 left,
 which can contain the API key and the audio,
@@ -1042,6 +1051,7 @@ in `~/Library/Caches` and in the directory that `getconf DARWIN_USER_CACHE_DIR` 
 
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
+
 `--live` reads the file in 100 ms blocks with volatile results,
 which `--backend openai` and `gemini` do not give for the transcript,
 and `--diarize` adds a Sortformer diarizer
