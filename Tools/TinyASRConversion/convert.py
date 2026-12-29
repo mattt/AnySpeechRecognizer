@@ -31,6 +31,7 @@ from coremltools.models.utils import _apply_graph_pass
 import pack as packs
 import runtime
 import tinyasr
+from zapformer import Zapformer
 from zipformer import Zipformer
 
 DEPLOYMENT_TARGET = ct.target.iOS18
@@ -39,9 +40,7 @@ MINIMUM_ELEMENTS = 1024
 
 
 def make_encoder(pack: packs.Pack, frames: int):
-    if pack.architecture != "zipformer":
-        raise SystemExit(f"error: the encoder architecture {pack.architecture} is not supported")
-    return Zipformer(pack, frames).eval()
+    return {"zipformer": Zipformer, "zapformer": Zapformer}[pack.architecture](pack, frames).eval()
 
 
 class ShippedWeights(AbstractGraphPass):
@@ -126,7 +125,8 @@ def export(pack: packs.Pack, frames: int, longest, weights: str) -> tuple[ct.mod
         ],
         outputs=[ct.TensorType(name="encoded", dtype=np.float16)],
         minimum_deployment_target=DEPLOYMENT_TARGET,
-        compute_precision=ct.precision.FLOAT16,
+        # A sum over a whole segment is not exact enough in float16.
+        compute_precision=ct.transform.FP16ComputePrecision(op_selector=lambda op: op.op_type != "cumsum"),
         skip_model_load=True,
     )
     if weights == "float16":

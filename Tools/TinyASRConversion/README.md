@@ -21,21 +21,23 @@ A pack stores its weights as INT4 codes in groups of 64, and as INT8 codes in th
 the decoder, and the embedding.
 TinyASR trained the model with this quantization,
 so the converter keeps the codes and the scales, and quantizes nothing again.
-`zipformer.py` computes the encoder in PyTorch without icefall or k2.
+The packs have two kinds of encoder, a Zipformer and a Zapformer.
+`zipformer.py` and `zapformer.py` compute them in PyTorch without icefall or k2,
+with the parts that they share in `modules.py`.
 
 ## Outputs
 
 `convert.py` writes one directory for each pack, `build/<pack>/`:
 
-| File | Contents | `en-es-it-pt` |
-| --- | --- | --- |
-| `AudioEncoder.mlmodelc` | The full-context audio encoder, with one function for each window | 36.5 MB |
-| `weights.safetensors` | The decoder, the joiner, the end-of-turn head, the language vectors, and Silero VAD | 6.4 MB |
-| `tinyasr_config.json` | The settings, the languages, and the tokens | < 0.1 MB |
-| `conversion.json` | The source, the tool versions, and the size and SHA-256 digest of every file | < 0.1 MB |
+| File | Contents | `en-es-it-pt` (Zipformer) | `bn` (Zapformer) |
+| --- | --- | --- | --- |
+| `AudioEncoder.mlmodelc` | The full-context audio encoder, with one function for each window | 36.5 MB | 41.9 MB |
+| `weights.safetensors` | The decoder, the joiner, the end-of-turn head, the language vectors, and Silero VAD | 6.4 MB | 3.4 MB |
+| `tinyasr_config.json` | The settings, the languages, and the tokens | < 0.1 MB | < 0.1 MB |
+| `conversion.json` | The source, the tool versions, and the size and SHA-256 digest of every file | < 0.1 MB | < 0.1 MB |
 
-The unpacked source of `en-es-it-pt` has 36.9 MB, without Silero VAD.
-The conversion has 42.9 MB.
+The unpacked source of `en-es-it-pt` has 36.9 MB, without Silero VAD, and the conversion has 42.9 MB.
+For `bn`, the sizes are 40.1 MB and 45.3 MB.
 The difference is the program text of the four windows, float16 constants, and Silero VAD.
 
 ### Tensor interface
@@ -100,19 +102,38 @@ with a small module that exposes these parts,
 and it can also print the words of whole recordings.
 The reference computes in float32 (`TINYASR_KERNEL=f32`).
 By default, the Rust runtime rounds activations to INT8,
-which changed the tokens or their frames in 11 of the 38 clips below.
+which changed the tokens or their frames in 11 of the 38 LibriSpeech clips below.
 
 ### Results
 
-These are the results for 38 LibriSpeech test-clean clips of about 2, 5, 10, and 20 seconds,
-each in every window that holds it, on an M4 Max with macOS 27.0.1.
+These are the results on an M4 Max with macOS 27.0.1.
+The clips of `en-es-it-pt` are 38 utterances of LibriSpeech test-clean of about 2, 5, 10, and 20 seconds,
+and 10 FLEURS test files in each of its four languages.
+Those of `bn` are 40 FLEURS test files.
+Each clip runs in every window that holds it.
 The error is the root mean square of the difference, relative to that of the reference.
 
 | Pack | Comparison | Runs | Mean error | Largest error | Same tokens |
 | --- | --- | --- | --- | --- | --- |
-| `en-es-it-pt` | PyTorch with Rust | 38 | | 0.009% | 38 |
-| `en-es-it-pt` | Core ML on the GPU with PyTorch | 122 | 0.19% | 0.89% | 120 |
-| `en-es-it-pt` | Core ML on the CPU with PyTorch | 122 | 0.88% | 2.25% | 122 |
+| `en-es-it-pt`, LibriSpeech | PyTorch with Rust | 38 | | 0.009% | 38 |
+| `en-es-it-pt`, LibriSpeech | Core ML on the GPU with PyTorch | 122 | 0.19% | 0.89% | 120 |
+| `en-es-it-pt`, LibriSpeech | Core ML on the CPU with PyTorch | 122 | 0.88% | 2.25% | 122 |
+| `en-es-it-pt`, FLEURS | PyTorch with Rust | 40 | | 0.011% | 40 |
+| `en-es-it-pt`, FLEURS | Core ML on the GPU with PyTorch | 89 | 0.14% | 0.37% | 89 |
+| `en-es-it-pt`, FLEURS | Core ML on the CPU with PyTorch | 89 | 0.83% | 2.49% | 84 |
+| `bn` | PyTorch with Rust | 40 | | 0.010% | 40 |
+| `bn` | Core ML on the GPU with PyTorch | 84 | 0.25% | 0.64% | 82 |
+| `bn` | Core ML on the CPU with PyTorch | 84 | 0.81% | 1.75% | 84 |
+
+## Test fixtures
+
+`fixtures.py` writes the reference values of the Swift tests:
+the features of a synthetic signal, and the token searches of small packs with random weights.
+It contains nothing from a TinyASR pack.
+
+```sh
+uv run python fixtures.py ../../Tests/AnySpeechRecognizerTests/TinyASR/TinyASRFixtures/reference.json
+```
 
 ## Findings
 
@@ -151,15 +172,36 @@ Other results of the comparison:
   Core AI stopped the process with frequent reshapes enabled,
   and took 1 to 2.7 s for each new length without them.
   Core ML failed at the 20-second clips, with enumerated shapes and with ranges.
-- Core ML's compute plan put all 2,065 operations of each window's function on the GPU.
-  Core AI does not report where it runs an operation.
+- Core AI does not report where it runs an operation.
 
 iOS devices, other Macs, power use, and other packs were not tested in this comparison.
 
+### Compute units
+
+`MLComputePlan` gives the same result for each of the four windows of a converted pack:
+
+| Units | `en-es-it-pt`, 2,065 operations | `bn`, 1,892 operations |
+| --- | --- | --- |
+| `cpuAndGPU` | All on the GPU | All on the GPU |
+| `cpuOnly` | All on the CPU | All on the CPU |
+| `all` | At most 2 on the Neural Engine, and the others on the GPU | At most 2 on the Neural Engine, and the others on the GPU |
+
+With `all`, the error and the tokens were as on the GPU, for both packs.
+With `cpuAndNeuralEngine`, the `bn` encoder loaded without an error but gave wrong output:
+the mean error of 8 clips was 27%, and 2 of them kept their tokens.
+`MLComputePlan` could not load it for these units.
+The `en-es-it-pt` encoder ran on the CPU after a load of 143 s.
+Thus the runtime uses the GPU by default and rejects `cpuAndNeuralEngine`.
+
+The converter keeps cumulative sums in float32, because the encoders use them for running means.
+
 ### Weights
 
-The shipped codes were as accurate in Core ML as float16 weights,
-and the float16 encoder was 3.5 times as large (112,240 KiB for one window).
+The shipped codes were as accurate in Core ML as the same weights in float16.
+For `en-es-it-pt`, the float16 encoder was 3.5 times as large (112,240 KiB for one window).
+For `bn`, the float16 conversion had 132.8 MB in place of 45.3 MB.
+On the clips above, its mean error was 0.25% on the GPU and 0.81% on the CPU, as with the shipped codes,
+and as many runs kept their tokens.
 Core ML's 4-bit palettes, made with k-means and without training, had an error of 23% on the CPU
 and unusable output on the GPU, so the shipped codes stay.
 
@@ -191,7 +233,7 @@ so package every published pack together.
 ## License and attribution
 
 The code in this directory is licensed under the Apache License, Version 2.0.
-`zipformer.py`, `transducer.py`, `features.py`, and `pack.py` follow TinyASR's Rust source,
+`modules.py`, `zipformer.py`, `zapformer.py`, `transducer.py`, `features.py`, and `pack.py` follow TinyASR's Rust source,
 which has the same license.
 TinyASR's Zipformer comes from [icefall](https://github.com/k2-fsa/icefall),
 which is also licensed under the Apache License, Version 2.0.
