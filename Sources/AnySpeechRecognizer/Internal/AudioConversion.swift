@@ -112,6 +112,30 @@ final class StreamConverter {
             && lhs.commonFormat == rhs.commonFormat && lhs.isInterleaved == rhs.isInterleaved
     }
 
+    /// A non-interleaved Float32 format with the sample rate of a source format.
+    /// A format with more than two channels needs a channel layout.
+    private static func floatFormat(for source: AVAudioFormat, channels: AVAudioChannelCount)
+        -> AVAudioFormat?
+    {
+        guard channels > 2 else {
+            return AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: source.sampleRate,
+                channels: channels,
+                interleaved: false
+            )
+        }
+        let discrete = kAudioChannelLayoutTag_DiscreteInOrder | channels
+        return (source.channelLayout ?? AVAudioChannelLayout(layoutTag: discrete)).map {
+            AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: source.sampleRate,
+                interleaved: false,
+                channelLayout: $0
+            )
+        }
+    }
+
     private func configure(for format: AVAudioFormat, start: CMTime) throws {
         guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
             format.sampleRate.rounded() == format.sampleRate
@@ -126,24 +150,14 @@ final class StreamConverter {
         if Self.matches(format, output) { return }
         let channels = output.channelCount == 1 ? 1 : format.channelCount
         guard
-            let mixed = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: format.sampleRate,
-                channels: channels,
-                interleaved: false
-            )
+            let mixed = Self.floatFormat(for: format, channels: channels)
         else {
             throw SpeechRecognitionError.invalidAudio("Cannot describe the intermediate format.")
         }
         intermediate = mixed
         if format.commonFormat != .pcmFormatFloat32 || format.isInterleaved {
             guard
-                let float = AVAudioFormat(
-                    commonFormat: .pcmFormatFloat32,
-                    sampleRate: format.sampleRate,
-                    channels: format.channelCount,
-                    interleaved: false
-                ),
+                let float = Self.floatFormat(for: format, channels: format.channelCount),
                 let converter = AVAudioConverter(from: format, to: float)
             else {
                 throw SpeechRecognitionError.invalidAudio(

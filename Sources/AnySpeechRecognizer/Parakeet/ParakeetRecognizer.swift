@@ -380,13 +380,19 @@ final class ParakeetRecognizer {
                     margin: configuration.boundaryMarginFrames
                 )
             } else if let target, target > committedFrame {
+                let frames = forcedCommitWindow?.frames ?? windowFrames
+                let start = windowStart(availableFrames: availableFrames, frames: frames)
+                // A regular window that starts at a late quiet frame waits for more audio than
+                // this window holds. When the window ends before the target, it keeps its right
+                // context, as a regular window does, and another window commits the rest.
+                let partial = start + frames - configuration.rightContextFrames
+                let reachesTarget =
+                    start + frames >= target
+                    || partial - configuration.boundaryMarginFrames <= committedFrame
                 result = try runWindow(
-                    start: windowStart(
-                        availableFrames: availableFrames,
-                        frames: forcedCommitWindow?.frames ?? windowFrames
-                    ),
-                    commit: target,
-                    margin: 0,
+                    start: start,
+                    commit: reachesTarget ? target : partial,
+                    margin: reachesTarget ? 0 : configuration.boundaryMarginFrames,
                     forced: forcedCommitWindow != nil
                 )
             } else {
