@@ -20,6 +20,8 @@ struct TinyASRModelTests {
         ("uz", "uz", "uz-Latn"), ("uz-Latn", "uz", "uz-Latn"), ("uz-Cyrl", "uz", "uz-Cyrl"),
         ("zh", "zh", "zh-Hans"), ("zh-Hans", "zh", "zh-Hans"), ("zh-Hant", "zh", "zh-Hant"),
         ("zh-TW", "zh", "zh-Hant"), ("yue", "yue", "yue"), ("yue-HK", "yue", "yue"),
+        ("zh-yue", "yue", "yue"), ("zh-yue-HK", "yue", "yue"), ("zh-HK", "zh", "zh-Hant"),
+        ("zh-Hant-HK", "zh", "zh-Hant"), ("zh-Hans-HK", "zh", "zh-Hans"),
         ("ar", "ar", "ar"), ("ar-EG", "ar", "ar-EG"), ("arz", "ar", "ar-EG"),
         ("ar-LB", "ar", "ar-Levantine"), ("ar-SA", "ar", "ar-Gulf"), ("ar-IQ", "ar", "ar-IQ"),
         ("ar-MA", "ar", "ar-MA"), ("ar-SO", "ar", "ar"),
@@ -66,7 +68,7 @@ struct TinyASRModelTests {
         #expect(found.count == table.count)
     }
 
-    @Test func describesTheModel() async {
+    @Test func describesTheModel() async throws {
         let model = TinyASRSpeechModel(language: .init(identifier: "uz-Cyrl"))
         #expect(model.assets == .builtIn)
         #expect(model.encoderComputeUnits == .cpuAndGPU)
@@ -75,6 +77,12 @@ struct TinyASRModelTests {
         let diagnostics = await model.diagnostics()
         #expect(diagnostics.requestedLocale == "uz-Cyrl")
         #expect(diagnostics.effectiveLocale == "uz-Cyrl")
+        // The locale selects the same language again, also when the pack has another code for it.
+        for language in TinyASRSpeechModel.supportedLanguages {
+            let model = TinyASRSpeechModel(language: language)
+            let locale = try #require(await model.diagnostics().effectiveLocale)
+            #expect(TinyASRLanguage(.init(identifier: locale)) == model.packLanguage)
+        }
         #expect(diagnostics.computeConfiguration.hasPrefix("encoder cpuAndGPU;"))
         #expect(model.capabilities.languageControl)
         #expect(model.capabilities.liveInput)

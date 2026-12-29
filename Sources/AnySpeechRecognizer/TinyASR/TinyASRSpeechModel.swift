@@ -217,7 +217,7 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
         let settings = [
             "encoder \(encoderComputeUnits.name)",
             "beam search of width \(TinyASRRecognizer.defaultBeamWidth)",
-            packLanguage.map { "language \($0.code) of the pack \($0.pack)" } ?? "unsupported language",
+            packLanguage.map { "pack \($0.pack)" } ?? "unsupported language",
         ]
         return .init(
             provider: "AnySpeechRecognizer TinyASR",
@@ -227,7 +227,7 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
             modelRevision: builtIn ? manifest?.revision : nil,
             computeConfiguration: settings.joined(separator: "; "),
             requestedLocale: language.minimalIdentifier,
-            effectiveLocale: packLanguage?.code,
+            effectiveLocale: packLanguage?.identifier,
             capabilities: capabilities
         )
     }
@@ -319,7 +319,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             else {
                 throw SpeechRecognitionError.unsupportedLanguage(
                     "The TinyASR pack \(configuration.pack) in \(directory.path) does not have the "
-                        + "language \(language.code)."
+                        + "language \(language.identifier)."
                 )
             }
             let encoder = try reportingBackendFailures {

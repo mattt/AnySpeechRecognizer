@@ -101,7 +101,7 @@ struct TinyASRLanguage: Sendable, Hashable {
     /// Foundation gives a language its usual script, so that `zh-TW` has the script `Hant`,
     /// and `uz` the script `Latn`.
     init?(_ language: Locale.Language) {
-        guard let base = language.languageCode?.identifier else { return nil }
+        guard let base = Self.base(of: language) else { return nil }
         let script = Self.script(of: language)
         let code: String
         if let scripts = Self.codesByScript[base] {
@@ -118,6 +118,16 @@ struct TinyASRLanguage: Sendable, Hashable {
         self.init(pack: pack, code: code)
     }
 
+    /// The language's code, in which `zh-yue` is `yue`.
+    ///
+    /// Foundation reads the second part of such an identifier as a region, and resolves the language
+    /// only in the minimal identifier. That identifier can omit the script and the region, so it gives
+    /// the code only.
+    private static func base(of language: Locale.Language) -> String? {
+        Locale.Language(identifier: language.minimalIdentifier).languageCode?.identifier
+            ?? language.languageCode?.identifier
+    }
+
     /// The script of a language, in which Nastaliq, which Foundation gives Urdu, is Arabic.
     private static func script(of language: Locale.Language) -> String? {
         let script = language.script?.identifier
@@ -125,7 +135,12 @@ struct TinyASRLanguage: Sendable, Hashable {
     }
 
     /// The identifiers of the languages and variants that `init(_:)` finds, in order.
-    static let identifiers: [String] = packs.flatMap(\.codes).map { code in
+    static let identifiers: [String] = packs.flatMap(\.codes).map(identifier(ofCode:)).sorted()
+
+    /// The identifier that selects the language, which can differ from the code in the pack.
+    var identifier: String { Self.identifier(ofCode: code) }
+
+    private static func identifier(ofCode code: String) -> String {
         switch code {
         case "ar-Levantine": "ar-SY"
         case "ar-Gulf": "ar-SA"
@@ -137,5 +152,5 @@ struct TinyASRLanguage: Sendable, Hashable {
         case "sr_latn": "sr-Latn"
         default: code
         }
-    }.sorted()
+    }
 }
