@@ -13,6 +13,7 @@ struct TinyASRExecutorTests {
 
     final class Received: Sendable {
         let results = Mutex<[SpeechRecognitionResult]>([])
+        let volatileRanges = Mutex<[CMTimeRange?]>([])
         var all: [SpeechRecognitionResult] { results.withLock { $0 } }
         var texts: [String] { all.map { String($0.text.characters) } }
         var sink: SpeechRecognitionResultSink {
@@ -21,7 +22,7 @@ struct TinyASRExecutorTests {
                     try validateTiming(in: result.text, range: result.range)
                     self.results.withLock { $0.append(result) }
                 },
-                volatile: { _ in Issue.record("TinyASR reported a volatile range.") }
+                volatile: { range in self.volatileRanges.withLock { $0.append(range) } }
             )
         }
     }
@@ -96,6 +97,7 @@ struct TinyASRExecutorTests {
             ]
         )
         #expect(received.texts == ["One two.", " Three end."])
+        #expect(received.volatileRanges.withLock { $0.isEmpty })
         #expect(
             received.all.allSatisfy { $0.isFinal && $0.resultsFinalizationTime == $0.range.end }
         )
@@ -106,6 +108,37 @@ struct TinyASRExecutorTests {
             #expect(word.range.start.seconds >= start)
             #expect(word.range.end.seconds <= start + 0.68)
         }
+    }
+
+    /// Volatile results precede each final result, start after the last one, and do not change it.
+    @Test func publishesVolatileResults() async throws {
+        let samples = T.speech([(0.5, 0), (0.1, 1), (1, 2), (0.1, 3)], tail: 1.6)
+        let buffers = try stride(from: 0, to: samples.count, by: 1_600).map {
+            try Self.buffer(
+                samples[$0 ..< min($0 + 1_600, samples.count)],
+                start: 2 + Double($0) / 16_000
+            )
+        }
+        let executor = TinyASRExecutor(model: Self.model)
+        try await executor.use(T.networks(), reportsVolatileResults: true)
+        let received = try await run(executor, buffers)
+        let results = received.all
+        #expect(results.filter(\.isFinal).map { String($0.text.characters) } == ["One two.", " Three end."])
+        #expect(results.first?.isFinal == false && results.last?.isFinal == true)
+        #expect(received.texts.contains("One"))
+        #expect(received.texts.contains(" Three"))
+        var finalized = CMTime(seconds: 2, preferredTimescale: 16_000)
+        for result in results {
+            #expect(result.range.start >= finalized)
+            if result.isFinal {
+                finalized = result.range.end
+            } else {
+                #expect(result.resultsFinalizationTime == finalized)
+                #expect(!timedWords(result.text).isEmpty)
+            }
+        }
+        let ranges = received.volatileRanges.withLock { $0 }
+        #expect(ranges == results.map { $0.isFinal ? nil : $0.range })
     }
 
     @Test func omitsTimesUnlessRequested() async throws {
@@ -254,6 +287,14 @@ struct CoreMLTinyASREncoderTests {
         // One more feature frame makes no frame.
         #expect(try encoder.encode([Float](repeating: 0, count: (2 * 256 + 8) * 80)) == [256])
         #expect(throws: SpeechRecognitionError.self) { try encoder.encode(features(frames: 1_089)) }
+    }
+
+    @Test func loadsEveryWindowForLiveInput() throws {
+        let log = Log()
+        let encoder = encoder(log)
+        try encoder.loadWindows()
+        #expect(try encoder.encode(features(frames: 300)) == [300])
+        #expect(log.loads == ["cpuAndGPU 256", "cpuAndGPU 512", "cpuAndGPU 1088"])
     }
 
     /// While the GPU fails, each piece runs on the CPU after the GPU has failed again.

@@ -44,7 +44,9 @@ struct ModelOptionsTests {
 
     /// `prepare` loads what `transcribe` needs, such as Cohere Transcribe's word aligner,
     /// which only a request for word times loads.
-    @Test(arguments: [["cohere"], ["qwen"], ["parakeet", "--live"]])
+    @Test(arguments: [
+        ["cohere"], ["qwen"], ["parakeet", "--live"], ["tinyasr", "--locale", "it", "--live"],
+    ])
     func preparesTheRequestThatTranscribeAnalyzes(arguments: [String]) throws {
         let prepare = try Prepare.parse(["--backend"] + arguments)
         let model = prepare.model.model()

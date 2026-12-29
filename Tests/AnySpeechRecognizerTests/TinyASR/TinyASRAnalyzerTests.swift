@@ -41,9 +41,14 @@ struct TinyASRAnalyzer {
 
     func transcribe(
         _ model: TinyASRSpeechModel,
-        _ options: Set<SpeechTranscriber.ResultAttributeOption> = []
+        _ options: Set<SpeechTranscriber.ResultAttributeOption> = [],
+        reporting: Set<SpeechTranscriber.ReportingOption> = []
     ) async throws -> [SpeechTranscriber.Result] {
-        let transcriber = SpeechTranscriber(model: model, attributeOptions: options)
+        let transcriber = SpeechTranscriber(
+            model: model,
+            reportingOptions: reporting,
+            attributeOptions: options
+        )
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         async let results = collect(transcriber)
         let file = try AVAudioFile(forReading: audio)
@@ -68,6 +73,14 @@ struct TinyASRAnalyzer {
             #expect(times.allSatisfy { value.range.start <= $0.start && $0.end <= value.range.end })
             #expect(zip(times, times.dropFirst()).allSatisfy { $0.end <= $1.start })
         }
+    }
+
+    /// Volatile results do not change the final ones.
+    @Test func publishesVolatileResults() async throws {
+        let final = try await transcribe(model(), [.audioTimeRange])
+        let all = try await transcribe(model(), [.audioTimeRange], reporting: [.volatileResults])
+        #expect(all.contains { !$0.isFinal })
+        #expect(all.filter(\.isFinal).map(\.text) == final.map(\.text))
     }
 
     /// Without the attribute option, results have the same text and no times.

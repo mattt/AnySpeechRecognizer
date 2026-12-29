@@ -42,6 +42,47 @@ struct TinyASRRecognizerTests {
         }
     }
 
+    /// Reading the open piece shows its words as they arrive, and does not change the segments.
+    @Test(arguments: [true, false]) func readsTheOpenPiece(endsTurns: Bool) throws {
+        let samples = T.speech([(0.5, 0), (0.1, 1), (0.8, 2), (4, 0), (0.1, 3)], tail: 1)
+        let recognizer = TinyASRRecognizer(networks: try T.networks(endsTurns: endsTurns))
+        var segments: [TinyASRRecognizer.Segment] = []
+        var open: [String] = []
+        for start in stride(from: 0, to: samples.count, by: 1_600) {
+            recognizer.append(samples[start ..< min(start + 1_600, samples.count)])
+            while let segment = try recognizer.next() { segments.append(segment) }
+            guard let segment = try recognizer.openSegment() else { continue }
+            #expect(segment.samples.lowerBound >= segments.last?.samples.upperBound ?? 0)
+            #expect(segment.samples.upperBound <= recognizer.sampleCount)
+            open += texts([segment])
+            #expect(try recognizer.openSegment() == nil)
+        }
+        recognizer.finish()
+        #expect(try recognizer.openSegment() == nil)
+        while let segment = try recognizer.next() { segments.append(segment) }
+        #expect(try segments == self.segments(samples, T.networks(endsTurns: endsTurns)))
+        #expect(open.starts(with: ["One"]) && open.contains("One two"))
+        #expect(open.contains(endsTurns ? "Three" : "One two three"))
+    }
+
+    /// The open piece is not decoded for silence, for the start of a sound, or for little new audio.
+    @Test func decodesTheOpenPieceOnlyForNewSpeech() throws {
+        let encoder = FakeTinyASREncoder()
+        let recognizer = TinyASRRecognizer(networks: try T.networks(encoder, endsTurns: nil))
+        recognizer.append(T.speech([], tail: 2))
+        #expect(try recognizer.next() == nil)
+        #expect(try recognizer.openSegment() == nil)
+        let tone = T.tone(T.words[0].frequency, count: 16_000)
+        recognizer.append(tone[..<1_920])
+        #expect(try recognizer.openSegment() == nil)
+        #expect(encoder.calls.isEmpty)
+        recognizer.append(tone[1_920 ..< 9_600])
+        #expect(try recognizer.openSegment() != nil)
+        recognizer.append(tone[9_600 ..< 12_800])
+        #expect(try recognizer.openSegment() == nil)
+        #expect(encoder.calls.count == 1)
+    }
+
     /// Without the head's agreement, a pause does not end a piece, but 3 seconds of silence do.
     @Test(arguments: [false, nil] as [Bool?])
     func endsAPieceAfterSilence(endsTurns: Bool?) throws {

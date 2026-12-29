@@ -77,6 +77,8 @@ struct TinyASRModelTests {
         #expect(diagnostics.effectiveLocale == "uz-Cyrl")
         #expect(diagnostics.computeConfiguration.hasPrefix("encoder cpuAndGPU;"))
         #expect(model.capabilities.languageControl)
+        #expect(model.capabilities.liveInput)
+        #expect(model.capabilities.transcription?.reportingOptions == [.volatileResults])
         #expect(model.capabilities.transcription?.attributeOptions == [.audioTimeRange])
     }
 

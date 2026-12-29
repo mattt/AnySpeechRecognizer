@@ -5,7 +5,7 @@ import Foundation
 import Speech
 
 /// A TinyASR language pack run by the package's own runtime on Core ML,
-/// for file transcription with word times.
+/// for file and live input, volatile results, and word times.
 ///
 /// TinyASR has small models for many languages, in packs of one to seven languages.
 /// The caller names the language, which selects the pack; the model does not identify it.
@@ -18,7 +18,10 @@ import Speech
 /// Audio without speech gives no result.
 /// The attribute option `audioTimeRange` adds the time of each word, or in Chinese and Korean, of each
 /// character.
-/// The model does not support volatile or fast results, confidence, alternatives, contextual strings,
+/// With the reporting option `volatileResults`, the model also publishes the words so far of the piece
+/// that has not ended, and replaces them about every third of a second. The final results are the same
+/// with and without this option.
+/// The model does not support fast results, confidence, alternatives, contextual strings,
 /// or dictation; requests for them fail before the model processes audio.
 ///
 /// No conversion is published yet, so ``Assets/builtIn`` has no files to install.
@@ -80,8 +83,11 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
     }
 
     public let capabilities = SpeechRecognitionCapabilities(
-        transcription: .init(reportingOptions: [], attributeOptions: [.audioTimeRange]),
-        liveInput: false,
+        transcription: .init(
+            reportingOptions: [.volatileResults],
+            attributeOptions: [.audioTimeRange]
+        ),
+        liveInput: true,
         languageControl: true
     )
 
@@ -228,7 +234,7 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
 }
 
 /// Runs the recognizers of one module: feeds them input, and publishes one final result for each
-/// piece of audio that has words.
+/// piece of audio that has words, and volatile results before it if the module requests them.
 actor TinyASRExecutor: SpeechRecognitionExecutor {
     /// Audio without a gap, and its recognizer.
     ///
@@ -244,13 +250,16 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
     let model: TinyASRSpeechModel
     private var networks: TinyASRRecognizer.Networks?
     private var timesWords = false
+    private var reportsVolatileResults = false
     private var runs: [Run] = []
     private var results: SpeechRecognitionResultSink?
     /// The end of the latest appended buffer.
     private(set) var inputEnd: CMTime?
     /// Whether the audio before the first run ended a sentence.
     private var endedSentence = true
-    /// The last character of the latest published text, for spacing between results.
+    /// The end of the latest final result.
+    private var finalized: CMTime?
+    /// The last character of the latest final text, for spacing between results.
     private var lastCharacter: Character?
     /// The emission of the latest result; see `ParakeetExecutor.emission`.
     private var emission: Task<Void, any Error>?
@@ -312,6 +321,9 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
                     computeUnits: computeUnits
                 )
             }
+            if request.includesVolatileResults {
+                try reportingBackendFailures { try encoder.loadWindows() }
+            }
             return try UncheckedNetworks(
                 value: .init(
                     encoder: encoder,
@@ -323,13 +335,22 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
         }.value
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
-        use(loaded.value, timesWords: options.attributeOptions.contains(.audioTimeRange))
+        use(
+            loaded.value,
+            timesWords: options.attributeOptions.contains(.audioTimeRange),
+            reportsVolatileResults: request.includesVolatileResults
+        )
     }
 
     /// Serves loaded networks. Tests call this method directly with a fake encoder.
-    func use(_ networks: sending TinyASRRecognizer.Networks, timesWords: Bool = true) {
+    func use(
+        _ networks: sending TinyASRRecognizer.Networks,
+        timesWords: Bool = true,
+        reportsVolatileResults: Bool = false
+    ) {
         self.networks = networks
         self.timesWords = timesWords
+        self.reportsVolatileResults = reportsVolatileResults
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
@@ -391,7 +412,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
         try await transcribe()
     }
 
-    /// Publishes the pieces that are complete.
+    /// Publishes the pieces that are complete, and then the words so far of the piece that is not.
     ///
     /// Decoding is synchronous, and a recognizer changes its state only when a piece succeeds.
     /// So after a failed or cancelled decoding, a later call decodes the same audio again.
@@ -401,7 +422,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
         while let run = runs.first {
             guard !cancelled else { throw CancellationError() }
             if let segment = try reportingBackendFailures({ try run.recognizer.next() }) {
-                try await publish(segment, origin: run.origin)
+                try await publish(segment, origin: run.origin, isFinal: true)
             } else if run.recognizer.isFinished {
                 runs.removeFirst()
                 if let next = runs.first, next.continues {
@@ -409,12 +430,21 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
                 }
                 endedSentence = run.recognizer.endedSentence
             } else {
+                if reportsVolatileResults,
+                    let segment = try reportingBackendFailures({ try run.recognizer.openSegment() })
+                {
+                    try await publish(segment, origin: run.origin, isFinal: false)
+                }
                 return
             }
         }
     }
 
-    private func publish(_ segment: TinyASRRecognizer.Segment, origin: CMTime) async throws {
+    private func publish(
+        _ segment: TinyASRRecognizer.Segment,
+        origin: CMTime,
+        isFinal: Bool
+    ) async throws {
         guard let results, let first = segment.words.first?.text.first else { return }
         var text = ""
         if let lastCharacter, segment.words[0].joinsPrevious == false,
@@ -430,7 +460,6 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             ranges.append(start ..< text.utf8.count)
         }
         let joined = text
-        lastCharacter = joined.last
         func time(_ sample: Int) -> CMTime { origin + SegmentedAudio.time(sample) }
         func index(_ offset: Int) -> String.Index {
             joined.utf8.index(joined.startIndex, offsetBy: offset)
@@ -450,15 +479,21 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             start: time(segment.samples.lowerBound),
             end: time(segment.samples.upperBound)
         )
+        if isFinal {
+            lastCharacter = joined.last
+            finalized = range.end
+        }
         let result = SpeechRecognitionResult(
             text: TimedText.attributed(joined, words: words),
             range: range,
-            resultsFinalizationTime: range.end
+            resultsFinalizationTime: isFinal ? range.end : finalized ?? origin
         )
+        let reportsVolatileResults = reportsVolatileResults
         let previous = emission
         let task = Task {
             _ = await previous?.result
             try await results.emit(result)
+            if reportsVolatileResults { results.setVolatileRange(isFinal ? nil : range) }
         }
         emission = task
         try await withTaskCancellationHandler {

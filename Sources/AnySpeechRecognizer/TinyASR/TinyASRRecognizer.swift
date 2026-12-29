@@ -12,7 +12,10 @@ import Foundation
 /// divided into buffers. A piece starts at most 1 second before its first speech, but the reference
 /// drops the silence that it has received, up to the end of a buffer.
 ///
-/// Append samples, and call ``next()`` until it returns `nil`. One owner uses an instance at a time.
+/// Append samples, and call ``next()`` until it returns `nil`. For live input, ``openSegment()`` then gives
+/// the words so far of the piece that has not ended. It decodes the piece again as the audio grows, as
+/// the reference's `src/session.rs` does, and it does not change what ``next()`` returns.
+/// One owner uses an instance at a time.
 final class TinyASRRecognizer {
     /// The parts of a pack that recognizers of one language share.
     struct Networks {
@@ -83,6 +86,11 @@ final class TinyASRRecognizer {
     private static let leadingSilence = framesPerSecond
     /// The fewest feature frames that the encoder accepts.
     private static let minimumFeatureFrames = 16
+    /// The least new audio after which the open piece is decoded again.
+    private static let refresh = 8
+    /// The speech that the open piece waits for when a sound begins,
+    /// because the model guesses whole words from less.
+    private static let onset = 5
 
     private let networks: Networks
     private let features = TinyASRFeatures()
@@ -109,6 +117,10 @@ final class TinyASRRecognizer {
     private var lastEnd = 0.0
     /// The end of the last segment, in samples.
     private var segmentEnd = 0
+    /// The frame up to which the open piece has been decoded.
+    private var openEnd = 0
+    /// The new frames that the open piece waits for, so that decoding it takes a third of the time at most.
+    private var openInterval = 0
     /// The number of samples in the audio, without the silence that fills its last frame.
     private(set) var sampleCount = 0
 
@@ -167,6 +179,35 @@ final class TinyASRRecognizer {
         }
     }
 
+    /// The words so far of the piece that has not ended, or `nil` if there are none
+    /// or if no new audio needs a decoding yet.
+    ///
+    /// Call this method after ``next()`` returns `nil`. Later calls and ``next()`` can change the words.
+    func openSegment() throws -> Segment? {
+        let count = frameCount
+        guard !isFinished, count - max(openEnd, pieceStart) >= max(Self.refresh, openInterval) else {
+            return nil
+        }
+        hear(to: count)
+        let recent = (count - Self.onset ..< count).map { isSpeech($0) == true }
+        guard let first = firstSpeech(from: pieceStart),
+            (max(openEnd, first) ..< count).contains(where: { isSpeech($0) == true }),
+            recent.last == false || recent.allSatisfy({ $0 })
+        else { return nil }
+        let clock = ContinuousClock()
+        let began = clock.now
+        let start = max(pieceStart - context, baseFrame, context == 0 ? first - Self.leadingSilence : 0)
+        guard let encoding = try encode(from: start, to: count, addsTail: true) else { return nil }
+        var words = try words(encoding)
+        openEnd = count
+        let seconds = (clock.now - began) / .seconds(1)
+        openInterval = Int((2 * seconds * Double(Self.framesPerSecond)).rounded(.up))
+        guard !words.isEmpty else { return nil }
+        if endedSentence { words[0].text = TinyASRText.capitalized(words[0].text) }
+        let segment = timed(TinyASRText.balancingQuotes(words)).segment
+        return segment.samples.isEmpty ? nil : segment
+    }
+
     // MARK: Pieces
 
     private enum Piece {
@@ -216,15 +257,7 @@ final class TinyASRRecognizer {
             encoding = try encode(from: max(pieceStart - context, baseFrame), to: end, addsTail: true)
         }
         var words: [TinyASRText.Word] = []
-        if let encoding {
-            // The words of the context are not repeated.
-            let start = Double(pieceStart) * TinyASRText.frameDuration - 0.02
-            words = TinyASRText.words(
-                try networks.transducer.search(encoding.values, beamWidth: networks.beamWidth),
-                vocabulary: networks.configuration.tokens,
-                frames: encoding.frames
-            ).filter { $0.start >= start }
-        }
+        if let encoding { words = try self.words(encoding) }
         if let heardUntil, let last = words.indices.last {
             // The model wrote the last word early, because its audio stops in the pause.
             words[last].soundEnd = max(
@@ -267,6 +300,7 @@ final class TinyASRRecognizer {
         }
         defer {
             pieceStart = max(next, pieceStart + 1)
+            openEnd = pieceStart
             context = nextContext
             askedFrame = 0
             discardOldAudio()
@@ -274,7 +308,20 @@ final class TinyASRRecognizer {
         guard let last = words.last else { return .silent }
         if endedSentence { words[0].text = TinyASRText.capitalized(words[0].text) }
         endedSentence = TinyASRText.endsSentence(last.text, language)
-        return .segment(segment(TinyASRText.balancingQuotes(words)))
+        let (segment, wordsEnd) = timed(TinyASRText.balancingQuotes(words))
+        lastEnd = wordsEnd
+        segmentEnd = segment.samples.upperBound
+        return .segment(segment)
+    }
+
+    /// The words of an encoded piece, without those of its context.
+    private func words(_ encoding: Encoding) throws -> [TinyASRText.Word] {
+        let start = Double(pieceStart) * TinyASRText.frameDuration - 0.02
+        return TinyASRText.words(
+            try networks.transducer.search(encoding.values, beamWidth: networks.beamWidth),
+            vocabulary: networks.configuration.tokens,
+            frames: encoding.frames
+        ).filter { $0.start >= start }
     }
 
     /// Finds the end of the piece whose first speech is at a frame, or returns `nil` if that needs more audio.
@@ -337,15 +384,15 @@ final class TinyASRRecognizer {
         return longest
     }
 
-    private func segment(_ words: [TinyASRText.Word]) -> Segment {
+    /// The segment of a piece's words, and the end of its last word in seconds.
+    private func timed(_ words: [TinyASRText.Word]) -> (segment: Segment, end: Double) {
         let units = TinyASRText.units(of: words, language)
         let times = TinyASRText.times(of: units, after: lastEnd, isSpeech: isSpeech)
-        lastEnd = times.last?.upperBound ?? lastEnd
+        let end = times.last?.upperBound ?? lastEnd
         func sample(_ time: Double) -> Int { Int((time * Double(Self.sampleRate)).rounded()) }
         // A word can start a little before its piece, because the piece before ends between words.
         let first = min(times.first.map { sample($0.lowerBound) } ?? 0, pieceStart * Self.frameLength)
-        let range = max(first, segmentEnd) ..< max(first, segmentEnd, min(sample(lastEnd), sampleCount))
-        segmentEnd = range.upperBound
+        let range = max(first, segmentEnd) ..< max(first, segmentEnd, min(sample(end), sampleCount))
         let output = zip(units, times).map { unit, time in
             var unit = unit
             unit.text = TinyASRText.showingQuotes(unit.text, language)
@@ -355,7 +402,7 @@ final class TinyASRRecognizer {
                 joinsPrevious: unit.joinsPrevious
             )
         }
-        return Segment(words: output, samples: range)
+        return (Segment(words: output, samples: range), end)
     }
 
     // MARK: Encoding

@@ -8,7 +8,7 @@ import Foundation
 /// Each piece of audio runs in the shortest window that holds its frames. A mask hides the padding,
 /// so that in exact arithmetic the window does not change the result.
 ///
-/// The encoder loads a window when a piece first needs it. When a prediction fails on compute units
+/// The encoder loads a window when a piece first needs it, unless ``loadWindows()`` loads all of them. When a prediction fails on compute units
 /// that include the GPU or the Neural Engine, the encoder runs that piece on the CPU, and the next
 /// piece tries the selected compute units again. An iOS app loses the GPU in the background, for example.
 ///
@@ -93,6 +93,11 @@ final class CoreMLTinyASREncoder: TinyASREncoder {
                 throw error
             }
         }
+    }
+
+    /// Loads every window, so that no piece waits for its window.
+    func loadWindows() throws {
+        for frames in windows { _ = try window(frames) }
     }
 
     private func window(_ frames: Int) throws -> any Window {
