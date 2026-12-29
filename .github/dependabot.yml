@@ -13,6 +13,7 @@ updates:
       - "/Tools/QwenConversion"
       - "/Tools/SortformerConversion"
       - "/Tools/SortformerConversion/v2.1"
+      - "/Tools/TinyASRConversion"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
