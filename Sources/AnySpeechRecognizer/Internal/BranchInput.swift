@@ -59,6 +59,8 @@ final class BranchInput: @unchecked Sendable {
     /// Records that a module change is removing the branch's module,
     /// which ends the branch while an input operation can still send to it.
     func markRemoved() { records.withLock { $0.isRemoved = true } }
+    /// Whether a module change is removing the branch's module.
+    var isRemoved: Bool { records.withLock { $0.isRemoved } }
 
     /// Performs work on the branch, which the removal of its module can end.
     ///
@@ -75,7 +77,7 @@ final class BranchInput: @unchecked Sendable {
             // Apple-backed modules share a branch, which stays open without them.
             try Task.checkCancellation()
             return false
-        } catch is CancellationError where records.withLock({ $0.isRemoved }) {
+        } catch is CancellationError where isRemoved {
             try Task.checkCancellation()
             return false
         }

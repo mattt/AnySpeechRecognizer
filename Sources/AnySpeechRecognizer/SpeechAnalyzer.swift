@@ -107,6 +107,11 @@ public final actor SpeechAnalyzer {
     /// The module changes that have not ended, by the order of their calls.
     /// Cleanup cancels them: the last change alone does not cancel the changes before it.
     private var pendingModuleChanges: [Int: Task<Void, any Error>] = [:]
+    /// The work of a module change on the modules that it removes,
+    /// which ``finalizeAndFinish(through:)`` waits for.
+    private var removal: Task<Void, any Error>?
+    /// The number of times that a finish has started to wait for a removal, for tests.
+    private(set) var removalWaitCount = 0
     /// The number of module changes that callers have requested, for tests.
     private(set) var moduleChangeCount = 0
     /// The number of module changes that have started to wait for the first preparation,
@@ -1001,6 +1006,7 @@ public final actor SpeechAnalyzer {
     /// The finish can interrupt an input operation that is still reading input.
     /// That operation then throws `CancellationError`, although the session finishes
     /// without an error. A module can read audio after the time before the session finishes.
+    /// If a module change is removing a module, the finish waits for its final results.
     /// - Parameter time: The inclusive source time.
     /// - Throws: ``SpeechRecognitionError``, the error of Apple's Speech framework
     ///   or of a custom model, or `CancellationError`.
@@ -1021,6 +1027,14 @@ public final actor SpeechAnalyzer {
             // all results itself, so the call has the result of that finish.
             guard automaticFinish != nil, failure == nil, state != .cancelled, !Task.isCancelled
             else { throw error }
+        }
+        // A change that is removing a module finalizes the input that the module has read.
+        // An error of the removal ends the session, and the finish below throws it.
+        // A cancelled caller also goes on to that finish, which cancels the session.
+        // If another finish is running, this call does not finish the session, so it does not wait.
+        while !finishing, let removal {
+            removalWaitCount += 1
+            do { try await CancellableWait.value(of: removal) } catch { break }
         }
         try await finish(after: time)
     }
@@ -1134,9 +1148,8 @@ public final actor SpeechAnalyzer {
                         }
                         // A change removed every module, so none reached the time.
                         guard completed || time == nil else { throw CancellationError() }
-                        for slot in slots {
-                            guard let engine = slot.engine as? NativeEngine else { continue }
-                            await engine.close(slot.input.branch, run: slot.run)
+                        for slot in slots where slot.engine is NativeEngine {
+                            await slot.engine.close(slot.input.branch, run: slot.run)
                         }
                     } catch {
                         throw await self?.fail(error) ?? error
@@ -1165,6 +1178,9 @@ public final actor SpeechAnalyzer {
             state = .finished
             // A module change can add modules after the finish took its slots above.
             for slot in self.slots { slot.input.branch.finish() }
+            // A change that is removing a module ends here, and so does that module.
+            let removed = removedSlots
+            removal?.cancel()
             for binding in bindings { binding.finish(nil, false) }
             engineRanges.removeAll()
             reportVolatileRange()
@@ -1174,6 +1190,9 @@ public final actor SpeechAnalyzer {
             Task.detached {
                 await withTaskGroup(of: Void.self) { group in
                     for engine in preparing { group.addTask { await engine.cancel(error: nil) } }
+                    for slot in removed {
+                        group.addTask { await slot.engine.close(slot.input.branch, run: slot.run) }
+                    }
                 }
             }
         } catch {
@@ -1228,6 +1247,7 @@ public final actor SpeechAnalyzer {
         // can let a module end its results without it.
         let discarded = DiscardedResults(bindings.map { $0.close(error, error == nil) })
         finishWait?.cancel()
+        removal?.cancel()
         let task = Task<Void, Never> {
             for slot in slots {
                 slot.input.branch.finish(throwing: error ?? CancellationError())
@@ -1309,6 +1329,9 @@ public final actor SpeechAnalyzer {
     /// and the change throws `CancellationError` if it has not installed the module.
     /// A change that still waits for its turn then throws an error of the kind
     /// ``SpeechRecognitionError/Kind/invalidSessionState`` and does not claim its modules.
+    /// If the session finishes while a change is removing a module that is not Apple-backed,
+    /// ``finish(after:)`` stops the module, whose results close without a finalization,
+    /// and a finish that finalizes waits for the module's final results.
     /// A finish chooses its modules when it starts to wait for them.
     /// A module that is installed later can read audio until the session finishes,
     /// but loses the results that it has not published by then,
@@ -1374,7 +1397,17 @@ public final actor SpeechAnalyzer {
             return
         }
         do {
-            try await removeEngines(for: removed)
+            let work = Task {
+                defer { self.removal = nil }
+                try await self.removeEngines(for: removed)
+            }
+            // A module can stay suspended after the session ends, so cleanup ends this wait.
+            removal = Task { try await CancellableWait.value(of: work) }
+            try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
             // The session can end during the removal. Cleanup has then taken the engines
             // to cancel, and would not cancel an engine that is created after it.
             try checkUsable()
@@ -1391,6 +1424,9 @@ public final actor SpeechAnalyzer {
             throw fail(error)
         }
     }
+
+    /// The slots of the modules that a change is removing, and has not removed yet.
+    private var removedSlots: [Slot] { slots.filter(\.input.isRemoved) }
 
     private func removeEngines(for removed: [ModuleBinding]) async throws {
         let removedIDs = Set(removed.map(\.id))

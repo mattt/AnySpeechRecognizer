@@ -37,6 +37,8 @@ protocol AnalysisEngine: AnyObject, Sendable {
         async throws
     /// Stops after `time` without finalizing, and closes results.
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws
+    /// Ends input, stops without finalizing, and closes results, unless the engine is closed.
+    func close(_ branch: AudioBranch, run: Task<Void, Never>) async
     /// Stops work and closes results with an error, or discards them when `error` is `nil`.
     func cancel(error: (any Error)?) async
 }
@@ -285,13 +287,19 @@ actor ExecutorEngine: AnalysisEngine {
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
         try await branch.waitUntilPulled(through: time)
-        closed = true
-        binding.finish(nil, false)
-        // Input ends before the wait for the executor's cancellation: an executor whose
-        // analysis returns during that wait has then stopped at the end of input.
-        branch.finish()
-        await executor.cancel()
-        run.cancel()
+        await close(branch, run: run)
+    }
+
+    func close(_ branch: AudioBranch, run: Task<Void, Never>) async {
+        if !closed {
+            closed = true
+            binding.finish(nil, false)
+            // Input ends before the wait for the executor's cancellation: an executor whose
+            // analysis returns during that wait has then stopped at the end of input.
+            branch.finish()
+            await executor.cancel()
+            run.cancel()
+        }
         await run.value
     }
 
@@ -714,7 +722,6 @@ actor NativeEngine: AnalysisEngine {
         await close(branch, run: run)
     }
 
-    /// Ends the input and closes the results of the modules that remain, unless a finish did.
     func close(_ branch: AudioBranch, run: Task<Void, Never>) async {
         guard !closed else { return }
         branch.finish()

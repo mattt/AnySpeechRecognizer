@@ -212,13 +212,19 @@ actor DiarizationEngine: AnalysisEngine {
 
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
         try await branch.waitUntilPulled(through: time)
-        closed = true
-        binding.finish(nil, false)
-        // Input ends before the wait for the executor's cancellation: an executor whose
-        // analysis returns during that wait has then stopped at the end of input.
-        branch.finish()
-        await executor.cancel()
-        run.cancel()
+        await close(branch, run: run)
+    }
+
+    func close(_ branch: AudioBranch, run: Task<Void, Never>) async {
+        if !closed {
+            closed = true
+            binding.finish(nil, false)
+            // Input ends before the wait for the executor's cancellation: an executor whose
+            // analysis returns during that wait has then stopped at the end of input.
+            branch.finish()
+            await executor.cancel()
+            run.cancel()
+        }
         await run.value
     }
 
