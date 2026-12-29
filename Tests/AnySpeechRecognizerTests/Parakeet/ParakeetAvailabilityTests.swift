@@ -99,7 +99,8 @@ import Testing
                 let server = StubModelServer(files: Fixture.filesWithLiveEncoder)
                 let original = try #require(Fixture.files[Fixture.decoderProgram])
                 server.setFile(Fixture.decoderProgram, Fixture.bytes(original.count, seed: 99))
-                let store = server.makeStore(root: root)
+                // One at a time, because the request of a cancelled download can reach the server late.
+                let store = server.makeStore(root: root, maximumConcurrentDownloads: 1)
                 let model = makeModel(store)
                 let installation = try #require(
                     try await model.assetInstallationRequest(supporting: [Self.file])
