@@ -91,7 +91,7 @@ struct OpenAITranscriptionClient: Sendable {
         let response: URLResponse
         do {
             let bytes: URLSession.AsyncBytes
-            (bytes, response) = try await session.bytes(for: request)
+            (bytes, response) = try await session.bytes(for: request, delegate: UncachedDelegate())
             data = try await Self.read(bytes, expectedLength: response.expectedContentLength)
         } catch {
             if Task.isCancelled { throw CancellationError() }
@@ -188,6 +188,8 @@ struct OpenAITranscriptionClient: Sendable {
         request.httpMethod = "POST"
         request.setValue(form.contentType, forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        // URLSession stores neither the request nor an answer to it, also not a redirect.
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         if let key { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         request.httpBody = form.finished()
         return request
@@ -415,5 +417,47 @@ enum WAVEncoding {
             append(Int16((clamped * Float(Int16.max)).rounded()))
         }
         return data
+    }
+}
+
+/// Keeps a request and its answer out of the session's URL cache,
+/// which stores them on disk: the headers with the API key, the audio, and the transcript.
+///
+/// URLSession does not ask a delegate about a permanent redirect, which it also stores,
+/// so a request needs the header `Cache-Control: no-store` too.
+private final class UncachedDelegate: NSObject, URLSessionDataDelegate {
+    /// Lets the session's delegate, whose method this one replaces, decide about a redirect,
+    /// and sets the header again, because that delegate can give a new request.
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let follow: @Sendable (URLRequest?) -> Void = { decided in
+            var decided = decided
+            decided?.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+            completionHandler(decided)
+        }
+        // A call on `AnyObject` asks whether the delegate responds to the message, as URLSession does.
+        // Its class can have the method without declaring `URLSessionTaskDelegate`.
+        let decided: Void? = (session.delegate as AnyObject?)?.urlSession?(
+            session,
+            task: task,
+            willPerformHTTPRedirection: response,
+            newRequest: request,
+            completionHandler: follow
+        )
+        if decided == nil { follow(request) }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        willCacheResponse proposedResponse: CachedURLResponse,
+        completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void
+    ) {
+        completionHandler(nil)
     }
 }

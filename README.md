@@ -48,7 +48,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.0")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.1")
 ```
 
 The package uses
@@ -505,6 +505,15 @@ and a header that keeps it in an encoded form is left out.
 A body that keeps it in an encoded form, or that starts as JSON but does not parse,
 is left out, and so is the start of that body,
 which an error otherwise shows as its message.
+Requests and answers do not go into the URL cache of the model's session.
+Versions 0.3.0 to 0.5.0 stored them there, with the key and the audio,
+and an update alone does not remove them.
+After the update, call `removeAllCachedResponses()` once on that cache,
+which is `URLCache.shared` unless you pass a `session` with another one.
+The call returns before the entries are gone,
+so the app must keep running for a few seconds after it.
+A command-line tool can instead delete its own folder in `~/Library/Caches`
+before its first request.
 Do not put credentials in the base URL,
 because the `URLError` of a request that fails on the way names the request's URL.
 The model reads at most 4 MiB of a response;
@@ -938,6 +947,15 @@ and gives final results, one per segment:
 $ swift run hear transcribe recording.wav --backend openai \
     --base-url http://127.0.0.1:8080/v1 --model whisper-1 --locale en --word-times
 ```
+
+`hear` keeps no URL cache on disk.
+When it starts, it deletes the one that versions 0.3.0 to 0.5.0 left,
+which can contain the API key and the audio,
+and warns about files that it finds but cannot delete.
+A renamed copy of `hear` or a copy in an app does not delete old files,
+so delete `Cache.db`, `Cache.db-wal`, `Cache.db-shm`, and `fsCachedData` by hand
+from the folder with the copy's name or the app's bundle identifier
+in `~/Library/Caches` and in the directory that `getconf DARWIN_USER_CACHE_DIR` prints.
 
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
