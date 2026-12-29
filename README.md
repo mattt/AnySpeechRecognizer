@@ -501,6 +501,7 @@ For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
 and its model ID, such as `microsoft/mai-transcribe-2.5`.
 The model sends the key as a bearer token with each request;
 a `nil` or empty key, for a local server, sends no `Authorization` header.
+Spaces and line breaks around the key are removed.
 The key never appears in errors or diagnostics:
 a key that the server repeats is replaced with `[redacted]`,
 and a header that keeps it in an encoded form is left out.

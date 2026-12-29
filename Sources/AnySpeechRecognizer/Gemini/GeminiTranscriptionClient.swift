@@ -23,7 +23,9 @@ struct GeminiTranscriptionClient: HostedTranscriptionClient {
     func transcribe(_ samples: [Float], contextualStrings: [String], timesWords: Bool) async throws
         -> HostedTranscription
     {
-        let key = apiKey()
+        // The server gets a header without the whitespace around the key,
+        // so the redaction must look for the key without it too.
+        let key = apiKey().trimmingCharacters(in: .whitespacesAndNewlines)
         let request = try makeRequest(
             samples,
             vocabulary: contextualStrings,

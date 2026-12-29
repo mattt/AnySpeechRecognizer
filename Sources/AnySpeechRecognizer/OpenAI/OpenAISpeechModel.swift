@@ -180,7 +180,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     ///     Do not put credentials in it, because a `URLError` names the URL of the request.
     ///   - tokenProvider: The API key, or an expression that returns it, which the model evaluates
     ///     for each request. `nil` or an empty key, the default for a local server,
-    ///     sends no `Authorization` header.
+    ///     sends no `Authorization` header. Whitespace around the key is removed.
     ///   - model: The model identifier, such as `"gpt-4o-transcribe"`
     ///     or `"microsoft/mai-transcribe-2.5"`.
     ///   - language: The language of the audio, such as `Locale.Language(identifier: "de")`,

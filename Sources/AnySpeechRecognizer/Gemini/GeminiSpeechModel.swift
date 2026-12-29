@@ -162,6 +162,7 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     ///   - tokenProvider: The API key, or an expression that returns it, which the model evaluates
     ///     for each request and sends in the `x-goog-api-key` header.
     ///     An empty key sends no header, and Google rejects the request.
+    ///     Whitespace around the key is removed.
     ///   - apiVersion: The version of the API to use.
     ///   - model: The model identifier, such as `"gemini-transcribe-1"`.
     ///   - language: The expected language, such as `Locale.Language(identifier: "de-DE")`,
