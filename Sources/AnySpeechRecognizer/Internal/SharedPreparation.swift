@@ -5,6 +5,10 @@ import Synchronization
 final class SharedPreparation<Value: Sendable>: Sendable {
     private struct State {
         var task: Task<Void, Never>?
+        /// The number of tasks so far, which identifies the current one.
+        var generation = 0
+        /// Whether the last waiter has cancelled the current task, which has not stopped yet.
+        var isAbandoned = false
         var cached: Value?
         var waiters: [UUID: CheckedContinuation<Value, any Error>] = [:]
     }
@@ -42,15 +46,22 @@ final class SharedPreparation<Value: Sendable>: Sendable {
                         return .success(cached)
                     } else {
                         state.waiters[id] = continuation
-                        if state.task == nil {
+                        if state.task == nil || state.isAbandoned {
+                            // Abandoned work first releases its resources.
+                            let abandoned = state.task
+                            state.isAbandoned = false
+                            state.generation += 1
+                            let generation = state.generation
                             state.task = Task {
+                                await abandoned?.value
                                 let result: Swift.Result<Value, any Error>
                                 do {
+                                    try Task.checkCancellation()
                                     let value = try await operation()
                                     try Task.checkCancellation()
                                     result = .success(value)
                                 } catch { result = .failure(error) }
-                                self.complete(result)
+                                self.complete(result, generation: generation)
                             }
                         }
                         return nil
@@ -62,18 +73,24 @@ final class SharedPreparation<Value: Sendable>: Sendable {
             // The waiter is resumed and the work is cancelled after the lock is released:
             // both take a task's status record lock, which a cancellation holds
             // while its handler waits for this lock.
-            let (waiter, unused) = self.state.withLock { state in
+            let (waiter, unused) = self.state.withLock {
+                state -> (CheckedContinuation<Value, any Error>?, Task<Void, Never>?) in
                 let waiter = state.waiters.removeValue(forKey: id)
-                return (waiter, state.waiters.isEmpty ? state.task : nil)
+                guard state.waiters.isEmpty, let task = state.task else { return (waiter, nil) }
+                state.isAbandoned = true
+                return (waiter, task)
             }
             waiter?.resume(throwing: CancellationError())
             unused?.cancel()
         }
     }
 
-    private func complete(_ result: Swift.Result<Value, any Error>) {
-        let waiters = state.withLock { state in
+    private func complete(_ result: Swift.Result<Value, any Error>, generation: Int) {
+        let waiters = state.withLock { state -> [CheckedContinuation<Value, any Error>] in
+            // The waiters belong to the task that replaced an abandoned one.
+            guard generation == state.generation else { return [] }
             state.task = nil
+            state.isAbandoned = false
             if retainValue, case .success(let value) = result { state.cached = value }
             defer { state.waiters.removeAll() }
             return Array(state.waiters.values)
