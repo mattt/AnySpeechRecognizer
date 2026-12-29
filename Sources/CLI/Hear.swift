@@ -18,6 +18,32 @@ struct Hear: AsyncParsableCommand {
         discussion: "SIGINT and SIGTERM cancel the operation and wait for analyzer cleanup.",
         subcommands: [Status.self, Prepare.self, Transcribe.self, Evaluate.self]
     )
+
+    static func main() async {
+        discardURLCache()
+        await main(nil)
+    }
+
+    /// Deletes the URL cache of earlier versions and keeps this process's cache off the disk.
+    ///
+    /// This must run before the first request, which opens the files of `URLCache.shared`.
+    /// A file that stays can hold an API key, so a warning names it, and the command continues.
+    private static func discardURLCache() {
+        let remaining = URLCacheLeftovers.remove(
+            from: URLCacheLeftovers.folders(
+                bundleIdentifier: Bundle.main.bundleIdentifier,
+                processName: ProcessInfo.processInfo.processName
+            )
+        )
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
+        guard !remaining.isEmpty else { return }
+        let warning =
+            "warning: Could not delete these files, where an earlier version of hear "
+            + "can have stored your API key and audio. Delete them yourself.\n"
+            + remaining.map { "  \($0.path)\n" }.joined()
+        // Unlike `write(_:)`, this does not raise an exception if standard error is closed.
+        try? FileHandle.standardError.write(contentsOf: Data(warning.utf8))
+    }
 }
 
 /// A subcommand whose operation SIGINT and SIGTERM cancel.
