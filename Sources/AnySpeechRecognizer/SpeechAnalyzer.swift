@@ -1278,7 +1278,8 @@ public final actor SpeechAnalyzer {
     /// Cancels the module changes that have not ended, and takes the engines that prepare,
     /// so that the analyzer does not keep them after it ends.
     ///
-    /// A change that is preparing a module stops, and so does each change queued behind it.
+    /// A change that is preparing a module stops when the preparation ends,
+    /// which can ignore the cancellation. Each change queued behind it stops at once.
     /// - Returns: The engines, which the caller must cancel:
     ///   the cancellation of a preparation does not reach its executor.
     private func cancelModuleChanges() -> [any AnalysisEngine] {
@@ -1330,6 +1331,8 @@ public final actor SpeechAnalyzer {
     /// a module, the module's results close without a finalization,
     /// the finish cancels the module's preparation,
     /// and the change throws `CancellationError` if it has not installed the module.
+    /// The change ends only after the preparation does, and a preparation can ignore
+    /// the cancellation: the built-in Core ML models finish a load that has started.
     /// A change that still waits for its turn then throws an error of the kind
     /// ``SpeechRecognitionError/Kind/invalidSessionState`` and does not claim its modules.
     /// If the session finishes while a change is removing a module that is not Apple-backed,
