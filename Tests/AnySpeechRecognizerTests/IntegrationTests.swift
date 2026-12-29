@@ -928,7 +928,17 @@ struct AppleIntegration {
     }
 
     /// Finalizing calls after the last audio of a session.
-    enum LateCall: CaseIterable, Sendable { case finalize, throughTime, throughEndOfInput }
+    enum LateCall: CaseIterable, Sendable {
+        case finalize, throughTime, throughEndOfInput
+
+        func perform(on analyzer: SpeechAnalyzer, through end: CMTime) async throws {
+            switch self {
+            case .finalize: try await analyzer.finalize(through: end)
+            case .throughTime: try await analyzer.finalizeAndFinish(through: end)
+            case .throughEndOfInput: try await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+        }
+    }
 
     /// Speech does not answer a finalization or a finish
     /// if a change added all of its modules after the last audio.
@@ -947,17 +957,42 @@ struct AppleIntegration {
         try await completing { try await analyzer.setModules(late) }
         do {
             try await completing {
-                switch call {
-                case .finalize: try await analyzer.finalize(through: end)
-                case .throughTime: try await analyzer.finalizeAndFinish(through: end)
-                case .throughEndOfInput: try await analyzer.finalizeAndFinishThroughEndOfInput()
-                }
+                try await call.perform(on: analyzer, through: end)
             }
         } catch {
             await analyzer.cancelAndFinishNow()
             throw error
         }
         #expect(await (analyzer.state == .finished) == (call != .finalize))
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// Speech's volatile range can keep the audio of a removed module, and Speech then
+    /// does not answer a request for that audio. A second change with the same modules
+    /// corrects the range, which matters only if no module that stays has read audio.
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aRemovalOfTheModulesWithAudioNamesTheOthersTwice(audioFollows: Bool) async throws {
+        let first = SpeechTranscriber(locale: locale, preset: .transcription)
+        let late = DictationTranscriber(locale: locale, preset: .longDictation)
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+        let counts = Mutex<[Int]>([])
+        try await #require(analyzer.native).use(replaceModules: { speech, modules in
+            counts.withLock { $0.append(modules.count) }
+            try await speech.setModules(modules)
+        })
+        try await completing { try await analyzer.setModules([first, late]) }
+        if audioFollows {
+            continuation.yield(input(frames: 16_000))
+            await eventually { await analyzer.inputs.first?.branch.processed == 2 }
+        }
+        try await completing { try await analyzer.setModules([late]) }
+        // A late result of the removed module can cause one more call.
+        #expect(counts.withLock { $0.prefix(3) } == (audioFollows ? [2, 1] : [2, 1, 1]))
         await analyzer.cancelAndFinishNow()
     }
 
@@ -983,6 +1018,184 @@ struct AppleIntegration {
         try await completing { await entered.wait() }
         try await completing { try await analyzer.setModules([late]) }
         try await completing(within: .seconds(5)) { try await pending.value }
+        await never.open()
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// A module with the same configuration as another one takes over its results
+    /// that are not final, also if no audio follows the addition.
+    @Test(.timeLimit(.minutes(1)), arguments: LateCall.allCases)
+    func aModuleThatTakesOverResultsFinalizesThem(call: LateCall) async throws {
+        let modules = (0 ..< 2).map { _ in
+            SpeechTranscriber(locale: locale, preset: .transcription)
+        }
+        let analyzer = SpeechAnalyzer(modules: [modules[0]])
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await completing { try await analyzer.setModules(modules) }
+        try await completing { try await analyzer.setModules([modules[1]]) }
+        let finalized = Gate()
+        try await #require(analyzer.native).use(finalize: { speech, time in
+            try await speech.finalize(through: time)
+            await finalized.open()
+        })
+        let received = Mutex("")
+        let reading = Task {
+            for try await result in modules[1].results {
+                received.withLock { $0 += String(result.text.characters) }
+            }
+        }
+        try await completing {
+            try await call.perform(on: analyzer, through: end)
+        }
+        // Speech can finalize the results later by itself, so their text alone proves less.
+        if call == .finalize { #expect(await finalized.isOpen) }
+        await eventually { !received.withLock { $0.isEmpty } }
+        await analyzer.cancelAndFinishNow()
+        _ = try await completing { await reading.result }
+    }
+
+    /// A finalization that waits in Speech goes on when a change removes the module with audio
+    /// if a module that stays takes over the results.
+    @Test(.timeLimit(.minutes(1)))
+    func aModuleThatTakesOverResultsKeepsARequestInSpeech() async throws {
+        let modules = (0 ..< 2).map { _ in
+            SpeechTranscriber(locale: locale, preset: .transcription)
+        }
+        let analyzer = SpeechAnalyzer(modules: [modules[0]])
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await completing { try await analyzer.setModules(modules) }
+        let entered = Gate()
+        let release = Gate()
+        try await #require(analyzer.native).use(finalize: { speech, time in
+            await entered.open()
+            await release.wait()
+            try await speech.finalize(through: time)
+        })
+        let pending = Task { try await analyzer.finalize(through: end) }
+        try await completing { await entered.wait() }
+        try await completing { try await analyzer.setModules([modules[1]]) }
+        let early = await finishing(within: .milliseconds(200)) { try await pending.value }
+        #expect(early == nil)
+        await release.open()
+        try await completing { try await pending.value }
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        #expect(!texts(try await completing { try await collect(modules[1]) }).isEmpty)
+    }
+
+    /// A late result of a removed module can raise Speech's volatile range after the change.
+    /// No module that stays has the audio of that range, so the call does not ask Speech.
+    @Test(.timeLimit(.minutes(1)), arguments: LateCall.allCases)
+    func aRangeThatRisesAfterTheChangeDoesNotKeepARequest(call: LateCall) async throws {
+        let first = SpeechTranscriber(locale: locale, preset: .transcription)
+        let late = DictationTranscriber(locale: locale, preset: .longDictation)
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await completing { try await analyzer.setModules([first, late]) }
+        try await completing { try await analyzer.setModules([late]) }
+        try await #require(analyzer.native).use(findVolatileRange: { _ in
+            CMTimeRange(start: .zero, end: end)
+        })
+        let outcome = await finishing(within: .seconds(5)) {
+            try await call.perform(on: analyzer, through: end)
+        }
+        #expect(throws: Never.self) { try #require(outcome).get() }
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// Speech's answer about its volatile range can arrive after a change has removed
+    /// the module that had taken over the results.
+    /// A finalization asks for the range twice, and each answer can be the late one.
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [
+            (LateCall.finalize, 1), (.finalize, 2), (.throughTime, 1), (.throughTime, 2),
+            (.throughEndOfInput, 1),
+        ]
+    )
+    func aStaleRangeAnswerDoesNotKeepARequest(call: LateCall, lateAnswer: Int) async throws {
+        let modules = (0 ..< 2).map { _ in
+            SpeechTranscriber(locale: locale, preset: .transcription)
+        }
+        let other = DictationTranscriber(locale: locale, preset: .longDictation)
+        let analyzer = SpeechAnalyzer(modules: [modules[0]])
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await completing { try await analyzer.setModules(modules + [other]) }
+        try await completing { try await analyzer.setModules([modules[1], other]) }
+        let entered = Gate()
+        let release = Gate()
+        let answers = Mutex(0)
+        try await #require(analyzer.native).use(findVolatileRange: { speech in
+            let answer = answers.withLock {
+                $0 += 1
+                return $0
+            }
+            guard answer == lateAnswer else { return await speech.volatileRange }
+            await entered.open()
+            await release.wait()
+            return CMTimeRange(start: .zero, end: end)
+        })
+        let pending = Task { try await call.perform(on: analyzer, through: end) }
+        try await completing { await entered.wait() }
+        try await completing { try await analyzer.setModules([other]) }
+        await release.open()
+        let outcome = await finishing(within: .seconds(5)) { try await pending.value }
+        #expect(throws: Never.self) { try #require(outcome).get() }
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// The ways to end a finalization that waits for Speech's volatile range.
+    enum RangeWaitEnding: CaseIterable, Sendable { case cancellation, inputError, cancelledCaller, removal }
+
+    /// Speech might not report its volatile range, so the wait for it ends with the request.
+    @Test(.timeLimit(.minutes(1)), arguments: RangeWaitEnding.allCases)
+    func theWaitForSpeechsVolatileRangeEnds(ending: RangeWaitEnding) async throws {
+        let first = SpeechTranscriber(locale: locale, preset: .transcription)
+        let late = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let (stream, continuation) = AsyncThrowingStream<AnalyzerInput, any Error>.makeStream()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+        try await completing { try await analyzer.setModules([first, late]) }
+        try await completing { try await analyzer.setModules([late]) }
+        let entered = Gate()
+        let never = Gate()
+        try await #require(analyzer.native).use(findVolatileRange: { _ in
+            await entered.open()
+            await never.wait()
+            return nil
+        })
+        let pending = Task { try await analyzer.finalize(through: seconds(0.5)) }
+        try await completing { await entered.wait() }
+        switch ending {
+        case .cancellation:
+            try await completing(within: .seconds(5)) { await analyzer.cancelAndFinishNow() }
+        case .inputError: continuation.finish(throwing: TestFailure.backend)
+        case .cancelledCaller: pending.cancel()
+        case .removal: try await completing { try await analyzer.setModules([]) }
+        }
+        let outcome = await finishing(within: .seconds(5)) { try await pending.value }
+        if ending == .inputError {
+            #expect(throws: TestFailure.backend) { try #require(outcome).get() }
+        } else {
+            #expect(throws: CancellationError.self) { try #require(outcome).get() }
+        }
+        let state: SpeechAnalyzer.State =
+            switch ending {
+            case .cancellation: .cancelled
+            case .inputError: .failed
+            case .cancelledCaller, .removal: .analyzing
+            }
+        #expect(await analyzer.state == state)
         await never.open()
         await analyzer.cancelAndFinishNow()
     }

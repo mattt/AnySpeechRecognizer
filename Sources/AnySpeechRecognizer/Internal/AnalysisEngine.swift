@@ -354,6 +354,11 @@ actor NativeEngine: AnalysisEngine {
     private var branch: AudioBranch?
     /// The number of buffers that the engine had read when a change added a module.
     private var pulledBeforeModule: [ObjectIdentifier: Int] = [:]
+    /// Whether a module had results of a removed module that were not final
+    /// when the last removal ended.
+    /// Speech's volatile range alone does not tell this:
+    /// a late result of a removed module can raise it again.
+    private var hasTakenOverResults = false
     /// The wait for the analysis of Speech's analyzer, which the engine's cancellation ends.
     private var analysisWait: CancellableWait?
     private var consumedThrough: CMTime?
@@ -383,16 +388,18 @@ actor NativeEngine: AnalysisEngine {
     /// Finishes Speech's analyzer after a time.
     typealias FinishAfter = @Sendable (Speech.SpeechAnalyzer, CMTime) async throws -> Void
     private var finishSpeechAfter: FinishAfter = { try await $0.finish(after: $1) }
-    /// The waits for Speech's finalizations and finishes, which end when the engine is cancelled.
+    /// The waits for Speech's answers, which end when the engine is cancelled.
     private var speechWaits: [Int: Task<Void, any Error>] = [:]
     private var speechWaitCount = 0
     /// The requests that Speech has not answered.
     private var speechRequests: [Int: @Sendable () async throws -> Void] = [:]
     /// A finalization or finish that has not ended.
     private struct ModuleRequest {
-        /// The modules that the request needs: one of them must stay.
-        var ids: Set<ObjectIdentifier>
+        /// The modules that the request is for: one of them must stay.
+        let ids: Set<ObjectIdentifier>
         let work: Task<Void, any Error>
+        /// Whether the request waits for Speech, which might answer only if a module has audio.
+        var isInSpeech = false
     }
     private var moduleRequests: [Int: ModuleRequest] = [:]
     private var moduleRequestCount = 0
@@ -400,6 +407,9 @@ actor NativeEngine: AnalysisEngine {
     private var speechFinishCall: Task<Void, any Error>?
     /// How long an error of Speech's analysis waits for the answer to the finish.
     private var speechFinishLimit: Duration = .seconds(5)
+    /// Reads the volatile range of Speech's analyzer.
+    typealias VolatileRangeQuery = @Sendable (Speech.SpeechAnalyzer) async -> CMTimeRange?
+    private var findVolatileRange: VolatileRangeQuery = { await $0.volatileRange }
     /// The last call to Speech's analyzer, for tests.
     private(set) var lastSpeechCall: Task<Void, any Error>?
 
@@ -411,7 +421,8 @@ actor NativeEngine: AnalysisEngine {
         finalize: Finalization? = nil,
         finishThroughEndOfInput: FinishThroughEndOfInput? = nil,
         finishAfter: FinishAfter? = nil,
-        finishLimit: Duration? = nil
+        finishLimit: Duration? = nil,
+        findVolatileRange: VolatileRangeQuery? = nil
     ) {
         if let analyze { analyzeSpeech = analyze }
         if let finalize { finalizeSpeech = finalize }
@@ -420,6 +431,7 @@ actor NativeEngine: AnalysisEngine {
         if let finishThroughEndOfInput { finishSpeechThroughEndOfInput = finishThroughEndOfInput }
         if let finishAfter { finishSpeechAfter = finishAfter }
         if let finishLimit { speechFinishLimit = finishLimit }
+        if let findVolatileRange { self.findVolatileRange = findVolatileRange }
     }
 
     private var natives: [any Speech.SpeechModule] { members.map(\.member.module) }
@@ -617,7 +629,7 @@ actor NativeEngine: AnalysisEngine {
                 return try Task.checkCancellation()
             }
             // Speech answers a request for results that a finish has already finalized.
-            try await engine.callSpeech(for: request, in: branch) {
+            try await engine.callSpeech(for: request) {
                 try await finalizeSpeech(analyzer, speechTime)
             }
         }
@@ -626,7 +638,7 @@ actor NativeEngine: AnalysisEngine {
     /// Performs a request for the engine's modules, until a change removes all of them.
     ///
     /// The removal ends the wait for the input and the wait for Speech,
-    /// which does not answer a request without a module that has audio.
+    /// which might not answer a request without a module that has audio.
     /// If a module without audio stays, the request ends without an error:
     /// that module has no results to finalize.
     /// - Throws: ``ModulesRemoved`` if the engine has no module of the request any more.
@@ -649,21 +661,85 @@ actor NativeEngine: AnalysisEngine {
         }
     }
 
-    /// Ends the requests of which no module remains that they need.
+    /// Ends the requests of which no module remains.
     private func endRequestsOfRemovedModules() {
         let remaining = memberIDs
-        for (id, request) in moduleRequests where request.ids.isDisjoint(with: remaining) {
+        endRequests { $0.ids.isDisjoint(with: remaining) }
+    }
+
+    /// Ends the requests that Speech might not answer,
+    /// because a change has removed the modules that have audio.
+    private func endRequestsWithoutAudio() async {
+        guard let branch, moduleRequests.values.contains(where: \.isInSpeech) else { return }
+        // The wait throws only if the session ends, which also ends the requests.
+        guard let hasAudio = try? await hasAudio(in: branch), !hasAudio else { return }
+        endRequests(where: \.isInSpeech)
+    }
+
+    private func endRequests(where isEnded: (ModuleRequest) -> Bool) {
+        for (id, request) in moduleRequests where isEnded(request) {
             moduleRequests[id] = nil
             request.work.cancel()
         }
     }
 
-    /// The modules that Speech's analyzer has had while it read audio.
+    /// Whether Speech's analyzer has read audio while it had one of the engine's modules.
+    private func hasReadAudio(from branch: AudioBranch) -> Bool {
+        hasReadAudio(from: branch, for: members.map(\.binding))
+    }
+
+    private func hasReadAudio(from branch: AudioBranch, for bindings: [ModuleBinding]) -> Bool {
+        bindings.contains { branch.pulled > pulledBeforeModule[$0.id] ?? 0 }
+    }
+
+    /// Whether Speech's analyzer has audio for one of the engine's modules.
     ///
-    /// Without one, Speech's analyzer does not answer a finalization or a finish,
-    /// and it has no results to finalize.
-    private func modulesWithAudio(in branch: AudioBranch) -> Set<ObjectIdentifier> {
-        memberIDs.filter { branch.pulled > pulledBeforeModule[$0] ?? 0 }
+    /// Without audio, Speech's analyzer has no results to finalize.
+    /// It does not answer a finalization or a finish that finalizes,
+    /// but it answers a finish after a time.
+    ///
+    /// A module can also have audio that Speech read before the module's addition:
+    /// it takes over the results of another module that are not final
+    /// if the configuration of that module covers its own.
+    /// The volatile range of Speech's analyzer then contains that audio,
+    /// also after the removal of the other module.
+    /// - Throws: `CancellationError` if the session ends before Speech reports the range.
+    private func hasAudio(in branch: AudioBranch) async throws -> Bool {
+        if hasReadAudio(from: branch) { return true }
+        guard !cancelled else { throw CancellationError() }
+        guard let analyzer, hasTakenOverResults, !speechCancelled else { return false }
+        let isVolatile = try await hasVolatileResults(analyzer)
+        // The modules and the input can change during the wait.
+        return hasTakenOverResults && isVolatile || hasReadAudio(from: branch)
+    }
+
+    /// Names the modules of Speech's analyzer again after a removal,
+    /// and finds whether one of them has taken over results that are not final.
+    ///
+    /// A result of a removed module can arrive just after its removal.
+    /// Speech's volatile range then keeps the audio of that result,
+    /// until a change that names the same modules corrects the range.
+    /// The result can also arrive after that change, so a second one checks the first.
+    private func takesOverResults(in analyzer: Speech.SpeechAnalyzer) async throws -> Bool {
+        for _ in 0 ..< 2 {
+            try await replaceModules(analyzer, analyzer.modules)
+            guard try await hasVolatileResults(analyzer) else { return false }
+        }
+        return true
+    }
+
+    /// Whether Speech's analyzer has results that are not final.
+    /// - Throws: `CancellationError` if the session ends before Speech reports its volatile range.
+    private func hasVolatileResults(_ analyzer: Speech.SpeechAnalyzer) async throws -> Bool {
+        let findVolatileRange = findVolatileRange
+        let isVolatile = Mutex(false)
+        try await waitForSpeech(
+            Task {
+                guard let range = await findVolatileRange(analyzer) else { return }
+                isVolatile.withLock { $0 = range.duration > .zero }
+            }
+        )
+        return isVolatile.withLock { $0 }
     }
 
     /// Waits until Speech has processed input through a source time,
@@ -672,12 +748,12 @@ actor NativeEngine: AnalysisEngine {
     /// - Returns: The time, or `nil` if Speech has no audio for a module.
     private func speechTime(for time: CMTime, in branch: AudioBranch) async throws -> CMTime? {
         try await branch.waitUntilProcessed(through: time)
-        guard !modulesWithAudio(in: branch).isEmpty, let end = branch.pulledAudioEnd else { return nil }
+        guard try await hasAudio(in: branch), let end = branch.pulledAudioEnd else { return nil }
         let sample = CMTime(value: 1, timescale: CMTimeScale(branch.format.sampleRate))
         // The sample at the end of one buffer is in the next one, which Speech can already have.
         try await branch.waitUntilProcessed(mark: branch.pulled)
         // The modules can change during the wait.
-        return modulesWithAudio(in: branch).isEmpty ? nil : min(time, end - sample)
+        return try await hasAudio(in: branch) ? min(time, end - sample) : nil
     }
 
     /// Calls Speech's analyzer.
@@ -688,13 +764,12 @@ actor NativeEngine: AnalysisEngine {
     /// to the session itself.
     private func callSpeech(
         for request: Int,
-        in branch: AudioBranch,
         finishes: Bool = false,
         _ body: @escaping @Sendable () async throws -> Void
     ) async throws {
         guard !cancelled, !speechCancelled else { throw CancellationError() }
         try Task.checkCancellation()
-        moduleRequests[request]?.ids = modulesWithAudio(in: branch)
+        moduleRequests[request]?.isInSpeech = true
         let events = events
         let call = Task {
             try Task.checkCancellation()
@@ -702,15 +777,18 @@ actor NativeEngine: AnalysisEngine {
         }
         lastSpeechCall = call
         if finishes { speechFinishCall = call }
+        speechRequests[request] = body
+        defer { speechRequests[request] = nil }
+        try await waitForSpeech(call)
+    }
+
+    /// Waits for a call to Speech's analyzer, until the caller is cancelled or the session ends.
+    private func waitForSpeech(_ call: Task<Void, any Error>) async throws {
         let wait = Task { try await FinalizationQueue.wait(for: call) }
         speechWaitCount += 1
         let id = speechWaitCount
         speechWaits[id] = wait
-        speechRequests[id] = body
-        defer {
-            speechWaits[id] = nil
-            speechRequests[id] = nil
-        }
+        defer { speechWaits[id] = nil }
         try await FinalizationQueue.wait(for: wait)
     }
 
@@ -769,6 +847,7 @@ actor NativeEngine: AnalysisEngine {
             } catch { if acceptsModules { throw error } }
             guard acceptsModules else { return false }
         }
+        var takesOverResults = false
         if let analyzer, !added.isEmpty || !removed.isEmpty {
             let kept = members.filter { old in
                 newMembers.contains { $0.binding.id == old.binding.id }
@@ -779,6 +858,12 @@ actor NativeEngine: AnalysisEngine {
                     modules: analyzer.modules
                 )
                 try await replaceModules(analyzer, staying + added.map(\.member.module))
+                // This matters only if no module that stays has read audio itself.
+                if added.isEmpty, !kept.isEmpty, let branch,
+                    !hasReadAudio(from: branch, for: kept.map(\.binding))
+                {
+                    takesOverResults = try await self.takesOverResults(in: analyzer)
+                }
             } catch { if acceptsModules { throw error } }
         }
         // Speech can have finished before the change reached it.
@@ -789,10 +874,12 @@ actor NativeEngine: AnalysisEngine {
             for (binding, _) in removed { pulledBeforeModule[binding.id] = nil }
             for (binding, _) in added { pulledBeforeModule[binding.id] = branch?.pulled ?? 0 }
             members = newMembers
+            if !removed.isEmpty { hasTakenOverResults = takesOverResults }
             endRequestsOfRemovedModules()
             if analyzer != nil {
                 for (binding, member) in added { startForwarding(binding, member) }
             }
+            if !removed.isEmpty { await endRequestsWithoutAudio() }
         }
         for (binding, _) in removed {
             await forwarders.removeValue(forKey: binding.id)?.value
@@ -816,9 +903,9 @@ actor NativeEngine: AnalysisEngine {
             let speechFinish = speechFinish
             do {
                 try await untilRemoved { engine, request in
-                    guard !engine.modulesWithAudio(in: branch).isEmpty else { return }
+                    guard try await engine.hasAudio(in: branch) else { return }
                     engine.speechFinishes = true
-                    try await engine.callSpeech(for: request, in: branch, finishes: true) {
+                    try await engine.callSpeech(for: request, finishes: true) {
                         try await finish(analyzer)
                         speechFinish.value.withLock { $0 = true }
                     }
@@ -842,7 +929,7 @@ actor NativeEngine: AnalysisEngine {
                 let analyzer = engine.analyzer
             else { return try Task.checkCancellation() }
             engine.speechFinishes = true
-            try await engine.callSpeech(for: request, in: branch, finishes: true) {
+            try await engine.callSpeech(for: request, finishes: true) {
                 try await finish(analyzer, speechTime)
                 speechFinish.value.withLock { $0 = true }
             }
