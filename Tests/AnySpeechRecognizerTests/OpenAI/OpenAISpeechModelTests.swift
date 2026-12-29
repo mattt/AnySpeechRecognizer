@@ -19,7 +19,7 @@ struct OpenAISpeechModelTests {
         OpenAISpeechModel(
             baseURL: server.baseURL,
             apiKey: apiKey,
-            model: "gpt-4o-transcribe",
+            model: "whisper-1",
             language: language,
             options: options,
             session: server.session
@@ -78,7 +78,7 @@ struct OpenAISpeechModelTests {
         #expect(request.headers["Accept"] == "application/json")
         #expect(request.headers["Content-Type"]?.hasPrefix("multipart/form-data; boundary=") == true)
         #expect(request.fields.map(\.name) == ["model", "response_format", "file"])
-        #expect(request.field("model") == "gpt-4o-transcribe")
+        #expect(request.field("model") == "whisper-1")
         #expect(request.field("response_format") == "json")
         let file = try #require(request.fields.last)
         #expect(file.filename == "audio.wav")
@@ -158,7 +158,7 @@ struct OpenAISpeechModelTests {
         let server = OpenAIStubServer()
         _ = try await transcribe(model(server), [input(frames: 16_000)])
         let request = try #require(server.requests.first)
-        #expect(request.field("model") == "gpt-4o-transcribe")
+        #expect(request.field("model") == "whisper-1")
         #expect(request.field("language") == nil)
     }
 
@@ -698,6 +698,40 @@ struct OpenAISpeechModelTests {
         #expect(results.count == 1)
     }
 
+    /// OpenAI's `gpt-4o-transcribe` models answer `json` only,
+    /// so a request for word times from one fails at preparation and sends nothing.
+    @Test func excludesWordTimesForModelsThatDoNotReturnThem() async throws {
+        let server = OpenAIStubServer()
+        func model(_ identifier: String) -> OpenAISpeechModel {
+            OpenAISpeechModel(baseURL: server.baseURL, model: identifier, session: server.session)
+        }
+        let timed = SpeechRecognitionRequest.transcription(.init(attributeOptions: [.audioTimeRange]))
+        for identifier in [
+            "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-mini-transcribe-2025-12-15",
+            "gpt-4o-transcribe-diarize", "openai/gpt-4o-transcribe",
+        ] {
+            let model = model(identifier)
+            #expect(model.capabilities.transcription?.attributeOptions == [], "\(identifier)")
+            #expect(await model.assetStatus(for: timed) == .unsupported)
+            #expect(await model.assetStatus(for: .transcription(.init())) == .installed)
+            let analyzer = SpeechAnalyzer(
+                modules: [SpeechTranscriber(model: model, attributeOptions: [.audioTimeRange])]
+            )
+            let error = await #expect(throws: SpeechRecognitionError.self) {
+                try await analyzer.prepareToAnalyze(in: nil)
+            }
+            #expect(error?.kind == .unsupportedConfiguration)
+            await analyzer.cancelAndFinishNow()
+        }
+        for identifier in ["whisper-1", "whisper-large-v3", "microsoft/mai-transcribe-2.5"] {
+            #expect(
+                model(identifier).capabilities.transcription?.attributeOptions == [.audioTimeRange],
+                "\(identifier)"
+            )
+        }
+        #expect(server.requests.isEmpty)
+    }
+
     /// Availability and asset status make no request, and the model has no assets.
     @Test func reportsAvailabilityWithoutRequests() async throws {
         let server = OpenAIStubServer()
@@ -714,7 +748,7 @@ struct OpenAISpeechModelTests {
         let transcriber = SpeechTranscriber(model: model, attributeOptions: [.audioTimeRange])
         #expect(try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) == nil)
         #expect(await AssetInventory.status(forModules: [transcriber]) == .installed)
-        #expect(model.modelID == "gpt-4o-transcribe")
+        #expect(model.modelID == "whisper-1")
         #expect(server.requests.isEmpty)
     }
 

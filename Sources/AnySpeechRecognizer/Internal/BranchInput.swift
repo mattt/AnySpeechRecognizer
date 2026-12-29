@@ -246,6 +246,26 @@ final class BranchInput: @unchecked Sendable {
         if ended.output.isEmpty { branch.advance(sourceEnd: sourceEnd) }
     }
 
+    /// Emits the frames that the converter holds, without waiting for the branch's capacity.
+    ///
+    /// Call this method where the analyzer assigns work, while no assigned work is pending,
+    /// so that nothing else uses the converter.
+    /// Input that arrives later starts a new segment.
+    /// - Returns: The mark after the frames, or `nil` when the converter held none.
+    func flushNow() throws -> Int? {
+        guard !branch.isFinished, let sourceEnd = assignedEnd,
+            let ended = try converter.flushSegment()
+        else { return nil }
+        var labels = Labels(count: ended.output.count, sourceEnd: sourceEnd)
+        for audio in ended.output {
+            let mark = try branch.sendNow(labels.item(audio))
+            record(.output, min(audio.endTime, ended.sourceEnd), mark: mark)
+        }
+        let mark = branch.sent
+        record(.flush, ended.sourceEnd, mark: mark)
+        return ended.output.isEmpty ? nil : mark
+    }
+
     /// Sends the flush output of a segment, then records that the flush completed.
     private func send(_ ended: StreamConverter.SegmentEnd, labels: inout Labels) async throws {
         for audio in ended.output {

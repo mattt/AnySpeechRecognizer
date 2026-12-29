@@ -47,7 +47,12 @@ import Speech
 /// The attribute option `audioTimeRange` asks the server for `verbose_json`
 /// with word times, and puts each word's time on the matching run of the result's text.
 /// Not every model supports that format; according to OpenAI's API reference,
-/// `whisper-1` does and `gpt-4o-transcribe` does not.
+/// `whisper-1` does, and the `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` models do not.
+/// For a model identifier whose last path component starts with one of those two names,
+/// such as `gpt-4o-transcribe-diarize` or `openai/gpt-4o-mini-transcribe`,
+/// ``capabilities`` excludes `audioTimeRange`,
+/// so a request for it fails before the model processes audio.
+/// The model cannot tell whether another server model supports the format.
 /// A word that does not match the text keeps its text without a time.
 /// A server that answers without words, or with words that it cannot read,
 /// gives results without times, with the segment's range.
@@ -146,12 +151,16 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
 
     public var modelID: String { model }
 
-    public let capabilities = SpeechRecognitionCapabilities(
-        transcription: .init(reportingOptions: [], attributeOptions: [.audioTimeRange]),
-        liveInput: false,
-        languageControl: true,
-        contextualStrings: true
-    )
+    public let capabilities: SpeechRecognitionCapabilities
+
+    /// Whether a server model can answer `verbose_json` with word times.
+    /// OpenAI's `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` models,
+    /// with their dated and diarizing variants, answer `json` only.
+    /// Another model can, as far as this type knows.
+    static func canTimeWords(model: String) -> Bool {
+        let name = model.split(separator: "/").last ?? Substring(model)
+        return !["gpt-4o-transcribe", "gpt-4o-mini-transcribe"].contains { name.hasPrefix($0) }
+    }
 
     /// Creates a model without sending a request.
     ///
@@ -188,6 +197,15 @@ public struct OpenAISpeechModel: SpeechRecognitionModel {
         self.language = language
         self.options = options
         self.session = session
+        capabilities = SpeechRecognitionCapabilities(
+            transcription: .init(
+                reportingOptions: [],
+                attributeOptions: Self.canTimeWords(model: model) ? [.audioTimeRange] : []
+            ),
+            liveInput: false,
+            languageControl: true,
+            contextualStrings: true
+        )
         optionsProblem = Self.problem(with: options)
     }
 
