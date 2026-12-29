@@ -1432,7 +1432,11 @@ public final actor SpeechAnalyzer {
     }
 
     /// The slots of the modules that a change is removing, and has not removed yet.
-    private var removedSlots: [Slot] { slots.filter(\.input.isRemoved) }
+    /// The change takes the bindings of these modules out before it starts the removal.
+    private var removedSlots: [Slot] {
+        let ids = Set(bindings.map(\.id))
+        return slots.filter { $0.engine.id != native?.id && $0.moduleIDs.isDisjoint(with: ids) }
+    }
 
     private func removeEngines(for removed: [ModuleBinding]) async throws {
         let removedIDs = Set(removed.map(\.id))

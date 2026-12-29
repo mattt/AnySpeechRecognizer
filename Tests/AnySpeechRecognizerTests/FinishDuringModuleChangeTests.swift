@@ -213,6 +213,70 @@ import Testing
         _ = try await completing { await change.result }
     }
 
+    /// A module that runs code on the analyzer's actor while a change claims it.
+    private final class HookedModule: AnalyzerModule, SpeechModule {
+        private let base: SpeechTranscriber
+        private let hook: @Sendable () -> Void
+
+        init(_ base: SpeechTranscriber, hook: @escaping @Sendable () -> Void) {
+            self.base = base
+            self.hook = hook
+        }
+
+        var results: SpeechTranscriber.Results { base.results }
+        var availableCompatibleAudioFormats: [AVAudioFormat] {
+            get async { await base.availableCompatibleAudioFormats }
+        }
+        var binding: ModuleBinding {
+            let (binding, hook) = (base.binding, hook)
+            return ModuleBinding(
+                id: ObjectIdentifier(self),
+                backend: binding.backend,
+                attach: {
+                    hook()
+                    return binding.attach()
+                },
+                detach: binding.detach,
+                deliver: binding.deliver,
+                close: binding.close
+            )
+        }
+    }
+
+    /// A finish can end after a change has started and before the change removes its module.
+    /// The finish does not wait for that module, which joined later, but it still ends it.
+    @Test func aFinishThatEndsJustBeforeARemovalEndsTheModule() async throws {
+        let stop = Gate()
+        let first = FakeExecutor(cancelGate: stop)
+        let late = FakeExecutor()
+        let (kept, removed) = (module(first), module(late))
+        let analyzer = SpeechAnalyzer(modules: [kept])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+        let branch = try #require(await analyzer.inputs.first?.branch)
+        let finish = Task { try await analyzer.finish(after: seconds(2)) }
+        await eventually { branch.waiterCount == 1 }
+        try await completing { try await analyzer.setModules([kept, removed]) }
+        continuation.yield(input(frames: 16_000))
+        await eventually { await late.pulledFrames == 16_000 }
+        // The finish has its audio, and waits for the first module to stop.
+        try await completing { await first.cancelEntered.wait() }
+        let added = HookedModule(module(FakeExecutor())) {
+            // The finish becomes ready while the change holds the analyzer's actor.
+            Task.detached { await stop.open() }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        let change = Task { try await analyzer.setModules([kept, added]) }
+        try await completing { try await finish.value }
+        #expect(await analyzer.state == .finished)
+        _ = try await completing { try await collect(removed) }
+        await eventually { await late.cancelCount == 1 }
+        _ = try await completing { await change.result }
+    }
+
     /// A module that is installed after the finish has chosen its modules also ends.
     @Test(arguments: [Finish.throughEndOfInput, .after])
     func aFinishClosesAModuleThatIsInstalledDuringIt(finish: Finish) async throws {
