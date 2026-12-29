@@ -41,6 +41,9 @@ BUILD_DIRECTORY = Path(os.environ.get("TINYASR_BUILD_DIR", TOOL_DIRECTORY / "bui
 CACHE_DIRECTORY = BUILD_DIRECTORY / "cache"
 REPORTS_DIRECTORY = BUILD_DIRECTORY / "reports"
 
+# The digest of each unpacked file of the pinned revision, and the languages of each pack.
+SOURCES: dict[str, dict[str, Any]] = json.loads((TOOL_DIRECTORY / "sources.json").read_text())
+
 # The lengths of the encoder's windows in frames of 20 ms. A length is a multiple of 16. 256 and 512 hold pieces of
 # 5 and 10 seconds, 1088 holds the longest usual piece of 20 seconds with its silence, and 1536 holds the 30 seconds
 # that the end-of-turn head can read.
@@ -48,7 +51,7 @@ WINDOWS = (256, 512, 1088, 1536)
 
 
 def download(name: str, cache: Path = CACHE_DIRECTORY) -> Path:
-    """The unpacked file `models/<name>.gz` of the pinned revision."""
+    """The unpacked file `models/<name>.gz` of the pinned revision. Its digest is checked for every use."""
     destination = cache / name
     if not destination.exists():
         packed = hf_hub_download(REPOSITORY, f"models/{name}.gz", revision=REVISION, local_dir=cache / "download")
@@ -56,6 +59,8 @@ def download(name: str, cache: Path = CACHE_DIRECTORY) -> Path:
         partial.write_bytes(gzip.decompress(Path(packed).read_bytes()))
         partial.replace(destination)
         Path(packed).unlink()
+    if (digest := sha256(destination)) != SOURCES[name]["sha256"]:
+        raise SystemExit(f"error: {destination} has the digest {digest}, which is not the pinned one; delete the file")
     return destination
 
 
