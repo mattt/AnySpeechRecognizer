@@ -83,6 +83,23 @@ struct ModelOptionsTests {
         }
     }
 
+    /// `--backend tinyasr` needs a language, which selects the pack, and has no versions.
+    @Test func selectsATinyASRPack() throws {
+        let (options, _) = try parse([
+            "--backend", "tinyasr", "--locale", "uz-Cyrl", "--model-directory", "/tmp/uz",
+        ])
+        let model = try #require(options.model() as? TinyASRSpeechModel)
+        #expect(model.language == Locale.Language(identifier: "uz-Cyrl"))
+        #expect(model.pack == "uz")
+        #expect(model.assets == .directory(URL(fileURLWithPath: "/tmp/uz")))
+        #expect(options.attributeOptions(for: model) == [.audioTimeRange])
+        for arguments in [[], ["--locale", ""], ["--locale", "en", "--version", "1"]] {
+            #expect(throws: (any Error).self) {
+                try ModelOptions.parse(["--backend", "tinyasr"] + arguments)
+            }
+        }
+    }
+
     /// `--backend gemini` has a default model, and otherwise takes the options of `openai`.
     @Test func selectsGemini() throws {
         let (options, results) = try parse(["--backend", "gemini", "--live"])

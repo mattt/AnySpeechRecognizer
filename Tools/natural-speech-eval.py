@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import unicodedata
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -74,6 +75,11 @@ FLEURS_LANGUAGES = {
     "ja": "ja_jp",
     "ko": "ko_kr",
     "yue": "yue_hant_hk",
+    "en": "en_us",
+    "es": "es_419",
+    "it": "it_it",
+    "pt": "pt_br",
+    "bn": "bn_in",
 }
 FLEURS_FILES = 100
 # Subsets scored by character error rate: Chinese and Japanese do not separate words,
@@ -112,6 +118,9 @@ SYSTEMS = {
     "cohere-2.0-file": ["--backend", "cohere", "--version", "2.0"],
     "cohere-2.0-nano-file": ["--backend", "cohere", "--version", "2.0-nano"],
 }
+# TinyASR takes the language of the subset, and --model-directory must have a pack with it.
+for language in ["en", "es", "it", "pt", "bn"]:
+    SYSTEMS[f"tinyasr-{language}-file"] = ["--backend", "tinyasr", "--locale", language]
 for version in ["v2", "v2.1"]:
     for mode in ["file", "live"]:
         for units in ["cpuAndNeuralEngine", "cpuAndGPU"]:
@@ -434,14 +443,13 @@ def basic_words(text: str) -> list[str]:
     """
     text = text.lower().replace("’", "'").replace("‘", "'")
     text = re.sub(r"[-‐‑–—/]", " ", text)
-    text = re.sub(r"[^\w\s']", " ", text)
+    # `\w` leaves out combining marks, such as the vowel signs of Bengali.
+    text = "".join(c if unicodedata.category(c)[0] == "M" else re.sub(r"[^\w\s']", " ", c) for c in text)
     return [word for word in (token.strip("'") for token in text.split()) if word]
 
 
 def characters(text: str) -> list[str]:
     """Lowercase characters without punctuation, symbols, or spaces, after NFKC normalization."""
-    import unicodedata
-
     text = unicodedata.normalize("NFKC", text).lower()
     return [c for c in text if not c.isspace() and unicodedata.category(c)[0] not in "PSZC"]
 
@@ -894,7 +902,7 @@ def main() -> None:
             command.add_argument("--limit", type=int, help="Only the first files of the subset.")
             command.add_argument(
                 "--model-directory",
-                help="A staged Parakeet, Qwen3-ASR, or Cohere directory, passed to the CLI.",
+                help="A staged Parakeet, Qwen3-ASR, Cohere, or TinyASR directory, passed to the CLI.",
             )
             command.add_argument(
                 "--warm-up", action="store_true", help="Run the first file once more, unrecorded."

@@ -31,7 +31,7 @@ let package = Package(
             dependencies: [
                 "AnySpeechRecognizer", .product(name: "HuggingFace", package: "swift-huggingface"),
             ],
-            resources: [.copy("Cohere/Fixtures")]
+            resources: [.copy("Cohere/Fixtures"), .copy("TinyASR/TinyASRFixtures")]
         ),
         .testTarget(name: "HearTests", dependencies: ["hear", "AnySpeechRecognizer"]),
     ],

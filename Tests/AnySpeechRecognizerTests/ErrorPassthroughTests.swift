@@ -140,9 +140,19 @@ private struct InputFailure: Error, Equatable { let id: Int }
         await expectLoadFailure(of: CohereSpeechModel(assets: .directory(directory)))
     }
 
+    @Test func tinyASRReportsAModelThatDoesNotLoad() async throws {
+        let directory = URL.temporaryDirectory.appending(path: "anyspeech-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try TinyASRModelTests.stage(TinyASRTestSupport.configuration, in: directory)
+        await expectLoadFailure(
+            of: TinyASRSpeechModel(language: .init(identifier: "en"), assets: .directory(directory))
+        )
+    }
+
     /// The built-in executors with fake engines, and audio that gives each one a result.
     enum BuiltIn: CaseIterable {
-        case parakeet, qwen, cohere
+        case parakeet, qwen, cohere, tinyASR
 
         func make() async throws -> (any SpeechRecognitionExecutor, [Float]) {
             switch self {
@@ -176,6 +186,10 @@ private struct InputFailure: Error, Equatable { let id: Int }
                     )
                 )
                 return (executor, CohereTestSupport.noise(count: 5 * 16_000))
+            case .tinyASR:
+                let executor = TinyASRExecutor(model: TinyASRExecutorTests.model)
+                try await executor.use(TinyASRTestSupport.networks())
+                return (executor, TinyASRTestSupport.speech([(0.5, 0), (1, 1)], tail: 1))
             }
         }
     }
