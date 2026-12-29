@@ -138,7 +138,8 @@ struct TinyASRExecutorTests {
             }
         }
         let ranges = received.volatileRanges.withLock { $0 }
-        #expect(ranges == results.map { $0.isFinal ? nil : $0.range })
+        // Finalization also clears the range, in case the last piece has no words.
+        #expect(ranges == results.map { $0.isFinal ? nil : $0.range } + [nil])
     }
 
     @Test func omitsTimesUnlessRequested() async throws {

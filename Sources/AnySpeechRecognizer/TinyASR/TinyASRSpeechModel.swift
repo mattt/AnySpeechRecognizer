@@ -429,6 +429,8 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
                     next.recognizer.endedSentence = run.recognizer.endedSentence
                 }
                 endedSentence = run.recognizer.endedSentence
+                // The words of the last volatile result can be gone from the final results.
+                if runs.isEmpty, reportsVolatileResults { results?.setVolatileRange(nil) }
             } else {
                 if reportsVolatileResults,
                     let segment = try reportingBackendFailures({ try run.recognizer.openSegment() })
