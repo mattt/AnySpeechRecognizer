@@ -859,6 +859,44 @@ struct AppleIntegration {
         }
     }
 
+    /// The end of the input can be later than the last audio that Speech gets:
+    /// the last buffer can start after a gap and have no frames after its conversion.
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [(16_000.0, 0), (48_000, 0), (48_000, 1)],
+        [false, true]
+    )
+    func aLastBufferWithoutFramesAfterAGapEndsTheInput(
+        last: (rate: Double, frames: Int),
+        starts: Bool
+    ) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        // Speech's preparation can take seconds on a busy Mac, so it is not in the limits below.
+        try await analyzer.prepareToAnalyze(in: nil)
+        let (stream, continuation) = liveInput()
+        continuation.yield(input(frames: Int(last.rate), sampleRate: last.rate))
+        let buffer = input(frames: last.frames, sampleRate: last.rate).buffer
+        continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: seconds(2)))
+        continuation.finish()
+        do {
+            if starts {
+                try await analyzer.start(inputSequence: stream)
+            } else {
+                _ = try await completing(within: .seconds(20)) {
+                    try await analyzer.analyzeSequence(stream)
+                }
+            }
+            try await completing(within: .seconds(20)) {
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+        #expect(await analyzer.state == .finished)
+    }
+
     /// Ways to finish a session after its last input.
     enum Finish: CaseIterable, Sendable { case throughEndOfInput, throughTime }
 

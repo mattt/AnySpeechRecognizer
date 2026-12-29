@@ -498,7 +498,9 @@ actor NativeEngine: AnalysisEngine {
             let segment = NativeInput(branch: branch, first: first)
             try await analyze(segment, with: analyzer)
             repeatSpeechRequests()
-            markConsumed(through: segment.end)
+            // The input can end after the segment's audio:
+            // the last source buffer can start after a gap and give no converted frames.
+            markConsumed(through: max(segment.end, branch.pulledThrough ?? segment.end))
             if segment.reachedEnd { return }
         }
     }
