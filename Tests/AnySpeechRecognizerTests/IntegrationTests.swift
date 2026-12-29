@@ -2,6 +2,7 @@ import AVFoundation
 import CoreMedia
 import Foundation
 import Speech
+import Synchronization
 import Testing
 
 @testable import AnySpeechRecognizer
@@ -802,6 +803,193 @@ struct AppleIntegration {
         #expect(await analyzer.state == .finished)
         #expect(await analyzer.modules.count == 1)
         #expect(try await completing { try await collect(added) }.isEmpty)
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// A change of Apple-backed modules, as the indexes of the modules
+    /// that the analyzer has and that Speech's analyzer then gets.
+    struct ModuleHistory: Sendable, CustomTestStringConvertible {
+        var modules: [[Int]]
+        var calls: [[Int]]
+        /// The indexes of the dictation modules.
+        var dictation: Set<Int> = []
+        var testDescription: String { modules.map(\.description).joined(separator: " > ") }
+    }
+
+    /// A change first removes modules from Speech's analyzer and then adds the new ones.
+    /// Speech's recognition service can stop if one call does both.
+    ///
+    /// Speech ends the process if a change names the modules that stay in another order
+    /// than its own. It moves its last module to the place of a module that it removes.
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: [
+            ModuleHistory(modules: [[0], [1]], calls: [[], [1]]),
+            ModuleHistory(modules: [[0, 1], [0, 2]], calls: [[0], [0, 2]], dictation: [0]),
+            ModuleHistory(modules: [[0, 1], [0, 2]], calls: [[0], [0, 2]], dictation: [1, 2]),
+            ModuleHistory(
+                modules: [[0, 1, 2], [1, 2, 3], [1, 2, 4]],
+                calls: [[1, 2], [2, 1, 3], [2, 1], [2, 1, 4]]
+            ),
+            ModuleHistory(
+                modules: [[0, 1, 2, 3], [1, 2, 3], [1, 2, 3, 4], [2, 3, 4]],
+                calls: [[1, 2, 3], [3, 1, 2, 4], [3, 2, 4]]
+            ),
+            ModuleHistory(modules: [[0, 1, 2], [1, 2], [2], [2, 3]], calls: [[1, 2], [2], [2, 3]]),
+        ]
+    )
+    func aChangeOfAppleModulesKeepsAnOrderThatSpeechAccepts(history: ModuleHistory) async throws {
+        let count = try #require(history.modules.joined().max()) + 1
+        let modules = (0 ..< count).map { index -> any AnySpeechRecognizer.SpeechModule in
+            history.dictation.contains(index)
+                ? DictationTranscriber(locale: locale, preset: .longDictation)
+                : SpeechTranscriber(locale: locale, preset: .transcription)
+        }
+        let results = modules.map { module in
+            Task {
+                if let module = module as? DictationTranscriber {
+                    _ = try await collect(module)
+                } else if let module = module as? SpeechTranscriber {
+                    _ = try await collect(module)
+                }
+            }
+        }
+        // Speech's own modules have no names, so the test finds each one by its first call.
+        let analyzer = SpeechAnalyzer(modules: history.modules[0].map { modules[$0] })
+        let (stream, continuation) = liveInput()
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+        let native = try #require(await analyzer.native)
+        var indexes: [ObjectIdentifier: Int] = [:]
+        let calls = Mutex<[[ObjectIdentifier]]>([])
+        await native.use(replaceModules: { speech, modules in
+            calls.withLock { $0.append(modules.map { ObjectIdentifier($0) }) }
+            try await speech.setModules(modules)
+        })
+        func record() async {
+            for (binding, member) in await native.members {
+                indexes[ObjectIdentifier(member.module)] =
+                    modules.firstIndex { ObjectIdentifier($0) == binding.id }
+            }
+        }
+        await record()
+        for (before, after) in zip(history.modules, history.modules.dropFirst()) {
+            try await completing { try await analyzer.setModules(after.map { modules[$0] }) }
+            await record()
+            for index in Set(before).subtracting(after) {
+                try await completing { try await results[index].value }
+            }
+        }
+        #expect(calls.withLock { $0 }.map { $0.map { indexes[$0] } } == history.calls)
+        continuation.yield(input(frames: 16_000))
+        continuation.finish()
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        for result in results { try await completing { try await result.value } }
+        #expect(await analyzer.state == .finished)
+    }
+
+    /// Apple does not document the order of the modules that Speech reports,
+    /// so a list that does not name exactly the modules that stay loses none and adds none.
+    @Test func aListOfModulesThatDoesNotMatchKeepsTheModulesThatStay() throws {
+        let modules = try (0 ..< 4).map { _ in
+            try Self.member(SpeechTranscriber(locale: locale, preset: .transcription)).member.module
+        }
+        func order(_ kept: [Int], reported: [Int]) -> [Int?] {
+            NativeEngine.inSpeechOrder(kept.map { modules[$0] }, modules: reported.map { modules[$0] })
+                .map { module in modules.firstIndex { $0 === module } }
+        }
+        #expect(order([0, 1, 2], reported: [2, 0, 1]) == [2, 0, 1])
+        #expect(order([0, 1, 2], reported: [2, 3, 0]) == [2, 0, 1])
+        #expect(order([0, 1], reported: []) == [0, 1])
+        #expect(order([], reported: [0, 1]) == [])
+    }
+
+    /// The module that a change removes keeps the results that are final,
+    /// and the modules that stay do not lose any.
+    @Test(.timeLimit(.minutes(1)))
+    func aRemovalBeforeOtherAppleModulesKeepsTheResults() async throws {
+        let modules = (0 ..< 3).map { _ in
+            SpeechTranscriber(locale: locale, preset: .transcription)
+        }
+        let analyzer = SpeechAnalyzer(modules: modules)
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await analyzer.finalize(through: end)
+        try await completing { try await analyzer.setModules(Array(modules[1...])) }
+        let removed = try await completing { try await collect(modules[0]) }
+        try await completing { try await analyzer.finalizeAndFinishThroughEndOfInput() }
+        #expect(!texts(removed).isEmpty)
+        for module in modules[1...] {
+            let kept = try await completing { try await collect(module) }
+            #expect(texts(removed) == texts(kept))
+        }
+    }
+
+    /// While a change adds the modules that replace every Apple-backed module,
+    /// a request for a time that the input has passed has no module to wait for.
+    @Test(.timeLimit(.minutes(1)), arguments: ["finalize", "through", "after"])
+    func aRequestDuringAReplacementOfEveryAppleModuleSucceeds(request: String) async throws {
+        let first = SpeechTranscriber(locale: locale, preset: .transcription)
+        let second = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await analyzer.inputs.first?.branch.processed == 1 }
+        let adding = Gate()
+        let release = Gate()
+        try await #require(analyzer.native).use(replaceModules: { speech, modules in
+            if !modules.isEmpty {
+                await adding.open()
+                await release.wait()
+            }
+            try await speech.setModules(modules)
+        })
+        let change = Task { try await analyzer.setModules([second]) }
+        try await completing { await adding.wait() }
+        let answer = await finishing(within: .seconds(5)) {
+            switch request {
+            case "finalize": try await analyzer.finalize(through: seconds(0.5))
+            case "through": try await analyzer.finalizeAndFinish(through: seconds(0.5))
+            default: try await analyzer.finish(after: seconds(0.5))
+            }
+        }
+        #expect(throws: Never.self) { try #require(answer).get() }
+        #expect(await (analyzer.state == .finished) == (request != "finalize"))
+        await release.open()
+        _ = try await completing { await change.result }
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// If Speech has no format for an added module, the session fails.
+    /// A model module that the same change removes still finalizes first.
+    @Test(.timeLimit(.minutes(1)))
+    func aRemovedModelModuleKeepsItsLastResultsWhenAnAppleModuleCannotJoin() async throws {
+        let apple = DictationTranscriber(locale: locale, preset: .longDictation)
+        let gate = Gate()
+        let executor = FakeExecutor(deferred: [snapshot("Last.")], finalizeGate: gate)
+        let model = SpeechTranscriber(model: FakeModel(executor: executor))
+        let analyzer = SpeechAnalyzer(modules: [apple, model])
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await eventually { await executor.pulledFrames == 16_000 }
+        try await #require(analyzer.native).use(findFormat: { _, _ in nil })
+        let added = SpeechTranscriber(locale: locale, preset: .transcription)
+        let change = Task { try await analyzer.setModules([apple, added]) }
+        try await completing { await executor.finalizeEntered.wait() }
+        // The change does not fail while the removed module finalizes.
+        try await Task.sleep(for: .milliseconds(50))
+        await gate.open()
+        await #expect(throws: SpeechRecognitionError.self) {
+            try await completing { try await change.value }
+        }
+        #expect(texts(try await completing { try await collect(model) }) == ["Last."])
+        #expect(await analyzer.state == .failed)
         await analyzer.cancelAndFinishNow()
     }
 

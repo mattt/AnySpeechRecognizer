@@ -720,7 +720,26 @@ actor NativeEngine: AnalysisEngine {
         try await analyzer?.setContext(context)
     }
 
+    /// The modules that stay in Speech's analyzer, in the order for its next change.
+    ///
+    /// Speech moves its last module to the place of a module that it removes,
+    /// and it ends the process if a change names the modules that stay in another order.
+    /// Its `modules` property has the order that it expects.
+    /// Apple does not document this: it is the behavior of macOS 27.0.1.
+    /// If the property leaves out a module that stays, the module comes last, as an added one.
+    static func inSpeechOrder(
+        _ kept: [any Speech.SpeechModule],
+        modules: [any Speech.SpeechModule]
+    ) -> [any Speech.SpeechModule] {
+        let ordered = modules.filter { module in kept.contains { $0 === module } }
+        return ordered + kept.filter { module in !ordered.contains { $0 === module } }
+    }
+
     /// Replaces the native modules, keeping the native analyzer's timeline.
+    ///
+    /// The analyzer removes modules and adds them in two calls:
+    /// Speech's recognition service can stop, and the session then fails,
+    /// if one call to Speech does both.
     /// - Returns: Whether the engine installed the modules. It does not when it closes first,
     ///   and it adds no module after it has asked Speech to finish.
     @discardableResult
@@ -732,17 +751,23 @@ actor NativeEngine: AnalysisEngine {
         }
         let added = newMembers.filter { new in !members.contains { $0.binding.id == new.binding.id }
         }
-        let modules = newMembers.map(\.member.module)
         if analyzer != nil, !added.isEmpty {
             // The engine can close during the query, whose answer then has no meaning.
             do {
-                _ = try await inputFormat(for: modules, considering: nil)
+                _ = try await inputFormat(for: newMembers.map(\.member.module), considering: nil)
             } catch { if acceptsModules { throw error } }
             guard acceptsModules else { return false }
         }
-        if let analyzer {
+        if let analyzer, !added.isEmpty || !removed.isEmpty {
+            let kept = members.filter { old in
+                newMembers.contains { $0.binding.id == old.binding.id }
+            }
             do {
-                try await replaceModules(analyzer, modules)
+                let staying = await Self.inSpeechOrder(
+                    kept.map(\.member.module),
+                    modules: analyzer.modules
+                )
+                try await replaceModules(analyzer, staying + added.map(\.member.module))
             } catch { if acceptsModules { throw error } }
         }
         // Speech can have finished before the change reached it.
