@@ -101,6 +101,21 @@ private func text(_ results: [SpeechRecognitionResult]) -> String {
     #expect(volatile.resultsFinalizationTime == .zero)
 }
 
+/// After a flush, a volatile result ends after the finalized time,
+/// because one that ends at or before it would count as final.
+@Test func volatileResultsEndAfterTheFinalizedTime() throws {
+    var builder = builder()
+    // "Again" ends at frame 4.
+    let finals = builder.commit([token(4, frame: 0, frames: 4)], flush: true)
+    #expect(finals.last?.resultsFinalizationTime == CMTime(value: 4 * 1280, timescale: 16_000))
+    #expect(builder.volatileResult([token(5, frame: 1)]) == nil)
+    #expect(builder.volatileResult([token(5, frame: 3)]) == nil)
+    // A later word keeps the earlier one in the text.
+    let volatile = try #require(builder.volatileResult([token(5, frame: 1), token(6, frame: 6)]))
+    #expect(!volatile.isFinal)
+    #expect(String(volatile.text.characters) == " and again")
+}
+
 @Test func wordEndsAreClippedToReceivedAudio() throws {
     var builder = builder(received: 1_500)
     let finals = builder.commit([token(4, frame: 0, frames: 4)], flush: true)

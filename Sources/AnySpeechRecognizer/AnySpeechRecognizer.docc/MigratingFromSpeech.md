@@ -92,6 +92,17 @@ do {
 }
 ```
 
+### Start the input before you finish
+
+``SpeechAnalyzer-15uy6/finalizeAndFinishThroughEndOfInput()``
+waits for the input operation that is active when you call it.
+If no input operation has started, the package's session finishes without input,
+at once or after a preparation that is in progress,
+and an input operation that starts later throws an error.
+Speech's analyzer waits in this case until an input sequence starts and ends.
+So if one task starts the input and another task finishes the session,
+make the second task wait until the first one has started the input.
+
 ### Expect one order of asset states
 
 ``AssetInventory-enum/Status`` declares its cases in the order of Speech in OS 27,

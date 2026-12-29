@@ -49,7 +49,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.0")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.1")
 ```
 
 The package uses
@@ -172,13 +172,6 @@ but final results are never dropped;
 too many unread final results fail the session with
 `SpeechRecognitionError.bufferOverflow`.
 
-If a module that is not Apple-backed was added after the last buffer,
-its removal with `setModules(_:)` waits until the next buffer arrives,
-the active input operation ends after it has read audio,
-or the session is cancelled.
-`finish(after:)` does not end this wait.
-To avoid the wait, remove the module after it has received a buffer.
-
 If you stop reading results early, cancel the analyzer:
 
 ```swift
@@ -199,11 +192,14 @@ If the session already failed, it keeps the original error.
 Keep a reference to an analyzer that reads input by itself.
 Releasing it ends the input and closes every module's results,
 and the results that are already published can still be read.
-Two operations delay the release until they end:
+Three operations delay the release until they end:
 the preparation of the modules for the first buffer,
-and, after the last buffer, the wait until each module has read its input.
+after the last buffer, the wait until each module has read its input,
+and, after an input without audio, the check that each model is available.
 An analyzer that you start with `finishAfterFile: true`
 finishes its file without a reference.
+You can also finish such a session yourself:
+a finish that you call after the file has ended waits for the analyzer's own finish.
 
 `finish(after:)` and `finalizeAndFinish(through:)` can finish a session
 while an input operation is still reading input.
@@ -495,6 +491,11 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
+A request for `.audioTimeRange` fails
+with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
+when the last path component of the model ID starts with
+`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, such as `openai/gpt-4o-transcribe`.
+This check applies to every server, also one that you pass as `baseURL`.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
 For another server, pass its base URL, such as `https://openrouter.ai/api/v1`,
@@ -890,6 +891,12 @@ the session's first preparation happens at its first buffer,
 so for the modules that it prepares, an unavailable model, missing required assets,
 and a configuration that only the executor's `prepare(_:)` rejects
 fail after the analyzer has read that buffer.
+An input operation that reads no audio starts no preparation.
+If no preparation has started when that operation ends,
+the analyzer calls `availability(for:)` for each module that runs a model's executor.
+For `.unavailable`, the operation throws the same error and the session fails.
+The analyzer does not call the executor's `prepare(_:)` there,
+so a configuration that only `prepare(_:)` rejects does not fail with empty input.
 Callers who need these errors before any input can call `prepareToAnalyze(in:)` first.
 After that, `setModules(_:)` prepares an added module during the change.
 The error's kind is `.missingAssets` for `.assetsNotInstalled` and `.assetsInstalling`,
@@ -1033,6 +1040,15 @@ $ swift run hear transcribe recording.wav --backend gemini --locale en-US --word
 With `--backend openai` or `gemini`, `--request-timeout` sets how many seconds
 a request waits for a slow server, in place of the default of 300.
 
+`hear` keeps no URL cache on disk.
+When it starts, it deletes the one that versions 0.3.0 to 0.5.0 left,
+which can contain the API key and the audio,
+and warns about files that it finds but cannot delete.
+A renamed copy of `hear` or a copy in an app does not delete old files,
+so delete `Cache.db`, `Cache.db-wal`, `Cache.db-shm`, and `fsCachedData` by hand
+from the folder with the copy's name or the app's bundle identifier
+in `~/Library/Caches` and in the directory that `getconf DARWIN_USER_CACHE_DIR` prints.
+
 `prepare` is the only command that downloads;
 `status` checks assets without downloading.
 
@@ -1162,16 +1178,12 @@ was 25.73% for v2 and 23.42% for v2.1.
   and the opt-in integration tests have not been run.
 - `GeminiSpeechModel` has not been run against Google's server.
   Its tests use answers written from the examples in Google's documentation.
-- With Apple's analyzer, `finalize(through:)` for the newest audio
-  can wait until more input arrives while the input stream stays open.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
-- After you remove the last Apple-backed module during live input,
-  `finalize(through:)`, `finalizeAndFinish(through:)`,
-  and `finalizeAndFinishThroughEndOfInput()` wait until you cancel the session.
-  To avoid this, add another Apple-backed module before the last audio arrives.
-  `finish(after:)` returns, but it does not finalize the other modules.
+- If you add an Apple-backed module to a running session that has none,
+  audio that arrives while `setModules(_:)` adds the module
+  can produce no results for it when no more audio follows.
 - An interrupted download keeps the files that finished,
   but a partial file starts over
   ([swift-huggingface#97](https://github.com/huggingface/swift-huggingface/issues/97)).
