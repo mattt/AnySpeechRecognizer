@@ -859,6 +859,194 @@ struct AppleIntegration {
         }
     }
 
+    /// When Speech answers a finish, relative to an error of its analysis.
+    enum FinishAnswer: CaseIterable { case successFirst, successLater, failureLater, never }
+
+    /// The error of an analysis when Speech closes the connection to its service.
+    private static let closedConnection = NSError(
+        domain: NSCocoaErrorDomain,
+        code: NSXPCConnectionInvalid
+    )
+
+    /// Speech can close the connection to its service while it finishes, or after that,
+    /// and its analysis then throws an error.
+    /// The error does not fail the session if the finish succeeds.
+    /// If the finish fails, or does not answer in time, the session fails.
+    /// The error ends a finalization that Speech has not answered in every case.
+    @Test(.timeLimit(.minutes(1)), arguments: FinishAnswer.allCases)
+    func anErrorOfSpeechsAnalysisWaitsForTheFinish(answer: FinishAnswer) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let asked = Gate()
+        let finished = Gate()
+        let requested = Gate()
+        let answered = Gate()
+        let never = Gate()
+        try await #require(analyzer.native).use(
+            analyze: { speech, segment in
+                Task { _ = try? await speech.analyzeSequence(segment) }
+                await (answer == .successFirst ? finished : asked).wait()
+                throw Self.closedConnection
+            },
+            finalize: { _, _ in
+                await requested.open()
+                await answered.wait()
+            },
+            finishAfter: { speech, time in
+                if answer == .never {
+                    await asked.open()
+                    return await never.wait()
+                }
+                if answer != .failureLater { try await speech.finish(after: time) }
+                await asked.open()
+                // The analysis throws before this call returns, or after that.
+                let pause = Task { try await Task.sleep(for: .milliseconds(50)) }
+                if answer == .successFirst {
+                    Task {
+                        try? await pause.value
+                        await finished.open()
+                    }
+                } else {
+                    try await pause.value
+                }
+                if answer == .failureLater { throw Self.closedConnection }
+            },
+            finishLimit: answer == .never ? .milliseconds(100) : .seconds(30)
+        )
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        let finalization = Task { try await analyzer.finalize(through: seconds(1)) }
+        await requested.wait()
+        let result = await finishing(within: .seconds(5)) {
+            try await analyzer.finish(after: seconds(1))
+        }
+        let finalized = await finishing(within: .seconds(5)) { try await finalization.value }
+        for gate in [answered, never] { await gate.open() }
+        if answer == .successFirst || answer == .successLater {
+            #expect(throws: Never.self) { try #require(result).get() }
+            #expect(throws: CancellationError.self) { try #require(finalized).get() }
+            #expect(await analyzer.state == .finished)
+        } else {
+            for outcome in [result, finalized] {
+                let error = #expect(throws: NSError.self) { try #require(outcome).get() }
+                #expect(error == Self.closedConnection)
+            }
+            #expect(await analyzer.state == .failed)
+        }
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// Another error of Speech's analysis can mean that results are missing,
+    /// so it fails the session although the finish succeeds.
+    @Test(.timeLimit(.minutes(1)))
+    func anotherErrorOfSpeechsAnalysisFailsTheFinish() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let finished = Gate()
+        try await #require(analyzer.native).use(
+            analyze: { speech, segment in
+                Task { _ = try? await speech.analyzeSequence(segment) }
+                await finished.wait()
+                throw TestFailure.backend
+            },
+            finishAfter: { speech, time in
+                try await speech.finish(after: time)
+                await finished.open()
+            }
+        )
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        await #expect(throws: TestFailure.backend) {
+            try await completing { try await analyzer.finish(after: seconds(1)) }
+        }
+        #expect(await analyzer.state == .failed)
+    }
+
+    /// The cancellation of a session ends the wait of an analysis error for Speech's finish.
+    @Test(.timeLimit(.minutes(1)))
+    func aCancellationEndsTheWaitForSpeechsFinish() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let asked = Gate()
+        let never = Gate()
+        try await #require(analyzer.native).use(
+            analyze: { speech, segment in
+                Task { _ = try? await speech.analyzeSequence(segment) }
+                await asked.wait()
+                throw Self.closedConnection
+            },
+            finishAfter: { _, _ in
+                await asked.open()
+                await never.wait()
+            },
+            finishLimit: .seconds(50)
+        )
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        let finish = Task { try await analyzer.finish(after: seconds(1)) }
+        try await completing { await asked.wait() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await analyzer.state != .failed)
+        try await completing(within: .seconds(5)) { await analyzer.cancelAndFinishNow() }
+        await #expect(throws: CancellationError.self) { try await finish.value }
+        #expect(await analyzer.state == .cancelled)
+        await never.open()
+    }
+
+    /// A finalization can wait for audio that Speech has read and not processed yet
+    /// when the analysis throws an error after Speech's finish.
+    @Test(.timeLimit(.minutes(1)))
+    func anErrorOfSpeechsAnalysisEndsAFinalizationOfLaterAudio() async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let native = try #require(await analyzer.native)
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        let read = Gate()
+        let finished = Gate()
+        await native.use(
+            analyze: { speech, segment in
+                var iterator = segment.makeAsyncIterator()
+                let first = try #require(await iterator.next())
+                let audio = AsyncStream { $0.yield(first) }
+                Task { _ = try? await speech.analyzeSequence(audio) }
+                _ = try await iterator.next()
+                await read.open()
+                await finished.wait()
+                throw Self.closedConnection
+            },
+            finishAfter: { speech, time in
+                // Speech reads one more buffer while it finishes.
+                continuation.yield(input(frames: 8_000))
+                await read.wait()
+                try await speech.finish(after: time)
+                Task {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    await finished.open()
+                }
+            }
+        )
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 8_000))
+        let finalization = Task { try await analyzer.finalize(through: seconds(1)) }
+        try await analyzer.finish(after: seconds(0.5))
+        let finalized = await finishing(within: .seconds(5)) { try await finalization.value }
+        #expect(throws: CancellationError.self) { try #require(finalized).get() }
+        #expect(await analyzer.state == .finished)
+        await analyzer.cancelAndFinishNow()
+        finalization.cancel()
+    }
+
     /// The end of the input can be later than the last audio that Speech gets:
     /// the last buffer can start after a gap and have no frames after its conversion.
     @Test(

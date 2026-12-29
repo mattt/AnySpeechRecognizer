@@ -341,7 +341,11 @@ actor NativeEngine: AnalysisEngine {
     /// so from then on the engine adds no module.
     private var speechFinishes = false
     /// Whether Speech's analyzer has finished.
-    private var speechFinished = false
+    private var speechFinished: Bool { speechFinish.value.withLock { $0 } }
+    /// Records Speech's finish where its call returns, before the engine's actor gets the answer.
+    private let speechFinish = EndFlag()
+    /// Whether Speech's analysis has thrown an error after the finish.
+    private var analysisFailed = false
     /// Whether the engine has cancelled Speech's analyzer, which then answers a finalization
     /// also when it has discarded the results.
     private var speechCancelled = false
@@ -389,6 +393,10 @@ actor NativeEngine: AnalysisEngine {
     private var moduleRequests: [Int: (ids: Set<ObjectIdentifier>, work: Task<Void, any Error>)] =
         [:]
     private var moduleRequestCount = 0
+    /// The call that finishes Speech's analyzer, once it has started.
+    private var speechFinishCall: Task<Void, any Error>?
+    /// How long an error of Speech's analysis waits for the answer to the finish.
+    private var speechFinishLimit: Duration = .seconds(5)
     /// The last call to Speech's analyzer, for tests.
     private(set) var lastSpeechCall: Task<Void, any Error>?
 
@@ -399,7 +407,8 @@ actor NativeEngine: AnalysisEngine {
         analyze: Analysis? = nil,
         finalize: Finalization? = nil,
         finishThroughEndOfInput: FinishThroughEndOfInput? = nil,
-        finishAfter: FinishAfter? = nil
+        finishAfter: FinishAfter? = nil,
+        finishLimit: Duration? = nil
     ) {
         if let analyze { analyzeSpeech = analyze }
         if let finalize { finalizeSpeech = finalize }
@@ -407,6 +416,7 @@ actor NativeEngine: AnalysisEngine {
         if let replaceModules { self.replaceModules = replaceModules }
         if let finishThroughEndOfInput { finishSpeechThroughEndOfInput = finishThroughEndOfInput }
         if let finishAfter { finishSpeechAfter = finishAfter }
+        if let finishLimit { speechFinishLimit = finishLimit }
     }
 
     private var natives: [any Speech.SpeechModule] { members.map(\.member.module) }
@@ -496,7 +506,21 @@ actor NativeEngine: AnalysisEngine {
             case .end: return
             }
             let segment = NativeInput(branch: branch, first: first)
-            try await analyze(segment, with: analyzer)
+            do {
+                try await analyze(segment, with: analyzer)
+            } catch {
+                // Speech can close the connection to its service while it finishes,
+                // for example if it was preparing for audio after a gap in the start times.
+                // The analysis then throws, also when the finish succeeds.
+                // Another error can mean that results are missing, so it fails the session.
+                guard Self.isClosedConnection(error), await speechFinishSucceeds()
+                else { throw error }
+                // Speech does not process the audio that it has read,
+                // so the finalizations that wait for that audio end here.
+                analysisFailed = true
+                branch.finish(throwing: CancellationError())
+                return
+            }
             repeatSpeechRequests()
             // The input can end after the segment's audio:
             // the last source buffer can start after a gap and give no converted frames.
@@ -524,6 +548,32 @@ actor NativeEngine: AnalysisEngine {
         } onCancel: {
             analysis.cancel()
         }
+    }
+
+    /// Whether an error says that the connection to Speech's service is closed.
+    private static func isClosedConnection(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSCocoaErrorDomain && error.code == NSXPCConnectionInvalid
+    }
+
+    /// Whether Speech has finished without an error.
+    ///
+    /// Speech's analysis can throw its error before Speech answers the finish that caused it.
+    /// The wait for the answer has a limit, because Speech can also leave it out.
+    private func speechFinishSucceeds() async -> Bool {
+        guard let speechFinishCall, !speechFinished, !cancelled else { return speechFinished }
+        let wait = CancellableWait()
+        analysisWait = wait
+        let limit = Task { [speechFinishLimit] in
+            try await Task.sleep(for: speechFinishLimit)
+            wait.cancel()
+        }
+        defer {
+            limit.cancel()
+            analysisWait = nil
+        }
+        try? await wait.wait(for: speechFinishCall)
+        return speechFinished
     }
 
     private func markConsumed(through end: CMTime) {
@@ -628,7 +678,10 @@ actor NativeEngine: AnalysisEngine {
     /// so the wait ends when the caller or the session is cancelled, or the session fails.
     /// The call then reports a later failure, other than `CancellationError`,
     /// to the session itself.
-    private func callSpeech(_ body: @escaping @Sendable () async throws -> Void) async throws {
+    private func callSpeech(
+        finishes: Bool = false,
+        _ body: @escaping @Sendable () async throws -> Void
+    ) async throws {
         guard !cancelled, !speechCancelled else { throw CancellationError() }
         try Task.checkCancellation()
         let events = events
@@ -637,6 +690,7 @@ actor NativeEngine: AnalysisEngine {
             try await FinalizationQueue.reportingFailure(to: events, body)
         }
         lastSpeechCall = call
+        if finishes { speechFinishCall = call }
         let wait = Task { try await FinalizationQueue.wait(for: call) }
         speechWaitCount += 1
         let id = speechWaitCount
@@ -722,11 +776,14 @@ actor NativeEngine: AnalysisEngine {
         await run.value
         if let analyzer, hasModuleAudio(in: branch) {
             let finish = finishSpeechThroughEndOfInput
+            let speechFinish = speechFinish
             do {
                 try await untilRemoved { engine in
                     engine.speechFinishes = true
-                    try await engine.callSpeech { try await finish(analyzer) }
-                    engine.speechFinished = true
+                    try await engine.callSpeech(finishes: true) {
+                        try await finish(analyzer)
+                        speechFinish.value.withLock { $0 = true }
+                    }
                 }
             } catch is ModulesRemoved {
                 // The session finishes without the removed modules.
@@ -740,14 +797,17 @@ actor NativeEngine: AnalysisEngine {
     ///   until the analyzer calls ``close(_:run:)``.
     func finish(after time: CMTime, branch: AudioBranch, run: Task<Void, Never>) async throws {
         let finish = finishSpeechAfter
+        let speechFinish = speechFinish
         try await untilRemoved { engine in
             // As in a finalization, the branch waits for the time.
             guard let speechTime = try await engine.speechTime(for: time, in: branch),
                 let analyzer = engine.analyzer
             else { return try Task.checkCancellation() }
             engine.speechFinishes = true
-            try await engine.callSpeech { try await finish(analyzer, speechTime) }
-            engine.speechFinished = true
+            try await engine.callSpeech(finishes: true) {
+                try await finish(analyzer, speechTime)
+                speechFinish.value.withLock { $0 = true }
+            }
         }
         await close(branch, run: run)
     }
@@ -771,6 +831,9 @@ actor NativeEngine: AnalysisEngine {
             speechCancelled = true
             for wait in speechWaits.values { wait.cancel() }
             await analyzer?.cancelAndFinishNow()
+        } else if analysisFailed {
+            // Speech might not answer the finalizations that the finish has overtaken.
+            for wait in speechWaits.values { wait.cancel() }
         }
         for forwarder in forwarders.values { await forwarder.value }
         forwarders.removeAll()
@@ -847,7 +910,7 @@ struct NativeInput: AsyncSequence, Sendable {
     }
 }
 
-/// A shared flag that records whether a native segment reached the end of input.
+/// A shared flag that records an end, such as the end of input in a native segment.
 private final class EndFlag: Sendable {
     let value = Mutex(false)
 }
