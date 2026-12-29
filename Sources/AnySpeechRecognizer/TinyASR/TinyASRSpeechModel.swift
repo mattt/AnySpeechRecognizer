@@ -247,6 +247,12 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
         let continues: Bool
     }
 
+    /// A result, if any, and the volatile range from then on.
+    private struct Publication {
+        var result: SpeechRecognitionResult?
+        var volatileRange: CMTimeRange?
+    }
+
     let model: TinyASRSpeechModel
     private var networks: TinyASRRecognizer.Networks?
     private var timesWords = false
@@ -257,12 +263,16 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
     private(set) var inputEnd: CMTime?
     /// Whether the audio before the first run ended a sentence.
     private var endedSentence = true
-    /// The end of the latest final result.
-    private var finalized: CMTime?
     /// The last character of the latest final text, for spacing between results.
     private var lastCharacter: Character?
-    /// The emission of the latest result; see `ParakeetExecutor.emission`.
-    private var emission: Task<Void, any Error>?
+    /// What the sink has not accepted yet, in order. A final result stays here until the sink accepts it.
+    private var pending: [Publication] = []
+    /// The number of publications that have left ``pending``.
+    private var published = 0
+    /// The attempt to publish the first element of ``pending``.
+    private var delivery: Task<Void, any Error>?
+    /// Whether the range of the last publication, pending or not, is a volatile one.
+    private var showsVolatileRange = false
     private var cancelled = false
 
     init(model: TinyASRSpeechModel) { self.model = model }
@@ -413,41 +423,94 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
     }
 
     /// Publishes the pieces that are complete, and then the words so far of the piece that is not.
+    /// Returns when the sink has accepted them and everything before them.
     ///
     /// Decoding is synchronous, and a recognizer changes its state only when a piece succeeds.
-    /// So after a failed or cancelled decoding, a later call decodes the same audio again.
+    /// So after a failed or cancelled decoding, a later call decodes the same audio again,
+    /// and a result that the sink did not accept is still pending for a later call.
     /// Publishing suspends the executor, and another call can decode the next piece meanwhile,
     /// so each iteration reads the first run anew.
     private func transcribe() async throws {
         while let run = runs.first {
             guard !cancelled else { throw CancellationError() }
             if let segment = try reportingBackendFailures({ try run.recognizer.next() }) {
-                try await publish(segment, origin: run.origin, isFinal: true)
+                publish(segment, of: run, isFinal: true)
+                try await deliver()
             } else if run.recognizer.isFinished {
                 runs.removeFirst()
                 if let next = runs.first, next.continues {
                     next.recognizer.endedSentence = run.recognizer.endedSentence
                 }
                 endedSentence = run.recognizer.endedSentence
-                // The words of the last volatile result can be gone from the final results.
-                if runs.isEmpty, reportsVolatileResults { results?.setVolatileRange(nil) }
+                clearVolatileRange()
             } else {
                 if reportsVolatileResults,
                     let segment = try reportingBackendFailures({ try run.recognizer.openSegment() })
                 {
-                    try await publish(segment, origin: run.origin, isFinal: false)
+                    publish(segment, of: run, isFinal: false)
                 }
-                return
+                // The words of the last volatile result can be gone without a final result.
+                if !run.recognizer.hasOpenWords { clearVolatileRange() }
+                break
+            }
+        }
+        try await deliver()
+    }
+
+    private func clearVolatileRange() {
+        guard showsVolatileRange else { return }
+        showsVolatileRange = false
+        pending.append(Publication())
+    }
+
+    /// Waits until the sink has accepted everything that is pending now.
+    ///
+    /// One attempt runs at a time. Its caller cancels it, and other callers wait for its end and then
+    /// make their own attempt at what is left.
+    private func deliver() async throws {
+        let target = published + pending.count
+        while published < target {
+            guard !cancelled else { throw CancellationError() }
+            if let delivery {
+                try await CancellableWait.value(of: Task { _ = await delivery.result })
+                continue
+            }
+            try Task.checkCancellation()
+            let task = Task { try await publishFirst() }
+            delivery = task
+            try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
             }
         }
     }
 
-    private func publish(
-        _ segment: TinyASRRecognizer.Segment,
-        origin: CMTime,
-        isFinal: Bool
-    ) async throws {
-        guard let results, let first = segment.words.first?.text.first else { return }
+    private func publishFirst() async throws {
+        defer { delivery = nil }
+        try Task.checkCancellation()
+        guard let results, let publication = pending.first else { throw CancellationError() }
+        if let result = publication.result {
+            do {
+                try await results.emit(result)
+            } catch {
+                // Newer words replace a volatile result, so only a final one is worth another attempt.
+                if !cancelled, !result.isFinal { removeFirst() }
+                throw error
+            }
+        }
+        guard !cancelled else { throw CancellationError() }
+        removeFirst()
+        if reportsVolatileResults { results.setVolatileRange(publication.volatileRange) }
+    }
+
+    private func removeFirst() {
+        pending.removeFirst()
+        published += 1
+    }
+
+    private func publish(_ segment: TinyASRRecognizer.Segment, of run: Run, isFinal: Bool) {
+        guard let first = segment.words.first?.text.first else { return }
         var text = ""
         if let lastCharacter, segment.words[0].joinsPrevious == false,
             TextSpacing.needsSpace(between: lastCharacter, and: first)
@@ -462,7 +525,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             ranges.append(start ..< text.utf8.count)
         }
         let joined = text
-        func time(_ sample: Int) -> CMTime { origin + SegmentedAudio.time(sample) }
+        func time(_ sample: Int) -> CMTime { run.origin + SegmentedAudio.time(sample) }
         func index(_ offset: Int) -> String.Index {
             joined.utf8.index(joined.startIndex, offsetBy: offset)
         }
@@ -481,35 +544,24 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             start: time(segment.samples.lowerBound),
             end: time(segment.samples.upperBound)
         )
-        if isFinal {
-            lastCharacter = joined.last
-            finalized = range.end
-        }
+        if isFinal { lastCharacter = joined.last }
         let result = SpeechRecognitionResult(
             text: TimedText.attributed(joined, words: words),
             range: range,
-            resultsFinalizationTime: isFinal ? range.end : finalized ?? origin
+            // The runs before this one have ended, so the audio before the boundary is final.
+            resultsFinalizationTime: isFinal ? range.end : time(run.recognizer.boundary)
         )
-        let reportsVolatileResults = reportsVolatileResults
-        let previous = emission
-        let task = Task {
-            _ = await previous?.result
-            try await results.emit(result)
-            if reportsVolatileResults { results.setVolatileRange(isFinal ? nil : range) }
-        }
-        emission = task
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
+        showsVolatileRange = !isFinal
+        pending.append(Publication(result: result, volatileRange: isFinal ? nil : range))
     }
 
     func cancel() async {
         cancelled = true
+        delivery?.cancel()
         networks = nil
         results = nil
         runs = []
+        pending = []
     }
 }
 
