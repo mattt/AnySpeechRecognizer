@@ -26,6 +26,40 @@ struct DiarizationScoreTests {
         #expect(try RTTM.read(url.path).map(\.speaker) == ["A", "B"])
     }
 
+    /// A time that cannot be scored fails when the file is read, before the analysis.
+    @Test(arguments: ["inf 1", "0 inf", "nan 1", "0 nan", "1e300 1", "0 1e9", "-1e300 1", "1 -1"])
+    func rejectsTimesThatCannotBeScored(times: String) throws {
+        let url = try writeReference("SPEAKER recording 1 \(times) <NA> <NA> A <NA> <NA>")
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(throws: CLIError.self) { try RTTM.read(url.path) }
+    }
+
+    @Test func rejectsACollarThatCannotBeScored() throws {
+        func parse(_ collar: String) throws {
+            _ = try Evaluate.parse([
+                "meeting.wav", "--backend", "parakeet", "--diarize", "--rttm", "meeting.rttm",
+                "--collar=\(collar)",
+            ])
+        }
+        for collar in ["inf", "nan", "1e300", "-1"] {
+            #expect(throws: (any Error).self, "\(collar)") { try parse(collar) }
+        }
+        for collar in ["0", "0.25", "3600"] {
+            #expect(throws: Never.self, "\(collar)") { try parse(collar) }
+        }
+    }
+
+    /// A reference file that cannot be read fails before the audio file is opened,
+    /// so that no audio is analyzed or sent for a score that cannot be computed.
+    @Test(arguments: [["--reference"], ["--diarize", "--rttm"]])
+    func readsTheReferenceBeforeTheAudio(options: [String]) async throws {
+        let command = try Evaluate.parse(
+            ["/missing/audio.wav", "--backend", "parakeet"] + options + ["/missing/reference"]
+        )
+        let error = try await #require(throws: CocoaError.self) { try await command.execute() }
+        #expect(error.filePath == "/missing/reference")
+    }
+
     private func writeReference(_ contents: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(UUID().uuidString).rttm")

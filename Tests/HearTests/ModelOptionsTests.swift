@@ -42,6 +42,17 @@ struct ModelOptionsTests {
         #expect(parakeet.reportingOptions(results) == [.volatileResults])
     }
 
+    /// `prepare` loads what `transcribe` needs, such as Cohere Transcribe's word aligner,
+    /// which only a request for word times loads.
+    @Test(arguments: [["cohere"], ["qwen"], ["parakeet", "--live"]])
+    func preparesTheRequestThatTranscribeAnalyzes(arguments: [String]) throws {
+        let prepare = try Prepare.parse(["--backend"] + arguments)
+        let model = prepare.model.model()
+        let prepared = prepare.transcriber(for: model).configuration
+        let analyzed = prepare.model.transcriber(for: model, results: prepare.results).configuration
+        #expect(prepared == analyzed)
+    }
+
     /// Speaker turns from an OpenAI-compatible server need `--word-times`,
     /// and fail before any audio is sent without it.
     /// Plain transcription and JSON output need no word times.
@@ -100,6 +111,17 @@ struct ModelOptionsTests {
         let gemini = ["recording.wav", "--backend", "gemini", "--diarize"]
         #expect(throws: (any Error).self) { try Transcribe.parse(gemini) }
         _ = try Transcribe.parse(gemini + ["--word-times"])
+    }
+
+    /// Qwen3-ASR gives no word times, so speaker turns fail before the analysis,
+    /// with an error that names the JSON output.
+    @Test func rejectsSpeakerTurnsFromAModelWithoutWordTimes() throws {
+        let qwen = ["recording.wav", "--backend", "qwen"]
+        let error = #expect(throws: (any Error).self) { try Transcribe.parse(qwen + ["--diarize"]) }
+        let message = error.map { Transcribe.message(for: $0) } ?? ""
+        #expect(message.contains("--backend qwen") && message.contains("--json"))
+        _ = try Transcribe.parse(qwen + ["--diarize", "--json"])
+        _ = try Transcribe.parse(qwen)
     }
 
     /// `--diarizer-compute-units` accepts Core ML's case names and passes the units to the model.

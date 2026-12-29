@@ -50,13 +50,15 @@ struct Evaluate: CancellableCommand {
         guard diarizer.diarize || rttm == nil else {
             throw ValidationError("--rttm requires --diarize.")
         }
-        guard collar >= 0 else {
-            throw ValidationError("--collar requires a nonnegative number of seconds.")
+        guard (0 ... 3_600).contains(collar) else {
+            throw ValidationError("--collar requires a number of seconds from 0 to 3600.")
         }
     }
 
     @concurrent func execute() async throws {
+        // A reference that cannot be read fails before the analysis, which can take long.
         let referenceSegments = try rttm.map(RTTM.read)
+        let reference = try reference.map { try String(contentsOfFile: $0, encoding: .utf8) }
         let analysis = try await Analysis.run(
             file,
             model: model,
@@ -66,7 +68,6 @@ struct Evaluate: CancellableCommand {
             cacheState: cacheState
         )
         let text = String(analysis.transcript.characters)
-        let reference = try reference.map { try String(contentsOfFile: $0, encoding: .utf8) }
         let wer = reference.map { wordErrorRate(reference: $0, hypothesis: text) }
         let diarization = referenceSegments.map { segments in
             DiarizationScore(
