@@ -18,6 +18,8 @@ final class FakeParakeetEngine: ParakeetInferenceEngine {
     let blanksAfterSpeechStart: Bool
     let silenceToken: Int?
     let fillerToken: Int?
+    let blankFramesAtWindowEnd: Int
+    let tokenDurations: [Int: Int]
     private let bins: [Int: Int]
     private(set) var encodeCount = 0
     private(set) var forcedCommitEncodeCount = 0
@@ -61,6 +63,9 @@ final class FakeParakeetEngine: ParakeetInferenceEngine {
     ///     silent frame when the decoder context is the initial one, or `nil` for blank.
     ///     In a pause, Parakeet decoded text that the audio does not contain from the
     ///     initial context, such as "Продолжение следует" in German speech.
+    ///   - blankFramesAtWindowEnd: The last frames of a full window that the encoder reports
+    ///     as silence, for speech that the model does not recognize without right context.
+    ///   - tokenDurations: The durations of tokens that differ from `tokenDuration`.
     init(
         tokenDuration: Int = 1,
         forcedCommitWindow: Bool = false,
@@ -68,7 +73,9 @@ final class FakeParakeetEngine: ParakeetInferenceEngine {
         blanksAfterSentenceEnd: Bool = false,
         blanksAfterSpeechStart: Bool = false,
         silenceToken: Int? = nil,
-        fillerToken: Int? = nil
+        fillerToken: Int? = nil,
+        blankFramesAtWindowEnd: Int = 0,
+        tokenDurations: [Int: Int] = [:]
     ) {
         model = Self.description
         forcedCommitModel = forcedCommitWindow ? Self.longDescription : nil
@@ -78,6 +85,8 @@ final class FakeParakeetEngine: ParakeetInferenceEngine {
         self.blanksAfterSpeechStart = blanksAfterSpeechStart
         self.silenceToken = silenceToken
         self.fillerToken = fillerToken
+        self.blankFramesAtWindowEnd = blankFramesAtWindowEnd
+        self.tokenDurations = tokenDurations
         // Learn the strongest mel bin of each tone from the real frontend.
         let frontend = ParakeetMelFrontend(windowSamples: model.windowSamples)
         var bins: [Int: Int] = [:]
@@ -163,6 +172,14 @@ final class FakeParakeetEngine: ParakeetInferenceEngine {
         if blanksAfterSpeechStart, output.features[0] != 0 {
             for index in output.features.indices { output.features[index] = 0 }
         }
+        let wholeFrames = model.windowFrames
+        if frames >= wholeFrames {
+            for frame in (wholeFrames - blankFramesAtWindowEnd) ..< model.encoderFrameCount
+            where blankFramesAtWindowEnd > 0 {
+                output.features[frame * 2] = 0
+                output.features[frame * 2 + 1] = 0
+            }
+        }
         let period = Float(ToneSpeech.sentenceEnd)
         if blanksAfterSentenceEnd,
             let onset = (1 ..< model.encoderFrameCount).first(where: {
@@ -190,7 +207,11 @@ final class FakeParakeetEngine: ParakeetInferenceEngine {
         let current = Int(encoderFrame[0])
         let previous = Int(encoderFrame[1])
         if current != 0 && current != previous {
-            return ParakeetJointDecision(token: current, probability: 0.9, duration: tokenDuration)
+            return ParakeetJointDecision(
+                token: current,
+                probability: 0.9,
+                duration: tokenDurations[current] ?? tokenDuration
+            )
         }
         if let fillerToken, current == 0, previous != 0 {
             return ParakeetJointDecision(token: fillerToken, probability: 0.9, duration: 0)
