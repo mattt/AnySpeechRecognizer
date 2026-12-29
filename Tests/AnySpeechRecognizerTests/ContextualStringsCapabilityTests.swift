@@ -9,6 +9,7 @@ import Testing
     // Only these models read the strings; the others use the default `setContext(_:)`.
     #expect(SystemSpeechModel(locale: Locale(identifier: "en-US")).capabilities.contextualStrings)
     #expect(OpenAISpeechModel(model: "gpt-4o-transcribe").capabilities.contextualStrings)
+    #expect(GeminiSpeechModel(apiKey: "", model: "m").capabilities.contextualStrings)
     #expect(!ParakeetSpeechModel().capabilities.contextualStrings)
     #expect(!QwenSpeechModel().capabilities.contextualStrings)
     #expect(!CohereSpeechModel().capabilities.contextualStrings)

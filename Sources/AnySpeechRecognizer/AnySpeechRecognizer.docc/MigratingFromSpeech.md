@@ -70,6 +70,7 @@ for example, an input sequence and a custom executor can both throw `URLError`.
 | A custom model or executor | The error that the model or executor threw |
 | A network or file system failure during an installation | That error, or `CancellationError` for a download that stops with `URLError(.cancelled)` because you cancelled the installation |
 | ``OpenAISpeechModel`` | `URLError` or ``OpenAISpeechModelError`` |
+| ``GeminiSpeechModel`` | `URLError` or ``GeminiSpeechModelError`` |
 | A built-in Core ML model | ``SpeechRecognitionError``, of the kind ``SpeechRecognitionError/Kind/backendFailure`` when Core ML fails |
 | The package's own checks of configuration, audio, and session state | ``SpeechRecognitionError`` |
 | Task cancellation | `CancellationError` |

@@ -11,6 +11,7 @@ import Foundation
 /// - An error from your own model or executor is the error that it threw.
 /// - A network or file system error from an installation is that error.
 /// - ``OpenAISpeechModel`` throws `URLError` or ``OpenAISpeechModelError``.
+/// - ``GeminiSpeechModel`` throws `URLError` or ``GeminiSpeechModelError``.
 /// - Task cancellation throws `CancellationError`.
 ///
 /// Every error has a ``kind`` that names what went wrong

@@ -14,7 +14,7 @@ struct Hear: AsyncParsableCommand {
         commandName: "hear",
         abstract:
             "Recognize speech in local audio files with Apple, Parakeet, Qwen3-ASR, or Cohere models, "
-            + "or with an OpenAI-compatible server.",
+            + "or with an OpenAI-compatible server or Google's Gemini API.",
         discussion: "SIGINT and SIGTERM cancel the operation and wait for analyzer cleanup.",
         subcommands: [Status.self, Prepare.self, Transcribe.self, Evaluate.self]
     )
