@@ -217,6 +217,32 @@ The token search, the end-of-turn head, and Silero VAD run in Swift with Acceler
 They are small: a beam search over 20 seconds of audio took about 14 ms in a release build,
 so another Core ML model would not make the runtime faster.
 
+### Live input
+
+TinyASR's live session runs two passes: a streaming encoder with caches,
+and the full-context encoder, which decodes the open sentence again about every 0.32 s.
+The converter has only the full-context encoder, because that pass alone was enough.
+This table compares the package's runtime, which decodes the open sentence again on the GPU,
+with TinyASR's session, which ran both passes on the CPU with its default kernel.
+The audio is 13 LibriSpeech recordings of 81 to 207 seconds and 30 Spanish FLEURS files,
+2,189 s in blocks of 100 ms, with 4,889 words.
+The times count from the end of a word, in audio time, without the time of the computation.
+
+| | This runtime | TinyASR's session |
+| --- | --- | --- |
+| Word first shown, median and 90th percentile | 0.12 s, 0.40 s | 0.14 s, 0.46 s |
+| Word shown from then on, median and 90th percentile | 0.16 s, 0.60 s | 0.16 s, 0.56 s |
+| Word final, median and 90th percentile | 5.7 s, 12.7 s | 4.1 s, 9.8 s |
+| Changed or removed words for 100 final words | 49 | 54 |
+| Time for one update, median and 90th percentile | 19 ms, 36 ms | 55 ms, 140 ms |
+| Time for all of the audio | 103 s | 470 s |
+
+The load average was 10 to 36.
+With the encoder on the CPU, this runtime took 230 s, and the other results were the same within 1%.
+The final results of all 43 recordings had the same words as in file mode,
+because the runtime decodes a piece in the same way in both modes.
+TinyASR's session can end a sentence before the pause at its end, so its words become final sooner.
+
 ## Package and upload
 
 ```sh
