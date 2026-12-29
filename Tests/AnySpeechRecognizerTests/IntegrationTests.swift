@@ -927,6 +927,66 @@ struct AppleIntegration {
         }
     }
 
+    /// Finalizing calls after the last audio of a session.
+    enum LateCall: CaseIterable, Sendable { case finalize, throughTime, throughEndOfInput }
+
+    /// Speech does not answer a finalization or a finish
+    /// if a change added all of its modules after the last audio.
+    /// Such a module has no results to finalize, so the call does not ask Speech.
+    @Test(.timeLimit(.minutes(1)), arguments: LateCall.allCases, [1, 3])
+    func aFinalizationWithoutAModuleThatHasAudioReturns(call: LateCall, added: Int) async throws {
+        let first = SpeechTranscriber(locale: locale, preset: .transcription)
+        let late = (0 ..< added).map { _ in
+            DictationTranscriber(locale: locale, preset: .longDictation)
+        }
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await completing { try await analyzer.setModules([first] + late) }
+        try await completing { try await analyzer.setModules(late) }
+        do {
+            try await completing {
+                switch call {
+                case .finalize: try await analyzer.finalize(through: end)
+                case .throughTime: try await analyzer.finalizeAndFinish(through: end)
+                case .throughEndOfInput: try await analyzer.finalizeAndFinishThroughEndOfInput()
+                }
+            }
+        } catch {
+            await analyzer.cancelAndFinishNow()
+            throw error
+        }
+        #expect(await (analyzer.state == .finished) == (call != .finalize))
+        await analyzer.cancelAndFinishNow()
+    }
+
+    /// A finalization that waits in Speech ends when a change removes the modules with audio,
+    /// also if a module without audio stays.
+    @Test(.timeLimit(.minutes(1)))
+    func removingTheModulesWithAudioEndsARequestInSpeech() async throws {
+        let first = SpeechTranscriber(locale: locale, preset: .transcription)
+        let late = DictationTranscriber(locale: locale, preset: .longDictation)
+        let analyzer = SpeechAnalyzer(modules: [first])
+        let end = try #require(
+            try await analyzer.analyzeSequence(from: AVAudioFile(forReading: url))
+        )
+        try await completing { try await analyzer.setModules([first, late]) }
+        let native = try #require(await analyzer.native)
+        let entered = Gate()
+        let never = Gate()
+        await native.use(finalize: { _, _ in
+            await entered.open()
+            await never.wait()
+        })
+        let pending = Task { try await analyzer.finalize(through: end) }
+        try await completing { await entered.wait() }
+        try await completing { try await analyzer.setModules([late]) }
+        try await completing(within: .seconds(5)) { try await pending.value }
+        await never.open()
+        await analyzer.cancelAndFinishNow()
+    }
+
     /// While a change adds the modules that replace every Apple-backed module,
     /// a request for a time that the input has passed has no module to wait for.
     @Test(.timeLimit(.minutes(1)), arguments: ["finalize", "through", "after"])
