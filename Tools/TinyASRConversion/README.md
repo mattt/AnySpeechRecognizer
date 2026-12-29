@@ -127,8 +127,7 @@ The error is the root mean square of the difference, relative to that of the ref
 
 ### Every pack
 
-The other 36 packs were converted and verified in the same way, with 8 FLEURS test files for each language,
-and 4 for each regional variety of Arabic.
+The other 36 packs were converted and verified in the same way, with 8 FLEURS test files for each language.
 The largest error is that of the Core ML encoder.
 The last two columns compare the words of the Swift runtime and the Rust runtime for whole files.
 In total, 745 of 760 files had the same words on the GPU, and 715 on the CPU.
@@ -180,6 +179,8 @@ PyTorch gave the same tokens as the Rust runtime for 836 of 839 clips of all 38 
   The tokens of that clip and the words of all 8 files are the same.
 - FLEURS has no Sinhala, Albanian, Turkmen, Tatar, Bashkir, or Kurmanji, and no Norwegian in Nynorsk.
   The clips for these languages are Tamil, Romanian, Turkish, Kazakh, Sorani, and Bokmål.
+  All varieties of Arabic use the same Egyptian files, because FLEURS has no others.
+  One Czech file of 31 seconds was left out of the encoder's comparison, because no window holds it.
   They test the computation, but not the recognition of the language.
 - Error rates were measured only for `en-es-it-pt` and `bn`.
 
