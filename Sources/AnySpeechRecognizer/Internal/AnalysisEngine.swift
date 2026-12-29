@@ -539,7 +539,7 @@ actor NativeEngine: AnalysisEngine {
             repeatSpeechRequests()
             // The input can end after the segment's audio:
             // the last source buffer can start after a gap and give no converted frames.
-            markConsumed(through: max(segment.end, branch.pulledThrough ?? segment.end))
+            if let end = branch.pulledThrough { markConsumed(through: end) }
             if segment.reachedEnd { return }
         }
     }
@@ -848,7 +848,7 @@ actor NativeEngine: AnalysisEngine {
             guard acceptsModules else { return false }
         }
         var takesOverResults = false
-        if let analyzer, !added.isEmpty || !removed.isEmpty {
+        if let analyzer {
             let kept = members.filter { old in
                 newMembers.contains { $0.binding.id == old.binding.id }
             }
@@ -992,7 +992,6 @@ struct NativeInput: AsyncSequence, Sendable {
     let branch: AudioBranch
     let first: TimedAudioBuffer
     private let ended = EndFlag()
-    private let last = LastEnd()
 
     init(branch: AudioBranch, first: TimedAudioBuffer) {
         self.branch = branch
@@ -1001,8 +1000,6 @@ struct NativeInput: AsyncSequence, Sendable {
 
     /// Whether the segment ended because all input ended.
     var reachedEnd: Bool { ended.value.withLock { $0 } }
-    /// The source end of the last buffer delivered in this segment.
-    var end: CMTime { last.value.withLock { $0 } ?? first.endTime }
 
     func makeAsyncIterator() -> Iterator { Iterator(input: self) }
 
@@ -1018,12 +1015,10 @@ struct NativeInput: AsyncSequence, Sendable {
         mutating func next() async throws -> AnalyzerInput? {
             if let audio = pending {
                 pending = nil
-                input.last.value.withLock { $0 = audio.endTime }
                 return AnalyzerInput(buffer: audio.buffer, bufferStartTime: audio.startTime)
             }
             switch try await input.branch.pull(observingBoundaries: true) {
             case .audio(let audio):
-                input.last.value.withLock { $0 = audio.endTime }
                 return AnalyzerInput(buffer: audio.buffer, bufferStartTime: audio.startTime)
             case .boundary:
                 return nil
@@ -1038,11 +1033,6 @@ struct NativeInput: AsyncSequence, Sendable {
 /// A shared flag that records an end, such as the end of input in a native segment.
 private final class EndFlag: Sendable {
     let value = Mutex(false)
-}
-
-/// The end time of the last buffer a native segment delivered.
-private final class LastEnd: Sendable {
-    let value = Mutex<CMTime?>(nil)
 }
 
 extension SpeechRecognitionError {
