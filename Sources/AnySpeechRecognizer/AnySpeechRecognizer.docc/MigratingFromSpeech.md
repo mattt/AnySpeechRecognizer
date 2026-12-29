@@ -103,6 +103,10 @@ Speech's analyzer waits in this case until an input sequence starts and ends.
 So if one task starts the input and another task finishes the session,
 make the second task wait until the first one has started the input.
 
+``SpeechAnalyzer-15uy6/finish(after:)`` also accepts no input operation after the call.
+On a prepared session without input, it waits for a time that the modules cannot reach,
+and it ends only when the session is cancelled or fails.
+
 ### Expect one order of asset states
 
 ``AssetInventory-enum/Status`` declares its cases in the order of Speech in OS 27,

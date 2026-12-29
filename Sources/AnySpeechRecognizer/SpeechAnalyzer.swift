@@ -1045,8 +1045,11 @@ public final actor SpeechAnalyzer {
     /// That operation then throws `CancellationError`, although the session finishes
     /// without an error. A module can read audio after the time before the session finishes.
     /// A session whose preparation has not started finishes at once, and no module reads audio.
-    /// A session that is preparing or prepared waits, also when it has received no input,
+    /// A session that is preparing or prepared waits
     /// until the modules have read through the time or the session ends.
+    /// No input operation can start during this wait, so start the input before you call
+    /// this method. If no input operation is active and the modules have not read through
+    /// the time, the call returns only when the session is cancelled or fails.
     /// These are the modules that are installed when the wait starts:
     /// the finish does not wait for a module that ``setModules(_:)`` installs later.
     /// If a file that started with `finishAfterFile: true` ends before the time,
