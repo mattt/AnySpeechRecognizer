@@ -60,6 +60,21 @@ struct DiarizationScoreTests {
         #expect(error.filePath == "/missing/reference")
     }
 
+    /// A file without a speaker has no error rate, so it fails before the audio file is opened.
+    @Test(arguments: [
+        "", "\n", "Hello, this is a transcript.\nSPEAKERS talk.",
+        ";; A comment\nSPKR-INFO recording 1 <NA> <NA> <NA> unknown A <NA> <NA>",
+    ])
+    func rejectsAReferenceWithoutSpeakers(contents: String) async throws {
+        let url = try writeReference(contents)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let command = try Evaluate.parse([
+            "/missing/audio.wav", "--backend", "parakeet", "--diarize", "--rttm", url.path,
+        ])
+        let error = await #expect(throws: CLIError.self) { try await command.execute() }
+        #expect(error?.message == "The RTTM file '\(url.path)' has no SPEAKER line.")
+    }
+
     private func writeReference(_ contents: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(UUID().uuidString).rttm")

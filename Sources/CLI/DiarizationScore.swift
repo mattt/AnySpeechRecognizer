@@ -15,9 +15,11 @@ enum RTTM {
     static let maximumSeconds = 604_800.0
 
     /// Reads `SPEAKER` lines: `SPEAKER <file> <channel> <start> <duration> ... <speaker> ...`.
+    /// A file without one fails, because there is no speaker time to score.
     static func read(_ path: String) throws -> [Segment] {
         var recordingID: String?
-        return try String(contentsOfFile: path, encoding: .utf8).split(whereSeparator: \.isNewline)
+        let segments: [Segment] = try String(contentsOfFile: path, encoding: .utf8)
+            .split(whereSeparator: \.isNewline)
             .compactMap { line in
                 let fields = line.split(whereSeparator: \.isWhitespace).map(String.init)
                 guard fields.first == "SPEAKER" else { return nil }
@@ -34,6 +36,10 @@ enum RTTM {
                 recordingID = fields[1]
                 return Segment(speaker: fields[7], start: start, end: start + duration)
             }
+        guard !segments.isEmpty else {
+            throw CLIError("The RTTM file '\(path)' has no SPEAKER line.")
+        }
+        return segments
     }
 }
 

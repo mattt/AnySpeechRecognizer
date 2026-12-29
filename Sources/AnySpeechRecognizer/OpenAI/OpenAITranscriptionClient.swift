@@ -69,7 +69,10 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
     func transcribe(_ samples: [Float], contextualStrings: [String], timesWords: Bool) async throws
         -> HostedTranscription
     {
-        let key = apiKey().flatMap { $0.isEmpty ? nil : $0 }
+        // The server gets a header without the whitespace around the key,
+        // so the redaction must look for the key without it too.
+        let trimmed = apiKey()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = trimmed.flatMap { $0.isEmpty ? nil : $0 }
         let request = makeRequest(
             samples,
             prompt: Self.prompt(from: contextualStrings),
