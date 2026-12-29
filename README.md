@@ -1302,6 +1302,10 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
+- Apple's Speech framework ends the process
+  when a session starts with a `SpeechDetector` and no Apple-backed transcriber.
+  It can also end the process when `setModules(_:)` adds a `SpeechDetector`
+  to a session that has none and keeps an Apple-backed transcriber.
 - If you add an Apple-backed module to a running session that has none,
   audio that arrives while `setModules(_:)` adds the module
   can produce no results for it when no more audio follows.
