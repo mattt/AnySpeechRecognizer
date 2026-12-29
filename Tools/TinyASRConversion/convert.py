@@ -28,6 +28,7 @@ from coremltools.converters.mil.mil import types
 from coremltools.converters.mil.mil.passes.graph_pass import AbstractGraphPass
 from coremltools.models.utils import _apply_graph_pass
 
+import notices
 import pack as packs
 import runtime
 import tinyasr
@@ -192,6 +193,7 @@ def main() -> None:
     pack = packs.read(source)
     count = convert(arguments.pack, pack, windows, arguments.weights, output / tinyasr.ENCODER)
     runtime.write(pack, arguments.pack, windows, detector, output)
+    notices.write(output)
     record = {
         "pack": arguments.pack,
         "source": {

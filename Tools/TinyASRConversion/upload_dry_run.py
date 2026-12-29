@@ -15,8 +15,9 @@ import shlex
 import sys
 from pathlib import Path
 
+import notices
 import tinyasr
-from package import NOTICE, license_text, problems
+from package import problems
 
 
 def main() -> int:
@@ -34,10 +35,7 @@ def main() -> int:
             found.append(f"{name} is not a pack")
     if not packs:
         found.append("the package has no packs")
-    if not found and (package / tinyasr.LICENSE_FILE).read_text() != license_text():
-        found.append("LICENSE is not the Apache License")
-    if not found and (package / tinyasr.NOTICE_FILE).read_text() != NOTICE:
-        found.append("NOTICE is not the current notice")
+    found += notices.problems(package)
     if found:
         print("error:", *found, sep="\n  ", file=sys.stderr)
         return 1

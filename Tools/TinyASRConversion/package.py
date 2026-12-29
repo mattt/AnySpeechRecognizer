@@ -7,7 +7,7 @@ Usage:
 The package has a folder for each pack, so that an application downloads only the pack of its language:
 
 - <pack>/: the converted files from build/<pack>, copied unchanged after their sizes and digests are checked,
-  and their conversion.json.
+  and their conversion.json. Each folder has its own LICENSE and NOTICE.
 - LICENSE: the terms of the Apache License, Version 2.0, for TinyASR and for the conversion.
 - NOTICE: the sources, the changes, and the license of Silero VAD.
 - README.md: the model card, with the results of verify.py from build/reports.
@@ -24,59 +24,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import notices
 import tinyasr
-
-SILERO_LICENSE = """MIT License
-
-Copyright (c) 2020-present Silero Team
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-"""
-
-NOTICE = f"""TinyASR for Core ML
-
-This repository contains modified versions of the TinyASR language packs:
-https://huggingface.co/{tinyasr.REPOSITORY}
-at revision {tinyasr.REVISION}.
-They are licensed under the Apache License, Version 2.0; see LICENSE.
-
-AnySpeechRecognizer ({tinyasr.APP_REPOSITORY}) changed the packs
-with its Tools/TinyASRConversion tool. The changes are:
-
-- The audio encoder is a Core ML program, {tinyasr.ENCODER}, with one function for each window length.
-  It keeps the INT4 and INT8 codes of the pack's weights, and computes in float16.
-- The weights of the decoder, the joiner, and the end-of-turn head, and the language vectors,
-  are in weights.safetensors, with the pack's codes and scales.
-- tinyasr_config.json holds the pack's settings, languages, and tokens.
-
-weights.safetensors also contains the weights of Silero VAD (https://github.com/snakers4/silero-vad),
-which has this license:
-
-{SILERO_LICENSE}"""
-
-
-def license_text() -> str:
-    """The terms of the Apache License, without the appendix, which names this repository's author."""
-    terms, end, _ = (
-        (tinyasr.TOOL_DIRECTORY.parent.parent / "LICENSE").read_text().partition("END OF TERMS AND CONDITIONS")
-    )
-    return terms + end + "\n"
 
 
 def problems(directory: Path, name: str) -> list[str]:
@@ -92,7 +41,7 @@ def problems(directory: Path, name: str) -> list[str]:
         found.append(f"{directory} does not have the shipped weights")
     if record["files"] != tinyasr.tree_files(directory):
         found.append(f"{directory} does not match its {tinyasr.CONVERSION}")
-    return found
+    return found + notices.problems(directory)
 
 
 def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> str:
@@ -173,8 +122,7 @@ def main() -> int:
     arguments.output.mkdir(parents=True, exist_ok=True)
     for name in names:
         shutil.copytree(tinyasr.BUILD_DIRECTORY / name, arguments.output / name)
-    (arguments.output / tinyasr.LICENSE_FILE).write_text(license_text())
-    (arguments.output / tinyasr.NOTICE_FILE).write_text(NOTICE)
+    notices.write(arguments.output)
     (arguments.output / tinyasr.MODEL_CARD).write_text(model_card(records, reports))
     print(f"Wrote {arguments.output} with {len(names)} packs")
     return 0
