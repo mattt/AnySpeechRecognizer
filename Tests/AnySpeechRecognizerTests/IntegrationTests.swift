@@ -805,6 +805,60 @@ struct AppleIntegration {
         await analyzer.cancelAndFinishNow()
     }
 
+    /// Speech's analysis can stay suspended after its analyzer is cancelled,
+    /// for example while Speech prepares for audio after a gap in the start times.
+    /// The cancellation returns, also when that analysis ends later, with or without an error.
+    @Test(.timeLimit(.minutes(1)), arguments: [nil, TestFailure.backend])
+    func aCancellationDoesNotWaitForSpeechsAnalysis(lateError: TestFailure?) async throws {
+        let apple = SpeechTranscriber(locale: locale, preset: .transcription)
+        let analyzer = SpeechAnalyzer(modules: [apple])
+        try await analyzer.prepareToAnalyze(in: nil)
+        let entered = Gate()
+        let release = Gate()
+        let returned = Gate()
+        try await #require(analyzer.native).use(analyze: { _, _ in
+            await entered.open()
+            await release.wait()
+            await returned.open()
+            if let lateError { throw lateError }
+        })
+        let (stream, continuation) = liveInput()
+        defer { continuation.finish() }
+        try await analyzer.start(inputSequence: stream)
+        continuation.yield(input(frames: 16_000))
+        try await completing { await entered.wait() }
+        let cancellation = await finishing(within: .seconds(5)) {
+            await analyzer.cancelAndFinishNow()
+        }
+        #expect(cancellation != nil)
+        #expect(await analyzer.state == .cancelled)
+        await #expect(throws: Never.self) { try await completing { try await collect(apple) } }
+        await release.open()
+        try await completing { await returned.wait() }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(await analyzer.state == .cancelled)
+    }
+
+    /// A cancellation returns while Speech reads audio with gaps in the start times.
+    @Test(.timeLimit(.minutes(1))) func aCancellationDuringAGapReturns() async throws {
+        for delay in [1, 2, 4, 7] {
+            let apple = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+            let analyzer = SpeechAnalyzer(modules: [apple])
+            try await analyzer.prepareToAnalyze(in: nil)
+            let (stream, continuation) = liveInput()
+            defer { continuation.finish() }
+            try await analyzer.start(inputSequence: stream)
+            for index in 0 ..< 30 {
+                let buffer = input(frames: 4_800).buffer
+                let start = index == 5 ? seconds(2) : nil
+                continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: start))
+            }
+            try await Task.sleep(for: .milliseconds(delay))
+            try await completing(within: .seconds(5)) { await analyzer.cancelAndFinishNow() }
+            #expect(await analyzer.state == .cancelled)
+        }
+    }
+
     /// Ways to finish a session after its last input.
     enum Finish: CaseIterable, Sendable { case throughEndOfInput, throughTime }
 

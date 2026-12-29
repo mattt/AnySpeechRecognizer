@@ -351,6 +351,8 @@ actor NativeEngine: AnalysisEngine {
     /// The number of buffers that the engine read before its first module,
     /// or before the first module after the removal of every module.
     private var pulledBeforeModules = 0
+    /// The wait for the analysis of Speech's analyzer, which the engine's cancellation ends.
+    private var analysisWait: CancellableWait?
     private var consumedThrough: CMTime?
     private var consumptionWaiters: [(CMTime, CheckedContinuation<Void, any Error>)] = []
 
@@ -364,6 +366,9 @@ actor NativeEngine: AnalysisEngine {
         self.events = events
     }
 
+    /// Runs Speech's analyzer on one input segment until it has read the segment.
+    typealias Analysis = @Sendable (Speech.SpeechAnalyzer, NativeInput) async throws -> Void
+    private var analyzeSpeech: Analysis = { _ = try await $0.analyzeSequence($1) }
     /// Finalizes the results of Speech's analyzer through a time.
     typealias Finalization = @Sendable (Speech.SpeechAnalyzer, CMTime) async throws -> Void
     private var finalizeSpeech: Finalization = { try await $0.finalize(through: $1) }
@@ -391,10 +396,12 @@ actor NativeEngine: AnalysisEngine {
     func use(
         findFormat: FormatQuery? = nil,
         replaceModules: ModuleReplacement? = nil,
+        analyze: Analysis? = nil,
         finalize: Finalization? = nil,
         finishThroughEndOfInput: FinishThroughEndOfInput? = nil,
         finishAfter: FinishAfter? = nil
     ) {
+        if let analyze { analyzeSpeech = analyze }
         if let finalize { finalizeSpeech = finalize }
         if let findFormat { self.findFormat = findFormat }
         if let replaceModules { self.replaceModules = replaceModules }
@@ -489,10 +496,31 @@ actor NativeEngine: AnalysisEngine {
             case .end: return
             }
             let segment = NativeInput(branch: branch, first: first)
-            _ = try await analyzer.analyzeSequence(segment)
+            try await analyze(segment, with: analyzer)
             repeatSpeechRequests()
             markConsumed(through: segment.end)
             if segment.reachedEnd { return }
+        }
+    }
+
+    /// Runs Speech's analyzer on one input segment.
+    ///
+    /// Speech's analysis can stay suspended after its analyzer is cancelled,
+    /// for example while Speech prepares for audio after a gap in the start times,
+    /// so the cancellation of the engine ends the wait for it.
+    /// The task that stays behind holds Speech's analyzer and the segment,
+    /// and nothing uses its result.
+    private func analyze(_ segment: NativeInput, with analyzer: Speech.SpeechAnalyzer) async throws {
+        guard !cancelled else { throw CancellationError() }
+        let analyzeSpeech = analyzeSpeech
+        let analysis = Task { try await analyzeSpeech(analyzer, segment) }
+        let wait = CancellableWait()
+        analysisWait = wait
+        defer { analysisWait = nil }
+        try await withTaskCancellationHandler {
+            try await wait.wait(for: analysis)
+        } onCancel: {
+            analysis.cancel()
         }
     }
 
@@ -759,6 +787,7 @@ actor NativeEngine: AnalysisEngine {
         failConsumptionWaiters()
         for (binding, _) in members { binding.finish(error, error == nil) }
         await analyzer?.cancelAndFinishNow()
+        analysisWait?.cancel()
         for forwarder in forwarders.values { forwarder.cancel() }
         for forwarder in forwarders.values { await forwarder.value }
         forwarders.removeAll()
