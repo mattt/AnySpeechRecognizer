@@ -125,12 +125,18 @@ struct TinyASRModelTests {
         #expect(throws: SpeechRecognitionError.self) { try Self.manifest(files).validate() }
     }
 
+    /// The packs of the source. A pack that is not in the language table has only languages that
+    /// another pack is used for; it can be pinned, but no language selects it.
+    static let sourcePacks = Set(TinyASRLanguage.packs.map(\.pack)).union(["en-fa"])
+
     @Test func builtInManifestsAreValid() throws {
+        #expect(Self.sourcePacks.count == 38)
         for (pack, manifest) in TinyASRModelManifest.builtIn {
             try manifest.validate()
             #expect(manifest.pack == pack)
-            #expect(TinyASRLanguage.packs.contains { $0.pack == pack })
+            #expect(Self.sourcePacks.contains(pack))
         }
+        for language in ["en", "fa"] { #expect(model(language).pack != "en-fa") }
     }
 
     #if arch(arm64)
@@ -181,6 +187,13 @@ struct TinyASRModelTests {
                 #expect(await model.availability(for: request) == .unavailable(.assetsNotInstalled))
                 try Self.stage(TinyASRTestSupport.configuration, in: root)
                 #expect(await model.availability(for: request) == .available)
+                // The Neural Engine gives wrong output, so preparation fails with the same files.
+                let neural = TinyASRSpeechModel(
+                    language: .init(identifier: "en"),
+                    assets: .directory(root),
+                    encoderComputeUnits: .cpuAndNeuralEngine
+                )
+                #expect(await neural.availability(for: request) == .unavailable(.unsupportedHardware))
                 // The pack in the directory must have the language.
                 let french = TinyASRSpeechModel(
                     language: .init(identifier: "fr"),
