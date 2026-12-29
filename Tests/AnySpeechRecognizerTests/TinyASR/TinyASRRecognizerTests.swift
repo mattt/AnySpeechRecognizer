@@ -261,12 +261,86 @@ struct TinyASRReferenceTests {
         #expect(throws: SpeechRecognitionError.self) { try weights.values("eou_head.pos", shape: [1]) }
     }
 
+    /// Dimensions that do not fit together are an error before anything is computed with them.
+    @Test(
+        arguments: [
+            ("decoder.lstm.weight_hh_l0", [12, 2]), ("decoder.lstm.weight_ih_l0", [4, 4]),
+            ("decoder.lstm.bias_hh_l0", [4]), ("decoder.lstm_proj.weight", [4, 3]),
+            ("lang_dec.weight", [1, 4]), ("lang_dec.weight", [2, 3]),
+            ("decoder.embedding.weight", [20, 6]), ("decoder.embedding.weight", [19, 4]),
+            ("decoder.conv.weight", [4, 4, 3]), ("joiner.encoder_proj.bias", [3]),
+            ("joiner.decoder_proj.weight", [20, 5]), ("joiner.output_linear.weight", [20, 19]),
+            ("joiner.output_linear.bias", [21]), ("joiner.duration_linear.weight", [1, 20]),
+            ("eou_head.e.0.weight", [1, 19]), ("eou_head.pos", [49, 1]), ("eou_head.d.0.weight", [1, 5]),
+            ("eou_head.out.0.weight", [1, 4]), ("vad.decoder.rnn.weight_hh", [256, 256]),
+        ] as [(String, [Int])]
+    )
+    func rejectsWeightsThatDoNotFit(name: String, shape: [Int]) throws {
+        func networks(_ change: (inout TinyASRTestSupport.Tensors) -> Void) throws {
+            let data = try TinyASRTestSupport.weights { tensors in
+                // A decoder with a language vector, an LSTM, and durations.
+                for (name, shape) in [
+                    ("lang_dec.weight", [2, 4]), ("decoder.lstm.weight_ih_l0", [8, 4]),
+                    ("decoder.lstm.weight_hh_l0", [8, 2]), ("decoder.lstm.bias_ih_l0", [8]),
+                    ("decoder.lstm.bias_hh_l0", [8]), ("decoder.lstm_proj.weight", [4, 2]),
+                    ("decoder.lstm_gate_m.g", [1]), ("joiner.duration_linear.weight", [3, 20]),
+                    ("joiner.duration_linear.bias", [3]),
+                ] { tensors[name] = (shape, [Float](repeating: 0, count: shape.reduce(1, *))) }
+                change(&tensors)
+            }
+            _ = try TinyASRRecognizer.Networks(
+                encoder: FakeTinyASREncoder(),
+                weights: TinyASRWeights(data: data),
+                configuration: TinyASRTestSupport.configuration,
+                language: 1
+            )
+        }
+        try networks { _ in }
+        let error = #expect(throws: SpeechRecognitionError.self) {
+            try networks { $0[name] = (shape, [Float](repeating: 0, count: shape.reduce(1, *))) }
+        }
+        #expect(error?.kind == .missingAssets)
+    }
+
+    /// The header cannot make the file need far more memory than it has.
+    @Test func rejectsBadHeaders() throws {
+        func weights(_ header: String, body: Int) throws -> TinyASRWeights {
+            let size = withUnsafeBytes(of: UInt64(header.utf8.count).littleEndian) { Data($0) }
+            return try TinyASRWeights(data: size + Data(header.utf8) + Data(count: body))
+        }
+        func entry(_ type: String, _ shape: [Int], _ start: Int, _ end: Int) -> String {
+            #"{"dtype":"\#(type)","shape":\#(shape),"data_offsets":[\#(start),\#(end)]}"#
+        }
+        _ = try weights(#"{"a":\#(entry("F32", [2], 0, 8)),"b":\#(entry("F32", [2], 8, 16))}"#, body: 16)
+        let scales = entry("F32", [2, 1], 4, 12)
+        _ = try weights(#"{"a":\#(entry("I8", [2, 2], 0, 4)),"a.scales":\#(scales)}"#, body: 12)
+        for (header, body) in [
+            (#"{"a":\#(entry("F32", [2], 0, 8)),"b":\#(entry("F32", [2], 4, 12))}"#, 12),
+            (#"{"a":\#(entry("F32", [2], 0, 8)),"b":\#(entry("F32", [2], 0, 8))}"#, 8),
+            (#"{"a":\#(entry("I8", [4, 1], 0, 4)),"a.scales":\#(scales)}"#, 12),
+            (#"{"a":\#(entry("I8", [2, 2], 0, 4)),"a.scales":\#(entry("F32", [2, 3], 4, 28))}"#, 28),
+            (#"{"a":\#(entry("F32", [2], 0, 8))}"# + String(repeating: " ", count: 1 << 20), 8),
+        ] {
+            let error = #expect(throws: SpeechRecognitionError.self) { try weights(header, body: body) }
+            #expect(error?.kind == .missingAssets)
+        }
+    }
+
     @Test func rejectsBadConfigurations() throws {
         try TinyASRTestSupport.configuration.validate()
         let changes: [(inout TinyASRConfiguration) -> Void] = [
             { $0.contractVersion = 2 }, { $0.windows = [] }, { $0.windows = [512, 256] },
             { $0.windows = [100] }, { $0.languages = [] }, { $0.sharedTokens = 1_000 },
             { $0.languageTokens = .max }, { $0.context = 0 }, { $0.secondConvolution = 3 },
+            {
+                $0.context = 1; $0.secondConvolution = 1
+            },
+            {
+                $0.context = 1; $0.secondConvolution = 2
+            },
+            { $0.secondConvolution = -1 }, { $0.tokens[3] = String(repeating: "a", count: 129) },
+            { $0.tokens += [String](repeating: "a", count: 1 << 16) },
+            { $0.languages = [TinyASRConfiguration.Language](repeating: .init(code: "en"), count: 65) },
             { $0.speechEnd = 0.9 }, { $0.languages[0].fullStop = "" }, { $0.languages[0].quotes = ["«"] },
         ]
         for change in changes {

@@ -334,4 +334,41 @@ struct CoreMLTinyASREncoderTests {
         }
         #expect(cpu.runs == ["cpuOnly 256"])
     }
+
+    /// The output must have the type, the shape, and the layout that the token search reads.
+    @Test func checksTheOutput() throws {
+        func array(
+            _ shape: [Int] = [1, 4, 3],
+            strides: [Int]? = nil,
+            type: MLMultiArrayDataType = .float16
+        ) throws -> MLMultiArray {
+            guard let strides else {
+                let array = try MLMultiArray(shape: shape.map { $0 as NSNumber }, dataType: type)
+                for index in 0 ..< array.count { array[index] = index as NSNumber }
+                return array
+            }
+            let memory = UnsafeMutableRawPointer.allocate(byteCount: 256, alignment: 64)
+            memory.initializeMemory(as: UInt8.self, repeating: 0, count: 256)
+            return try MLMultiArray(
+                dataPointer: memory,
+                shape: shape.map { $0 as NSNumber },
+                dataType: type,
+                strides: strides.map { $0 as NSNumber },
+                deallocator: { $0.deallocate() }
+            )
+        }
+        func rows(_ array: MLMultiArray, count: Int = 2) throws -> [Float] {
+            try CoreMLTinyASREncoder.rows(count, of: array, rows: 4, width: 3)
+        }
+        #expect(try rows(array()) == [0, 1, 2, 3, 4, 5])
+        #expect(try rows(array(strides: [32, 8, 1])).count == 6)
+        for bad in [
+            try array([1, 5, 3]), try array([1, 4, 2]), try array([2, 4, 3]), try array([4, 3]),
+            try array(type: .float32), try array(strides: [8, 2, 1]), try array(strides: [1, 4, 16]),
+        ] {
+            let error = #expect(throws: SpeechRecognitionError.self) { try rows(bad) }
+            #expect(error?.kind == .missingAssets)
+        }
+        #expect(throws: SpeechRecognitionError.self) { try rows(array(), count: 5) }
+    }
 }

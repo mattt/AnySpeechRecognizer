@@ -49,9 +49,16 @@ enum TinyASRTestSupport {
         return withUnsafeBytes(of: UInt64(json.count).littleEndian) { Data($0) } + json + body
     }
 
-    /// - Parameter endsTurns: What the end-of-turn head answers, or `nil` for a pack without a head.
-    static func weights(endsTurns: Bool? = true) throws -> Data {
-        var tensors: [String: (shape: [Int], values: [Float])] = [:]
+    typealias Tensors = [String: (shape: [Int], values: [Float])]
+
+    /// - Parameters:
+    ///   - endsTurns: What the end-of-turn head answers, or `nil` for a pack without a head.
+    ///   - change: Changes the tensors, for a pack that is not valid.
+    static func weights(
+        endsTurns: Bool? = true,
+        change: (inout Tensors) -> Void = { _ in }
+    ) throws -> Data {
+        var tensors: Tensors = [:]
         func add(_ name: String, _ shape: [Int], _ values: [Int: Float] = [:], bias: Float = 0) {
             var all = [Float](repeating: bias, count: shape.reduce(1, *))
             for (index, value) in values { all[index] = value }
@@ -109,6 +116,7 @@ enum TinyASRTestSupport {
             add("eou_head.out.2.weight", [1, 1])
             add("eou_head.out.2.bias", [1], bias: endsTurns ? 10 : -10)
         }
+        change(&tensors)
         return try safetensors(tensors)
     }
 

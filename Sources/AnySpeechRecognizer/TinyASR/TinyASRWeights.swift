@@ -19,7 +19,7 @@ struct TinyASRWeights {
         /// The number of values in one index of the first dimension.
         var columns: Int { shape.dropFirst().reduce(1, *) }
 
-        /// The Float32 values of one row.
+        /// The Float32 values of one row, which must exist.
         func row(_ index: Int) -> [Float] {
             precondition(index >= 0 && index < rows)
             let columns = columns
@@ -42,7 +42,7 @@ struct TinyASRWeights {
             }
         }
 
-        var values: [Float] { (0 ..< rows).flatMap { row($0) } }
+        fileprivate var values: [Float] { (0 ..< rows).flatMap { row($0) } }
     }
 
     private struct Entry: Decodable {
@@ -50,6 +50,9 @@ struct TinyASRWeights {
         let shape: [Int]
         let data_offsets: [Int]
     }
+
+    /// A limit far above every published pack, so that a damaged file cannot use up the memory.
+    private static let maximumHeaderSize = 1 << 20
 
     private let tensors: [String: Tensor]
 
@@ -63,7 +66,9 @@ struct TinyASRWeights {
         }
         guard data.count >= 8 else { throw invalid("it has no header.") }
         let size = data.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(as: UInt64.self)) }
-        guard size <= UInt64(data.count - 8) else { throw invalid("its header is too long.") }
+        guard size <= UInt64(min(data.count - 8, Self.maximumHeaderSize)) else {
+            throw invalid("its header is too long.")
+        }
         let body = data.startIndex + 8 + Int(size)
         guard
             var header = try JSONSerialization.jsonObject(with: data[data.startIndex + 8 ..< body])
@@ -74,6 +79,14 @@ struct TinyASRWeights {
             [String: Entry].self,
             from: JSONSerialization.data(withJSONObject: header)
         )
+        // Tensors that share bytes could together need far more memory than the file has.
+        let ranges = entries.values.compactMap { entry -> (start: Int, end: Int)? in
+            guard entry.data_offsets.count == 2 else { return nil }
+            return (entry.data_offsets[0], entry.data_offsets[1])
+        }.sorted { $0 < $1 }
+        guard zip(ranges, ranges.dropFirst()).allSatisfy({ $0.end <= $1.start }) else {
+            throw invalid("its tensors overlap.")
+        }
         func bytes(_ name: String, _ entry: Entry, width: Int) throws -> Data {
             var count = width
             for dimension in entry.shape {
@@ -102,14 +115,13 @@ struct TinyASRWeights {
                 }
                 let codes = try bytes(name, entry, width: 1)
                 let scales = Tensor(shape: scale.shape, storage: .float(try bytes(key, scale, width: 4)))
-                let tensor = Tensor(
+                guard scales.rows == entry.shape[0],
+                    (codes.count / scales.rows).isMultiple(of: scales.columns)
+                else { throw invalid("\(name) has scales that do not match it.") }
+                tensors[name] = Tensor(
                     shape: entry.shape,
                     storage: .quantized(codes: codes, scales: scales.values)
                 )
-                guard scales.rows == tensor.rows, tensor.columns.isMultiple(of: scales.columns) else {
-                    throw invalid("\(name) has scales that do not match it.")
-                }
-                tensors[name] = tensor
             default: throw invalid("\(name) has the unknown type \(entry.dtype).")
             }
         }
@@ -135,6 +147,18 @@ struct TinyASRWeights {
 
     func values(_ name: String, shape: [Int?]) throws -> [Float] {
         try tensor(name, shape: shape).values
+    }
+
+    /// The vector of a language in a table, which can have more rows than the pack has languages.
+    /// - Parameter size: The length of the vector, or `nil` to accept any length.
+    func languageVector(_ name: String, language: Int, size: Int? = nil) throws -> [Float] {
+        let table = try tensor(name, shape: [nil, size])
+        guard language < table.rows else {
+            throw SpeechRecognitionError.missingAssets(
+                "The TinyASR tensor \(name) has too few language vectors."
+            )
+        }
+        return table.row(language)
     }
 
     /// The linear layer whose tensors are `name.weight` and `name.bias`.

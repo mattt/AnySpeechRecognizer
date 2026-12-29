@@ -68,7 +68,7 @@ struct TinyASRTransducer: Sendable {
             throw SpeechRecognitionError.missingAssets("The TinyASR decoder has an odd width.")
         }
         decoderSize = size
-        embeddings = embedding.values
+        embeddings = try weights.values("decoder.embedding.weight", shape: [vocabulary, size])
         context = configuration.context
         allowed = configuration.allowedTokens(language: language)
         guard allowed.first == 0 else {
@@ -96,14 +96,15 @@ struct TinyASRTransducer: Sendable {
                 gate: try weights.values("decoder.conv2_gate.g", shape: [1])[0]
             )
         if weights.contains("decoder.lstm.weight_ih_l0") {
-            let recurrent = try weights.tensor("decoder.lstm.weight_hh_l0", shape: [nil, nil])
-            let (gates, hidden) = (recurrent.rows, recurrent.columns)
+            // The rows are the four gates of each hidden value.
+            let hidden = try weights.tensor("decoder.lstm.weight_hh_l0", shape: [nil, nil]).columns
+            let gates = 4 * hidden
             memory = Memory(
                 cell: TinyASRLSTM(
                     input: TinyASRLinear(
                         weights: try weights.values(
                             "decoder.lstm.weight_ih_l0",
-                            shape: [4 * hidden, size]
+                            shape: [gates, size]
                         ),
                         inputs: size,
                         bias: vDSP.add(
@@ -111,7 +112,14 @@ struct TinyASRTransducer: Sendable {
                             try weights.values("decoder.lstm.bias_hh_l0", shape: [gates])
                         )
                     ),
-                    recurrent: TinyASRLinear(weights: recurrent.values, inputs: hidden, bias: nil)
+                    recurrent: TinyASRLinear(
+                        weights: try weights.values(
+                            "decoder.lstm.weight_hh_l0",
+                            shape: [gates, hidden]
+                        ),
+                        inputs: hidden,
+                        bias: nil
+                    )
                 ),
                 projection: try weights.linear(
                     "decoder.lstm_proj",
@@ -126,7 +134,7 @@ struct TinyASRTransducer: Sendable {
         }
         languageVector =
             weights.contains("lang_dec.weight")
-            ? try weights.tensor("lang_dec.weight", shape: [nil, size]).row(language) : nil
+            ? try weights.languageVector("lang_dec.weight", language: language, size: size) : nil
         let encoder = try weights.tensor("joiner.encoder_proj.weight", shape: [nil, nil])
         encoderSize = encoder.columns
         encoderProjection = try weights.linear("joiner.encoder_proj", inputs: encoder.columns)

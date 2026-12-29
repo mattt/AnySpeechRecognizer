@@ -22,6 +22,11 @@ struct TinyASRConfiguration: Sendable, Equatable, Codable {
     }
 
     static let supportedContractVersion = 1
+    /// Limits far above every published pack, so that a damaged file cannot use up the memory.
+    static let maximumFileSize = 1 << 20
+    private static let maximumLanguages = 64
+    private static let maximumTokens = 1 << 16
+    private static let maximumTokenLength = 128
 
     var contractVersion: Int
     /// The name of the pack, such as `en-es-it-pt`.
@@ -61,7 +66,15 @@ struct TinyASRConfiguration: Sendable, Equatable, Codable {
                 && zip(windows, windows.dropFirst()).allSatisfy(<),
             "the encoder's windows are not ascending multiples of 16."
         )
-        try require(!languages.isEmpty, "it has no languages.")
+        try require(
+            (1 ... Self.maximumLanguages).contains(languages.count),
+            "its number of languages is out of range."
+        )
+        try require(
+            (1 ... Self.maximumTokens).contains(tokens.count)
+                && tokens.allSatisfy { $0.unicodeScalars.count <= Self.maximumTokenLength },
+            "it has too many or too long tokens."
+        )
         try require(sharedTokens >= 0 && languageTokens >= 0, "a token count is negative.")
         try require(sharedTokens > 0 || languageTokens > 0, "no token is allowed.")
         let (blocks, overflow) = languageTokens.multipliedReportingOverflow(by: languages.count)
@@ -71,7 +84,7 @@ struct TinyASRConfiguration: Sendable, Equatable, Codable {
         )
         try require((1 ... 16).contains(context), "the context is out of range.")
         try require(
-            secondConvolution == 0 || (2 ... context).contains(secondConvolution),
+            secondConvolution == 0 || secondConvolution >= 2 && secondConvolution <= context,
             "the second convolution is out of range."
         )
         try require(

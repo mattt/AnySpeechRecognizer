@@ -64,10 +64,17 @@ struct TinyASRModelFiles {
             return url
         }
         do {
-            configuration = try JSONDecoder().decode(
-                TinyASRConfiguration.self,
-                from: Data(contentsOf: url(Self.configurationName))
+            let data = try Data(
+                contentsOf: url(Self.configurationName),
+                options: .mappedIfSafe
             )
+            guard data.count <= TinyASRConfiguration.maximumFileSize else {
+                throw SpeechRecognitionError.missingAssets(
+                    "The TinyASR configuration in \(directory.path) is too large."
+                )
+            }
+            configuration = try JSONDecoder().decode(TinyASRConfiguration.self, from: data)
+            try configuration.validate()
             weights = try TinyASRWeights(contentsOf: url(Self.weightsName))
         } catch let error as SpeechRecognitionError {
             throw error
@@ -76,6 +83,5 @@ struct TinyASRModelFiles {
                 "The TinyASR files in \(directory.path) are not valid: \(error.localizedDescription)"
             )
         }
-        try configuration.validate()
     }
 }
