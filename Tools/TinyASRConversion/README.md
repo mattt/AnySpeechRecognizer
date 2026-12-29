@@ -125,6 +125,64 @@ The error is the root mean square of the difference, relative to that of the ref
 | `bn` | Core ML on the GPU with PyTorch | 84 | 0.25% | 0.64% | 82 |
 | `bn` | Core ML on the CPU with PyTorch | 84 | 0.81% | 1.75% | 84 |
 
+### Every pack
+
+The other 36 packs were converted and verified in the same way, with 8 FLEURS test files for each language,
+and 4 for each regional variety of Arabic.
+The largest error is that of the Core ML encoder.
+The last two columns compare the words of the Swift runtime and the Rust runtime for whole files.
+In total, 745 of 760 files had the same words on the GPU, and 715 on the CPU.
+
+| Pack | Size | Largest error, GPU | Largest error, CPU | Same words, GPU | Same words, CPU |
+| --- | --- | --- | --- | --- | --- |
+| `am` | 46.4 MB | 1.48% | 1.31% | 8 of 8 | 8 of 8 |
+| `ar` | 53.6 MB | 0.18% | 0.82% | 95 of 96 | 95 of 96 |
+| `be` | 46.4 MB | 0.31% | 0.76% | 8 of 8 | 8 of 8 |
+| `bg-sr-hr-bs-sl-mk` | 46.4 MB | 1.31% | 4.30% | 54 of 56 | 54 of 56 |
+| `el` | 45.3 MB | 0.41% | 1.67% | 8 of 8 | 7 of 8 |
+| `en-fa` | 40.5 MB | 1.28% | 4.92% | 16 of 16 | 15 of 16 |
+| `en-km` | 40.5 MB | 0.57% | 1.12% | 16 of 16 | 15 of 16 |
+| `en-ru-uk` | 44.2 MB | 0.42% | 1.11% | 24 of 24 | 23 of 24 |
+| `fa` | 45.3 MB | 0.49% | 1.19% | 8 of 8 | 8 of 8 |
+| `fr-de` | 42.9 MB | 0.78% | 1.57% | 16 of 16 | 16 of 16 |
+| `gu-bn-pa-si-or-as` | 48.0 MB | 0.86% | 4.06% | 44 of 48 | 40 of 48 |
+| `he` | 47.4 MB | 0.49% | 1.54% | 7 of 8 | 6 of 8 |
+| `hi-mr-ur` | 48.8 MB | 0.33% | 2.37% | 39 of 40 | 38 of 40 |
+| `hu-fi-et` | 47.4 MB | 0.39% | 1.76% | 23 of 24 | 23 of 24 |
+| `id-ms` | 42.9 MB | 0.44% | 1.79% | 16 of 16 | 15 of 16 |
+| `ja` | 48.5 MB | 1.30% | 2.23% | 24 of 24 | 24 of 24 |
+| `ka-hy` | 46.4 MB | 0.50% | 1.61% | 16 of 16 | 15 of 16 |
+| `kk-ky` | 47.4 MB | 0.27% | 0.82% | 16 of 16 | 16 of 16 |
+| `ko` | 47.4 MB | 1.71% | 3.45% | 8 of 8 | 8 of 8 |
+| `ku` | 46.4 MB | 0.61% | 1.98% | 16 of 16 | 12 of 16 |
+| `lt-lv` | 46.4 MB | 0.74% | 2.45% | 16 of 16 | 16 of 16 |
+| `mn` | 46.4 MB | 0.20% | 0.65% | 8 of 8 | 8 of 8 |
+| `my` | 45.3 MB | 0.43% | 2.24% | 8 of 8 | 8 of 8 |
+| `nl-sv-no-da-is-af` | 48.0 MB | 0.47% | 1.72% | 56 of 56 | 54 of 56 |
+| `pl-cs-sk` | 45.6 MB | 0.59% | 0.93% | 24 of 24 | 24 of 24 |
+| `ro-sq` | 46.4 MB | 0.63% | 2.01% | 14 of 16 | 9 of 16 |
+| `ta-te-kn-ml` | 48.5 MB | 0.84% | 1.54% | 32 of 32 | 29 of 32 |
+| `tg` | 46.4 MB | 0.35% | 0.79% | 8 of 8 | 8 of 8 |
+| `th-lo` | 46.4 MB | 0.66% | 1.73% | 16 of 16 | 15 of 16 |
+| `tk` | 46.4 MB | 0.34% | 0.97% | 7 of 8 | 7 of 8 |
+| `tr-az` | 42.9 MB | 1.43% | 1.30% | 16 of 16 | 16 of 16 |
+| `tt-ba` | 47.4 MB | 0.31% | 0.86% | 14 of 16 | 13 of 16 |
+| `uz` | 45.0 MB | 0.29% | 1.42% | 32 of 32 | 31 of 32 |
+| `vi` | 46.4 MB | 1.63% | 2.64% | 8 of 8 | 8 of 8 |
+| `yue` | 49.6 MB | 0.46% | 8.88% | 8 of 8 | 8 of 8 |
+| `zh` | 55.7 MB | 1.43% | 2.11% | 16 of 16 | 15 of 16 |
+
+PyTorch gave the same tokens as the Rust runtime for 836 of 839 clips of all 38 packs.
+
+- **`yue` fails on the CPU.** `verify.py` accepts an error of up to 5%, and one clip has 8.9%.
+  Two of the clip's 40 ms frames cause it.
+  They amplify small differences: noise of 0.1% in the features changes one of them by 6% in PyTorch too.
+  The tokens of that clip and the words of all 8 files are the same.
+- FLEURS has no Sinhala, Albanian, Turkmen, Tatar, Bashkir, or Kurmanji, and no Norwegian in Nynorsk.
+  The clips for these languages are Tamil, Romanian, Turkish, Kazakh, Sorani, and Bokmål.
+  They test the computation, but not the recognition of the language.
+- Error rates were measured only for `en-es-it-pt` and `bn`.
+
 ## Test fixtures
 
 `fixtures.py` writes the reference values of the Swift tests:
@@ -259,7 +317,8 @@ so package every published pack together.
 ## License and attribution
 
 The code in this directory is licensed under the Apache License, Version 2.0.
-`modules.py`, `zipformer.py`, `zapformer.py`, `transducer.py`, `features.py`, and `pack.py` follow TinyASR's Rust source,
+`modules.py`, `zipformer.py`, `zapformer.py`, `transducer.py`, `features.py`, and `pack.py`
+follow TinyASR's Rust source,
 which has the same license.
 TinyASR's Zipformer comes from [icefall](https://github.com/k2-fsa/icefall),
 which is also licensed under the Apache License, Version 2.0.

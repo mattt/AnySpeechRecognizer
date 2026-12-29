@@ -461,7 +461,7 @@ The first segment takes longer because the GPU runtime prepares the weights.
 `TinyASRSpeechModel` runs the language packs of
 [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) on Core ML,
 with file and live input, volatile results, and word timing.
-A pack has the weights for one to seven languages and takes about 45 MB.
+A pack has the weights for one to seven languages and takes 40 to 56 MB.
 Together the packs recognize 75 languages,
 many of which no other on-device model in this package recognizes,
 such as Bengali, Georgian, Kazakh, Khmer, and Uzbek.
@@ -502,7 +502,8 @@ With `.volatileResults`, the model also gives the words of the open sentence.
 It decodes that sentence again about every third of a second,
 or less often on a slow device,
 and the final results are the same as without volatile results.
-In Chinese and Korean, `.audioTimeRange` gives each character a time range.
+In Chinese and Korean, `.audioTimeRange` gives each character a time range,
+and in Khmer, each syllable.
 Requests for fast results, confidence, or dictation
 fail with `SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
 

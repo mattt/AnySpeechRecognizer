@@ -99,11 +99,12 @@ def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> 
     codes = sorted({code for record in records for code in record["conversion"]["languages"]})
     rows = []
     for record, report in zip(records, reports):
-        gpu = report["summary"]["CPU_AND_GPU"]
+        gpu, cpu = (report["summary"][units] for units in ("CPU_AND_GPU", "CPU_ONLY"))
         size = sum(entry["size"] for entry in record["files"])
         rows.append(
             f"| `{record['pack']}` | {', '.join(record['conversion']['languages'])} | {size / 1e6:.1f} MB "
-            f"| {gpu['max_error']:.2%} | {gpu['same_tokens']} of {gpu['runs']} |"
+            f"| {gpu['max_error']:.2%} | {gpu['same_tokens']} of {gpu['runs']} "
+            f"| {cpu['max_error']:.2%} | {cpu['same_tokens']} of {cpu['runs']} |"
         )
     table = "\n".join(rows)
     return f"""---
@@ -129,11 +130,11 @@ The language codes are {", ".join(codes)}.
 
 ## Packs
 
-The last two columns compare the Core ML encoder on the GPU of a Mac with PyTorch in float32 on test clips:
+The last columns compare the Core ML encoder on a Mac's GPU and CPU with PyTorch in float32 on test clips:
 the largest relative error of an encoder output, and the runs with the same tokens from a greedy search.
 
-| Pack | Languages | Size | Largest error | Same tokens |
-| --- | --- | --- | --- | --- |
+| Pack | Languages | Size | Largest error, GPU | Same tokens, GPU | Largest error, CPU | Same tokens, CPU |
+| --- | --- | --- | --- | --- | --- | --- |
 {table}
 
 The conversions were tested on a Mac with an M4 Max only, not on an iPhone or iPad.
