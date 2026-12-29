@@ -6,11 +6,14 @@ Usage:
 
 The package has a folder for each pack, so that an application downloads only the pack of its language:
 
-- <pack>/: the converted files from build/<pack>, copied unchanged after their sizes and digests are checked,
-  and their conversion.json. Each folder has its own LICENSE and NOTICE.
+- <pack>/: the converted files from build/<pack>, copied unchanged after the checks in checks.py, and their
+  conversion.json. Each folder has its own LICENSE and NOTICE.
 - LICENSE: the terms of the Apache License, Version 2.0, for TinyASR and for the conversion.
 - NOTICE: the sources, the changes, and the license of Silero VAD.
 - README.md: the model card, with the results of verify.py from build/reports.
+
+A pack is refused if its report in build/reports is missing, incomplete, or failed, or is for other files.
+exceptions.json has the failures that are approved, and the model card names them.
 
 Nothing is uploaded. Check the package with upload_dry_run.py.
 """
@@ -24,24 +27,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import checks
 import notices
 import tinyasr
-
-
-def problems(directory: Path, name: str) -> list[str]:
-    """What is wrong with a converted pack."""
-    path = directory / tinyasr.CONVERSION
-    if not path.is_file():
-        return [f"{path} is missing"]
-    record = json.loads(path.read_text())
-    found = []
-    if record["pack"] != name or record["source"]["revision"] != tinyasr.REVISION:
-        found.append(f"{directory} is not a conversion of {name} from the pinned revision")
-    if record["conversion"]["weights"] != "shipped":
-        found.append(f"{directory} does not have the shipped weights")
-    if record["files"] != tinyasr.tree_files(directory):
-        found.append(f"{directory} does not match its {tinyasr.CONVERSION}")
-    return found + notices.problems(directory)
 
 
 def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> str:
@@ -56,6 +44,13 @@ def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> 
             f"| {cpu['max_error']:.2%} | {cpu['same_tokens']} of {cpu['runs']} |"
         )
     table = "\n".join(rows)
+    exceptions = "".join(
+        f"- `{record['pack']}`: {exception['reason']}\n"
+        for record, report in zip(records, reports)
+        for exception in {entry["reason"]: entry for entry in report["exceptions"]}.values()
+    )
+    if exceptions:
+        exceptions = f"\nThese results did not pass, and were accepted:\n\n{exceptions}"
     return f"""---
 license: apache-2.0
 license_link: LICENSE
@@ -79,13 +74,14 @@ The language codes are {", ".join(codes)}.
 
 ## Packs
 
-The last columns compare the Core ML encoder on a Mac's GPU and CPU with PyTorch in float32 on test clips:
-the largest relative error of an encoder output, and the runs with the same tokens from a greedy search.
+The last columns compare the Core ML encoder on a Mac's GPU and CPU on test clips.
+The error is the largest relative error of an encoder output against the encoder in PyTorch in float32.
+The tokens are those of a greedy search, against the same search on the encoder output of TinyASR's Rust runtime.
 
 | Pack | Languages | Size | Largest error, GPU | Same tokens, GPU | Largest error, CPU | Same tokens, CPU |
 | --- | --- | --- | --- | --- | --- | --- |
 {table}
-
+{exceptions}
 The conversions were tested on a Mac with an M4 Max only, not on an iPhone or iPad.
 
 ## License
@@ -106,14 +102,10 @@ def main() -> int:
     for name in names:
         directory = tinyasr.BUILD_DIRECTORY / name
         report = tinyasr.REPORTS_DIRECTORY / f"verify-{name}.json"
-        found += problems(directory, name)
-        if not report.is_file():
-            found.append(f"{report} is missing; run verify.py")
-        elif "CPU_AND_GPU" not in (summary := json.loads(report.read_text()))["summary"]:
-            found.append(f"{report} has no results for the GPU")
-        elif not found:
+        found += checks.conversion_problems(directory, name) or checks.report_problems(directory, name, report)
+        if not found:
             records.append(json.loads((directory / tinyasr.CONVERSION).read_text()))
-            reports.append(summary)
+            reports.append(json.loads(report.read_text()))
     if arguments.output.exists() and any(arguments.output.iterdir()):
         found.append(f"{arguments.output} is not empty")
     if found:

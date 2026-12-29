@@ -17,6 +17,8 @@ from a staged directory. The published repository has a folder for each pack, an
 lists the files of one folder, so that an installation downloads one pack.
 The sizes and digests come from the folder's conversion.json at the pinned commit,
 and they must match the sizes, and the digests of Git LFS files, in the Hugging Face API.
+The conversion must come from the digests in TinyASRConversion/sources.json,
+and have the release windows and exactly the files of a pack, with its LICENSE and NOTICE.
 The script never downloads model weights.
 """
 
@@ -25,6 +27,7 @@ import json
 import re
 import sys
 import urllib.request
+from pathlib import Path
 
 HUB = "https://huggingface.co"
 REPOSITORY = "mattt/tinyasr-coreml"
@@ -32,6 +35,14 @@ SOURCE = "TelegramMessenger/TinyASR"
 SOURCE_REVISION = "72d3693c9cebc8e41cdcf687e4d3c7f7dab0c92e"
 # The files that the runtime reads; it must match `TinyASRConfiguration.supportedContractVersion`.
 CONTRACT_VERSION = 1
+WINDOWS = [256, 512, 1088, 1536]
+ENCODER_FILES = [
+    "analytics/coremldata.bin", "coremldata.bin", "metadata.json", "model.mil", "weights/weight.bin",
+]
+FILES = {f"AudioEncoder.mlmodelc/{name}" for name in ENCODER_FILES} | {
+    "LICENSE", "NOTICE", "tinyasr_config.json", "weights.safetensors",
+}
+SOURCES = json.loads((Path(__file__).parent / "TinyASRConversion/sources.json").read_text())
 
 
 def fetch(url):
@@ -61,6 +72,14 @@ def render(revision, pack):
         sys.exit(f"error: {pack} at {revision} is not a conversion of the pinned source")
     if record["conversion"]["contract_version"] != CONTRACT_VERSION:
         sys.exit(f"error: {pack} has another contract version than {CONTRACT_VERSION}")
+    conversion = record["conversion"]
+    pins = {name: SOURCES[name]["sha256"] for name in (f"{pack}.tzf", "silero_vad.onnx")}
+    if source["sha256"] != pins or conversion["languages"] != SOURCES[f"{pack}.tzf"]["languages"]:
+        sys.exit(f"error: {pack} was not converted from the pinned files")
+    if conversion["weights"] != "shipped" or conversion["windows"] != WINDOWS:
+        sys.exit(f"error: {pack} does not have the shipped weights and the release windows")
+    if {entry["path"] for entry in record["files"]} != FILES:
+        sys.exit(f"error: {pack} does not have exactly the files of a pack")
     present = published(revision, pack)
     lines = []
     for entry in record["files"]:

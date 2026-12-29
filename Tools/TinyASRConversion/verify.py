@@ -13,16 +13,23 @@ For each clip, which must fit the longest window, the verifier checks:
    on each set of compute units, against PyTorch.
 4. Tokens: the greedy search on each encoder output, against the search on the reference encoder output.
 
-Without `--runtime`, PyTorch is the reference. The report goes to build/reports/verify-<pack>.json.
-The exit status is 1 if an output is far from the reference. A difference in tokens is reported, not hidden.
+The serialized decoder is checked too: on the runtime's encoder output, its search must give the runtime's tokens.
+With `--every-window`, the first 4 seconds of a clip of each language are another clip, for the shortest window.
+
+Without `--runtime`, PyTorch is the reference, and the verification is incomplete. The report goes to
+build/reports/verify-<pack>.json. It has the digests of the files that were verified, every failure, and a verdict.
+exceptions.json has the failures that are approved. The exit status is 0 if the verdict is `passed` or
+`passed with exceptions`. A difference in tokens on Core ML's output is reported, but it is not a failure.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import coremltools as ct
@@ -30,19 +37,21 @@ import numpy as np
 import torch
 from safetensors.numpy import load_file
 
+import checks
 import features
 import pack as packs
 import reference
 import runtime
 import tinyasr
-from convert import function_name, make_encoder
+from checks import function_name
+from convert import make_encoder
 from transducer import Transducer
 
 UNITS = ["CPU_ONLY", "CPU_AND_GPU", "CPU_AND_NE", "ALL"]
-# The largest relative error of an encoder output that is not a failure.
-TOLERANCE = 0.05
 # Silence after a clip, as the runtime adds it.
 TAIL = 12_800
+# The samples of an excerpt that fits the shortest window with the silence.
+EXCERPT = 4 * 16_000
 
 
 def relative_error(actual: np.ndarray, expected: np.ndarray) -> float:
@@ -72,6 +81,10 @@ def inputs(log_mel: np.ndarray, language: np.ndarray, frames: int) -> dict[str, 
     return {"features": padded, "language": language.reshape(1, 1, -1), "valid": valid[None]}
 
 
+def padded(samples: np.ndarray) -> np.ndarray:
+    return np.concatenate([samples, np.zeros(TAIL, np.float32)])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--pack", choices=tinyasr.PACKS, required=True)
@@ -82,10 +95,12 @@ def main() -> int:
     parser.add_argument("audio", nargs="+", type=reference.parse_audio, metavar="FILE=LANGUAGE")
     arguments = parser.parse_args()
     artifacts = arguments.artifacts or tinyasr.BUILD_DIRECTORY / arguments.pack
-    record = json.loads((artifacts / tinyasr.CONVERSION).read_text())
-    if record["files"] != tinyasr.tree_files(artifacts):
-        print(f"error: {artifacts} does not match its {tinyasr.CONVERSION}", file=sys.stderr)
-        return 1
+    # A test conversion with other weights or windows can have its own directory. It is verified, but never packaged.
+    if found := checks.conversion_problems(artifacts, arguments.pack):
+        print("error:" if arguments.artifacts is None else "warning:", *found, sep="\n  ", file=sys.stderr)
+        if arguments.artifacts is None:
+            return 1
+    files = tinyasr.tree_files(artifacts)
     configuration = json.loads((artifacts / runtime.CONFIGURATION).read_text())
     codes = [language["code"] for language in configuration["languages"]]
     windows = configuration["windows"]
@@ -94,8 +109,10 @@ def main() -> int:
     for index, (path, language) in enumerate(arguments.audio):
         if language not in codes:
             parser.error(f"{path}: the pack has the languages {', '.join(codes)}")
-        audio = np.concatenate([reference.load_audio(path), np.zeros(TAIL, np.float32)])
-        clips.append((f"{index:03}-{path.stem}", language, audio))
+        samples = reference.load_audio(path)
+        if arguments.every_window and language not in {clip[1] for clip in clips}:
+            clips.append((f"{index:03}-{path.stem}-excerpt", language, padded(samples[:EXCERPT])))
+        clips.append((f"{index:03}-{path.stem}", language, padded(samples)))
 
     rust = {}
     work = tinyasr.BUILD_DIRECTORY / "reference-work" / arguments.pack
@@ -115,7 +132,8 @@ def main() -> int:
         values = inputs(log_mel, tensors["lang_embed.weight"][codes.index(language)], -(-valid // 16) * 16)
         with torch.no_grad():
             output = encoder(*(torch.from_numpy(value) for value in values.values()))[0].numpy()[: (valid + 1) // 2]
-        row = {"language": language, "seconds": len(audio) / 16_000}
+        digest = hashlib.sha256(audio.astype("<f4").tobytes()).hexdigest()
+        row = {"language": language, "seconds": len(audio) / 16_000, "audio_sha256": digest}
         expected = output
         if name in rust:
             expected = np.fromfile(work / f"{name}.encoded", np.float32).reshape(output.shape)
@@ -127,7 +145,6 @@ def main() -> int:
         rows[name] = row
         prepared.append((name, log_mel, values["language"], valid, output, search, search.greedy(expected)))
 
-    failed = False
     summary = {}
     for units in arguments.units:
         models = {}
@@ -163,7 +180,6 @@ def main() -> int:
             "same_tokens_and_frames": sum(result["same_frames"] for result in results),
             "seconds": round(time.monotonic() - started, 1),
         }
-        failed |= not max(errors) <= TOLERANCE
     if rust:
         summary["reference"] = {
             "clips": len(rows),
@@ -172,12 +188,24 @@ def main() -> int:
             "pytorch_same_tokens": sum(row["pytorch_tokens"] for row in rows.values()),
             "search_same_tokens": sum(row["search_tokens"] for row in rows.values()),
         }
-        failed |= summary["reference"]["pytorch_max_error"] > 1e-3
-    report = {"pack": arguments.pack, "tools": tinyasr.environment(), "summary": summary, "clips": rows}
+    result = checks.verdict(arguments.pack, rows, checks.load_exceptions())
+    report = {
+        "pack": arguments.pack,
+        **result,
+        "tolerance": checks.TOLERANCE,
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "tools": tinyasr.environment(),
+        "runtime": {"repository": tinyasr.RUNTIME_REPOSITORY, "revision": tinyasr.RUNTIME_REVISION} if rust else None,
+        "files": files,
+        "summary": summary,
+        "clips": rows,
+    }
     tinyasr.write_json(tinyasr.REPORTS_DIRECTORY / f"verify-{artifacts.name}.json", report)
     print(json.dumps(summary, indent=2))
-    print("FAILED" if failed else "passed")
-    return int(failed)
+    for problem in [json.dumps(failure) for failure in result["failures"]] + result["gaps"]:
+        print(problem)
+    print(result["verdict"])
+    return 0 if result["verdict"].startswith("passed") else 1
 
 
 if __name__ == "__main__":

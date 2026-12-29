@@ -15,9 +15,9 @@ import shlex
 import sys
 from pathlib import Path
 
+import checks
 import notices
 import tinyasr
-from package import problems
 
 
 def main() -> int:
@@ -30,7 +30,7 @@ def main() -> int:
     found = [f"{name} is missing" for name in sorted(expected - entries)]
     for name in packs:
         if name in tinyasr.PACKS:
-            found += problems(package / name, name)
+            found += checks.conversion_problems(package / name, name)
         else:
             found.append(f"{name} is not a pack")
     if not packs:

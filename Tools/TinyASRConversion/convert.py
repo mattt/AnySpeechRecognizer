@@ -32,6 +32,7 @@ import notices
 import pack as packs
 import runtime
 import tinyasr
+from checks import function_name
 from zapformer import Zapformer
 from zipformer import Zipformer
 
@@ -138,10 +139,6 @@ def export(pack: packs.Pack, frames: int, longest, weights: str) -> tuple[ct.mod
     if missing := quantized - shipped.replaced - encoder.folded:
         raise SystemExit(f"error: these tensors lost their codes: {', '.join(sorted(missing))}")
     return model, shipped.replaced
-
-
-def function_name(frames: int) -> str:
-    return f"window_{frames}"
 
 
 def convert(name: str, pack: packs.Pack, windows: list[int], weights: str, destination: Path) -> int:
