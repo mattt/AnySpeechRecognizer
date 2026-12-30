@@ -61,19 +61,41 @@ struct Analysis {
                     )
                 )
             }
-            async let transcript = consume(transcriber, json: json, printsText: diarizer == nil)
-            async let timeline = consume(diarizer, json: json)
-            if results.live {
-                _ = try await analyzer.analyzeSequence(try liveBlocks(path))
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
-            } else if let time = try await analyzer.analyzeSequence(from: file) {
-                try await analyzer.finalizeAndFinish(through: time)
-            } else {
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            var transcript = AttributedString()
+            var speakers: SpeakerTimeline?
+            // The first error ends the whole group,
+            // so a result that cannot be written also stops the analysis.
+            try await withThrowingTaskGroup(of: Output?.self) { group in
+                group.addTask {
+                    .transcript(
+                        try await consume(transcriber, json: json, printsText: diarizer == nil)
+                    )
+                }
+                if let diarizer {
+                    group.addTask { .speakers(try await consume(diarizer, json: json)) }
+                }
+                group.addTask {
+                    if results.live {
+                        _ = try await analyzer.analyzeSequence(try LiveBlocks(path))
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                    } else if let time = try await analyzer.analyzeSequence(from: file) {
+                        try await analyzer.finalizeAndFinish(through: time)
+                    } else {
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                    }
+                    return nil
+                }
+                for try await output in group {
+                    switch output {
+                    case .transcript(let text): transcript = text
+                    case .speakers(let timeline): speakers = timeline
+                    case nil: break
+                    }
+                }
             }
             return Analysis(
-                transcript: try await transcript,
-                speakers: try await timeline,
+                transcript: transcript,
+                speakers: speakers,
                 audio: properties,
                 started: started
             )
@@ -81,6 +103,12 @@ struct Analysis {
             await analyzer.cancelAndFinishNow()
             throw error
         }
+    }
+
+    /// What one result consumer collects.
+    private enum Output {
+        case transcript(AttributedString)
+        case speakers(SpeakerTimeline)
     }
 
     @concurrent private static func consume(
@@ -94,17 +122,16 @@ struct Analysis {
             if json {
                 try writeJSON(ResultRecord(result))
             } else if result.isFinal, printsText {
-                FileHandle.standardOutput.write(Data(String(result.text.characters).utf8))
+                try writeOutput(Data(String(result.text.characters).utf8))
             }
             if result.isFinal { text += result.text }
         }
         return text
     }
 
-    @concurrent private static func consume(_ diarizer: SpeakerDiarizer?, json: Bool)
-        async throws -> SpeakerTimeline?
+    @concurrent private static func consume(_ diarizer: SpeakerDiarizer, json: Bool)
+        async throws -> SpeakerTimeline
     {
-        guard let diarizer else { return nil }
         var timeline = SpeakerTimeline()
         for try await result in diarizer.results {
             try Task.checkCancellation()
@@ -114,18 +141,6 @@ struct Analysis {
             timeline.apply(result)
         }
         return timeline
-    }
-
-    /// Reads a file as 100 ms Int16 blocks on demand, as a live source would deliver them.
-    /// Apple's `AnalyzerInput` accepts Int16 buffers; it traps on Float32 on macOS 27.0.1.
-    private static func liveBlocks(_ path: String) throws -> LiveBlocks {
-        LiveBlocks(
-            file: try AVAudioFile(
-                forReading: URL(fileURLWithPath: path),
-                commonFormat: .pcmFormatInt16,
-                interleaved: true
-            )
-        )
     }
 
     private static func hardware() -> String {
@@ -218,11 +233,23 @@ private struct ResultRecord: Encodable {
     }
 }
 
-/// File blocks read only when the analyzer asks for more input.
+/// A file as mono Int16 blocks of 100 ms, as a live source would deliver them.
+/// Apple's `AnalyzerInput` accepts such buffers;
+/// on macOS 27.0.1, it traps on Float32 samples and on more than one channel.
+///
+/// Blocks are read only when the analyzer asks for more input.
 /// The analyzer reads one input sequence at a time, so the file has one reader.
-private struct LiveBlocks: AsyncSequence, @unchecked Sendable {
+struct LiveBlocks: AsyncSequence, @unchecked Sendable {
     typealias Element = AnalyzerInput
     let file: AVAudioFile
+
+    init(_ path: String) throws {
+        file = try AVAudioFile(
+            forReading: URL(fileURLWithPath: path),
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        )
+    }
 
     func makeAsyncIterator() -> Iterator { Iterator(file: file) }
 
@@ -238,7 +265,31 @@ private struct LiveBlocks: AsyncSequence, @unchecked Sendable {
                 )
             else { throw CLIError("Cannot allocate an audio block.") }
             try file.read(into: buffer, frameCount: frames)
-            return AnalyzerInput(buffer: buffer)
+            return AnalyzerInput(buffer: try Self.mix(buffer))
+        }
+
+        /// Averages the channels of an interleaved Int16 buffer, as the library does for a file.
+        private static func mix(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
+            let channels = Int(buffer.format.channelCount)
+            guard channels > 1 else { return buffer }
+            guard
+                let format = AVAudioFormat(
+                    commonFormat: .pcmFormatInt16,
+                    sampleRate: buffer.format.sampleRate,
+                    channels: 1,
+                    interleaved: true
+                ),
+                let mono = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameCapacity),
+                let source = buffer.int16ChannelData?[0],
+                let destination = mono.int16ChannelData?[0]
+            else { throw CLIError("Cannot allocate an audio block.") }
+            mono.frameLength = buffer.frameLength
+            for frame in 0 ..< Int(buffer.frameLength) {
+                var sum = 0
+                for channel in 0 ..< channels { sum += Int(source[frame * channels + channel]) }
+                destination[frame] = Int16((Double(sum) / Double(channels)).rounded())
+            }
+            return mono
         }
     }
 }

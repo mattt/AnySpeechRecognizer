@@ -46,10 +46,10 @@ struct Transcribe: CancellableCommand {
                     turn.range.map {
                         String(format: "%.2f-%.2f", $0.start.seconds, $0.end.seconds)
                     } ?? "untimed"
-                print("[\(range)] \(label): \(words)")
+                try writeOutput(Data("[\(range)] \(label): \(words)\n".utf8))
             }
         } else {
-            FileHandle.standardOutput.write(Data("\n".utf8))
+            try writeOutput(Data("\n".utf8))
         }
     }
 }

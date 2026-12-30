@@ -41,9 +41,7 @@ struct Prepare: CancellableCommand {
                     group.addTask {
                         while !Task.isCancelled {
                             let fraction = request.progress.fractionCompleted
-                            FileHandle.standardError.write(
-                                Data("Asset progress: \(Int(fraction * 100))%\n".utf8)
-                            )
+                            writeMessage("Asset progress: \(Int(fraction * 100))%\n")
                             try await Task.sleep(for: .seconds(1))
                         }
                     }

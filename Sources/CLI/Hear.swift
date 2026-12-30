@@ -41,8 +41,7 @@ struct Hear: AsyncParsableCommand {
             "warning: Could not delete these files, where an earlier version of hear "
             + "can have stored your API key and audio. Delete them yourself.\n"
             + remaining.map { "  \($0.path)\n" }.joined()
-        // Unlike `write(_:)`, this does not raise an exception if standard error is closed.
-        try? FileHandle.standardError.write(contentsOf: Data(warning.utf8))
+        writeMessage(warning)
     }
 }
 
@@ -68,10 +67,10 @@ extension CancellableCommand {
         }
         defer { for source in signals { source.cancel() } }
         do { try await operation.value } catch is CancellationError {
-            FileHandle.standardError.write(Data("Cancelled.\n".utf8))
+            writeMessage("Cancelled.\n")
             throw ExitCode(130)
         } catch {
-            FileHandle.standardError.write(Data("error: \(error.localizedDescription)\n".utf8))
+            writeMessage("error: \(error.localizedDescription)\n")
             throw ExitCode.failure
         }
     }
@@ -83,10 +82,25 @@ struct CLIError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// Writes a result to standard output, and throws an error if it cannot, such as on a full disk.
+///
+/// `FileHandle.write(_:)` raises an exception instead, which ends the process,
+/// and `print` loses the text without an error.
+func writeOutput(_ data: Data, to output: FileHandle = .standardOutput) throws {
+    do { try output.write(contentsOf: data) } catch {
+        throw CLIError("Cannot write the output: \(error.localizedDescription)")
+    }
+}
+
+/// Writes a message to standard error, or drops it if standard error is closed or full.
+func writeMessage(_ message: String, to output: FileHandle = .standardError) {
+    try? output.write(contentsOf: Data(message.utf8))
+}
+
 func writeJSON(_ value: some Encodable) throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     var data = try encoder.encode(value)
     data.append(10)
-    FileHandle.standardOutput.write(data)
+    try writeOutput(data)
 }
