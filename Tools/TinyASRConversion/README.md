@@ -122,7 +122,7 @@ A difference in tokens on Core ML's output is reported, but it does not fail the
 An entry applies to one pack, check, and clip, up to an error, and gives the reason.
 The verdict is then `passed with exceptions`.
 
-`uv run python -m unittest` tests these rules without a model.
+`uv run python -m unittest` tests these rules and the model card without a model.
 
 ### Results
 
@@ -145,7 +145,8 @@ The error is the root mean square of the difference, relative to that of the ref
 
 ### Every pack
 
-The other 36 packs were converted and verified in the same way, with 8 FLEURS test files for each language.
+The other 36 packs were converted and verified in the same way, with 8 FLEURS test files for each language
+and 4 for each regional variety of Arabic.
 The largest error is that of the Core ML encoder.
 The last two columns compare the words of the Swift runtime and the Rust runtime for whole files.
 In total, 745 of 760 files had the same words on the GPU, and 715 on the CPU.
@@ -187,7 +188,7 @@ In total, 745 of 760 files had the same words on the GPU, and 715 on the CPU.
 | `uz` | 45.0 MB | 0.91% | 3.39% | 32 of 32 | 31 of 32 |
 | `vi` | 46.4 MB | 1.63% | 2.64% | 8 of 8 | 8 of 8 |
 | `yue` | 49.6 MB | 0.46% | 8.88% | 8 of 8 | 8 of 8 |
-| `zh` | 55.7 MB | 1.43% | 2.11% | 16 of 16 | 15 of 16 |
+| `zh` | 55.8 MB | 1.43% | 2.11% | 16 of 16 | 15 of 16 |
 
 PyTorch gave the same tokens as the Rust runtime for 930 of 933 clips of all 38 packs, with the excerpts.
 
@@ -208,6 +209,7 @@ PyTorch gave the same tokens as the Rust runtime for 930 of 933 clips of all 38 
   One Czech file of 31 seconds was left out of the encoder's comparison, because no window holds it.
   They test the computation, but not the recognition of the language.
 - Error rates were measured only for `en-es-it-pt` and `bn`.
+  `evaluation/error-rates.json` has the counts of errors, which the model card shows.
 
 ## Test fixtures
 
@@ -351,7 +353,9 @@ uv run python upload_dry_run.py --package /tmp/tinyasr-publish
 
 The package has a folder for each pack, so that an application downloads only the pack of its language.
 Each folder has its own `LICENSE` and `NOTICE`, which the manifest lists, so an installation has them too.
-`package.py` refuses a pack whose files do not match `conversion.json`, whose windows, contract, or languages
+`package.py` writes the model card from the conversion records, the reports, `evaluation/error-rates.json`,
+and `languages.py`, which has the names of the languages and the identifiers that select them.
+It refuses a pack whose files do not match `conversion.json`, whose windows, contract, or languages
 are not those of a release, or whose report is missing, failed, incomplete, or for other files.
 `upload_dry_run.py` checks every file and prints the upload commands, but it does not run them.
 After an upload, `Tools/make-tinyasr-manifest.py` generates the manifests that pin the packs.

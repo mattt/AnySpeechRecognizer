@@ -10,7 +10,8 @@ The package has a folder for each pack, so that an application downloads only th
   conversion.json. Each folder has its own LICENSE and NOTICE.
 - LICENSE: the terms of the Apache License, Version 2.0, for TinyASR and for the conversion.
 - NOTICE: the sources, the changes, and the license of Silero VAD.
-- README.md: the model card, with the results of verify.py from build/reports.
+- README.md: the model card, with the results of verify.py from build/reports
+  and the error rates from evaluation/error-rates.json.
 
 A pack is refused if its report in build/reports is missing, incomplete, or failed, or is for other files.
 exceptions.json has the failures that are approved, and the model card names them.
@@ -29,35 +30,159 @@ from typing import Any
 
 import checks
 import notices
+import runtime
 import tinyasr
+from languages import DEFAULT_PACKS, LANGUAGES, SUBSTITUTES
+
+EVALUATION = tinyasr.TOOL_DIRECTORY / "evaluation" / "error-rates.json"
+SET_NAMES = {
+    "ls-clean-utt": "LibriSpeech test-clean",
+    "ls-clean-all": "LibriSpeech test-clean, every utterance",
+    "fleurs-en": "FLEURS English",
+    "fleurs-es": "FLEURS Spanish",
+    "fleurs-it": "FLEURS Italian",
+    "fleurs-pt": "FLEURS Portuguese",
+    "fleurs-bn": "FLEURS Bengali",
+}
+TOOL_URL = f"{tinyasr.APP_REPOSITORY}/tree/main/Tools/TinyASRConversion"
 
 
-def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> str:
-    codes = sorted({code for record in records for code in record["conversion"]["languages"]})
-    rows = []
-    for record, report in zip(records, reports):
-        gpu, cpu = (report["summary"][units] for units in ("CPU_AND_GPU", "CPU_ONLY"))
-        size = sum(entry["size"] for entry in record["files"])
-        rows.append(
-            f"| `{record['pack']}` | {', '.join(record['conversion']['languages'])} | {size / 1e6:.1f} MB "
-            f"| {gpu['max_error']:.2%} | {gpu['same_tokens']} of {gpu['runs']} "
-            f"| {cpu['max_error']:.2%} | {cpu['same_tokens']} of {cpu['runs']} |"
+def listed(items: list[str]) -> str:
+    """Items as "a, b, and c"."""
+    *rest, last = items
+    if not rest:
+        return last
+    return f"{rest[0]} and {last}" if len(rest) == 1 else f"{', '.join(rest)}, and {last}"
+
+
+def megabytes(record: dict[str, Any]) -> float:
+    return sum(entry["size"] for entry in record["files"]) / 1e6
+
+
+def language_cell(codes: list[str]) -> str:
+    """The names of a pack's languages, each with the identifier that selects it or the pack's own code."""
+    cells = []
+    for code in codes:
+        language = LANGUAGES[code]
+        cells.append(
+            f"{language.name} (`{language.identifier or code}`{'' if language.identifier else ', not selectable'})"
         )
-    table = "\n".join(rows)
-    exceptions = "".join(
-        f"- `{record['pack']}`: {exception['reason']}\n"
+    return ", ".join(cells)
+
+
+def language_notes(records: list[dict[str, Any]]) -> str:
+    """What the table of languages does not say: codes that nothing selects, other codes, and shared languages."""
+    codes = [code for record in records for code in record["conversion"]["languages"]]
+    packs = {record["pack"]: record["conversion"]["languages"] for record in records}
+    notes = []
+    if hidden := [f"`{code}`" for code in dict.fromkeys(codes) if LANGUAGES[code].identifier is None]:
+        notes.append(f"- AnySpeechRecognizer cannot select {listed(hidden)}. The table gives the code in the pack.")
+    # A region in place of a variety needs an explanation. The other identifiers follow from the names.
+    regions = {"ar-Gulf": "Gulf", "ar-Levantine": "Levantine"}
+    if names := [
+        f"`{LANGUAGES[code].identifier}` for {name} Arabic" for code, name in regions.items() if code in codes
+    ]:
+        notes.append(f"- An identifier with a region selects a variety of Arabic, such as {listed(names)}.")
+    for code, default in DEFAULT_PACKS.items():
+        others = [f"`{name}`" for name, languages in packs.items() if code in languages and name != default]
+        if others:
+            notes.append(
+                f"- For {LANGUAGES[code].name}, AnySpeechRecognizer uses the pack `{default}`. "
+                f"{listed(others)} {'has' if len(others) == 1 else 'have'} the language too, "
+                "which AnySpeechRecognizer uses only from a local copy."
+            )
+    return "\n".join(notes)
+
+
+def evaluation_table(evaluation: dict[str, Any], packs: list[str]) -> str:
+    def rate(label: str, subset: str) -> str:
+        counts = evaluation["results"][f"{label}/{subset}"]["basic"]
+        return f"{(counts['S'] + counts['D'] + counts['I']) / counts['N']:.2%}"
+
+    rows = ["| Test set | Pack | WER, GPU | WER, Rust runtime |", "| --- | --- | --- | --- |"]
+    for subset, name in SET_NAMES.items():
+        if (pack := evaluation["packs"][subset]) in packs:
+            files = evaluation["results"][f"swift-gpu/{subset}"]["files"]
+            rows.append(
+                f"| {name} ({files:,} files) | `{pack}` | {rate('swift-gpu', subset)} | {rate('rust-f32', subset)} |"
+            )
+    return "\n".join(rows)
+
+
+def evaluation_section(evaluation: dict[str, Any], packs: list[str]) -> str:
+    measured = [f"`{pack}`" for pack in dict.fromkeys(evaluation["packs"].values()) if pack in packs]
+    if not measured:
+        return "Error rates were not measured for these packs."
+    return f"""The table gives the word error rates (WER) of AnySpeechRecognizer's runtime with these conversions,
+measured on {evaluation["date"]} with its `Tools/natural-speech-eval.py`.
+Error rates were measured only for {listed(measured)}.
+The FLEURS sets are the first 100 test files of each language.
+Word error rates count words after lowercasing, removing punctuation, and normalizing to Unicode NFC.
+The FLEURS references write numbers as digits, and the model can write them as words.
+The Rust column is TinyASR's own runtime in float32 with the same pack, voice detector, and beam search.
+
+{evaluation_table(evaluation, packs)}"""
+
+
+def error_table(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> str:
+    rows = ["| Pack | Clips | Excerpts | Largest error, GPU | Largest error, CPU |", "| --- | --- | --- | --- | --- |"]
+    for record, report in zip(records, reports):
+        gpu, cpu = (report["summary"][units]["max_error"] for units in checks.UNITS)
+        excerpts = sum(clip.endswith("-excerpt") for clip in report["clips"])
+        rows.append(f"| `{record['pack']}` | {len(report['clips']) - excerpts} | {excerpts} | {gpu:.2%} | {cpu:.2%} |")
+    return "\n".join(rows)
+
+
+def exceptions(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> list[str]:
+    """The approved failures, with the current text of exceptions.json."""
+    approved = checks.load_exceptions()
+    return [
+        f"The pack `{record['pack']}` did not pass every check, and was accepted. {reason}"
         for record, report in zip(records, reports)
-        for exception in {entry["reason"]: entry for entry in report["exceptions"]}.values()
+        for reason in dict.fromkeys(
+            entry["reason"] for entry in checks.verdict(record["pack"], report["clips"], approved)["exceptions"]
+        )
+    ]
+
+
+def substitutes(codes: list[str]) -> str:
+    """The languages whose clips are in another language or variety."""
+    found = [f"{LANGUAGES[code].name} ({SUBSTITUTES[code]})" for code in codes if code in SUBSTITUTES]
+    text = ""
+    if found:
+        text = (
+            "- FLEURS has no clips for some languages, so their clips are in another language or variety, "
+            f"in parentheses: {listed(sorted(found))}.\n"
+        )
+    if any(code.startswith("ar-") for code in codes):
+        text += "- The clips for every variety of Arabic are in Egyptian Arabic, the only one that FLEURS has.\n"
+    return text
+
+
+def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]], evaluation: dict[str, Any]) -> str:
+    packs = [record["pack"] for record in records]
+    codes = list(dict.fromkeys(code for record in records for code in record["conversion"]["languages"]))
+    metadata = sorted({LANGUAGES[code].metadata for code in codes})
+    sizes = [megabytes(record) for record in records]
+    size_range = f"{min(sizes):.1f} MB" if len(sizes) == 1 else f"{min(sizes):.1f} to {max(sizes):.1f} MB"
+    table = "\n".join(
+        f"| `{record['pack']}` | {language_cell(record['conversion']['languages'])} | {size:.1f} MB |"
+        for record, size in zip(records, sizes)
     )
-    if exceptions:
-        exceptions = f"\nThese results did not pass, and were accepted:\n\n{exceptions}"
+    notes = language_notes(records)
+    accepted = exceptions(records, reports)
+    limits = "".join(f"- {text}\n" for text in accepted)
+    tools = records[0]["tools"]
+    footprint = evaluation["peakFootprintMB"]
+    front_matter = "\n".join(f"- {code}" for code in metadata)
     return f"""---
 license: apache-2.0
 license_link: LICENSE
 base_model: {tinyasr.REPOSITORY}
-base_model_relation: quantized
 pipeline_tag: automatic-speech-recognition
 library_name: coreml
+language:
+{front_matter}
 tags:
 - coreml
 - speech-recognition
@@ -66,23 +191,108 @@ tags:
 
 # TinyASR for Core ML
 
-This repository contains Core ML conversions of [TinyASR](https://huggingface.co/{tinyasr.REPOSITORY}) language packs
-at revision `{tinyasr.REVISION}`,
-for [AnySpeechRecognizer]({tinyasr.APP_REPOSITORY}).
-Each folder is one pack, and an application downloads only the pack of its language.
-The language codes are {", ".join(codes)}.
+This repository contains Core ML conversions of the language packs of
+[TinyASR](https://huggingface.co/{tinyasr.REPOSITORY}),
+at revision `{tinyasr.REVISION}`.
+[AnySpeechRecognizer]({tinyasr.APP_REPOSITORY}) runs them on Apple silicon
+with the same API as Apple's `SpeechTranscriber`.
+Each folder is one pack, and an app downloads only the pack of its language.
 
-## Packs
+## Languages
 
-The last columns compare the Core ML encoder on a Mac's GPU and CPU on test clips.
-The error is the largest relative error of an encoder output against the encoder in PyTorch in float32.
-The tokens are those of a greedy search, against the same search on the encoder output of TinyASR's Rust runtime.
+The {len(packs)} packs transcribe speech in {len(metadata)} languages.
+The code after each name is the identifier that selects the language in AnySpeechRecognizer.
 
-| Pack | Languages | Size | Largest error, GPU | Same tokens, GPU | Largest error, CPU | Same tokens, CPU |
-| --- | --- | --- | --- | --- | --- | --- |
+| Pack | Languages | Size |
+| --- | --- | --- |
 {table}
-{exceptions}
-The conversions were tested on a Mac with an M4 Max only, not on an iPhone or iPad.
+
+{notes}
+
+## Use
+
+```swift
+let transcriber = SpeechTranscriber(
+    model: TinyASRSpeechModel(language: Locale.Language(identifier: "bn")),
+    attributeOptions: [.audioTimeRange]
+)
+```
+
+A version of AnySpeechRecognizer that pins this revision downloads and verifies the files of the pack
+through `AssetInventory`.
+It can also load a local copy of one folder:
+
+```swift
+let model = TinyASRSpeechModel(
+    language: Locale.Language(identifier: "bn"),
+    assets: .directory(url)
+)
+```
+
+If your app contains or distributes the files of a pack, include the pack's `LICENSE` and `NOTICE` files with them.
+
+## Limitations
+
+- The caller must name the language. The model does not detect it.
+- Results have no confidence values or alternatives.
+- The encoder gives wrong output on `.cpuAndNeuralEngine`, which was found with the pack `bn`,
+  so AnySpeechRecognizer does not use these compute units for any pack.
+{limits}- These conversions were tested on a Mac with an M4 Max only.
+  They have not been tested on an iPhone or iPad.
+
+## Size and resources
+
+| Item | Value |
+| --- | --- |
+| Files of one pack | {size_range} |
+| Files of all packs | {sum(sizes) / 1e3:.2f} GB |
+| Peak physical footprint while transcribing a 31-minute file on a Mac | {footprint["file"] / 1e3:.2f} GB |
+| Peak physical footprint for the same audio as live input | {footprint["live"] / 1e3:.2f} GB |
+| Core ML specification | iOS 18 and macOS 15 |
+
+The footprints are those of `en-es-it-pt` with the encoder on the GPU.
+
+## Evaluation
+
+{evaluation_section(evaluation, packs)}
+
+## Conversion and verification
+
+```sh
+uv run python convert.py --pack en-es-it-pt
+```
+
+The tools were Python {tools["python"]}, PyTorch {tools["torch"]}, and coremltools {tools["coremltools"]}
+on macOS {tools["macos"]}.
+The converter keeps the weights that TinyASR ships, in INT4 and INT8, and quantizes nothing again.
+
+`Tools/TinyASRConversion/verify.py` compared each encoder with the same encoder in PyTorch in float32,
+and PyTorch with TinyASR's Rust runtime.
+Each clip ran in every window that holds it, on the GPU and on the CPU.
+For each language, one more clip is the first 4 seconds of another one, for the shortest window.
+The table counts these excerpts separately.
+The error is the root mean square of the difference, relative to that of the PyTorch output,
+and an error of more than {checks.TOLERANCE:.0%} fails.
+
+{error_table(records, reports)}
+
+The checks have these limits:
+
+- They compare the conversion with TinyASR's own runtime. They do not measure the quality of the recognition.
+{substitutes(codes)}
+The [conversion tool's documentation]({TOOL_URL}) has the details.
+
+## Files
+
+Each folder has these files:
+
+| File | Contents |
+| --- | --- |
+| `{tinyasr.ENCODER}` | The audio encoder, with one function for each window |
+| `{runtime.WEIGHTS}` | The decoder, the joiner, the end-of-turn head, the language vectors, and Silero VAD |
+| `{runtime.CONFIGURATION}` | The settings, the languages, and the tokens |
+| `{tinyasr.LICENSE_FILE}`, `{tinyasr.NOTICE_FILE}` | The licenses, the source, and the changes |
+| `{tinyasr.CONVERSION}` | The source, the tool versions, and the size and SHA-256 digest of every other file |
 
 ## License
 
@@ -106,6 +316,9 @@ def main() -> int:
         if not found:
             records.append(json.loads((directory / tinyasr.CONVERSION).read_text()))
             reports.append(json.loads(report.read_text()))
+    if len({json.dumps(record["tools"], sort_keys=True) for record in records}) > 1:
+        found.append("the packs were converted with different tools, and the model card names one set")
+    evaluation = json.loads(EVALUATION.read_text())
     if arguments.output.exists() and any(arguments.output.iterdir()):
         found.append(f"{arguments.output} is not empty")
     if found:
@@ -115,7 +328,7 @@ def main() -> int:
     for name in names:
         shutil.copytree(tinyasr.BUILD_DIRECTORY / name, arguments.output / name)
     notices.write(arguments.output)
-    (arguments.output / tinyasr.MODEL_CARD).write_text(model_card(records, reports))
+    (arguments.output / tinyasr.MODEL_CARD).write_text(model_card(records, reports, evaluation))
     print(f"Wrote {arguments.output} with {len(names)} packs")
     return 0
 
