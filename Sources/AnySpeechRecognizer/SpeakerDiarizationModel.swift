@@ -70,6 +70,9 @@ public protocol SpeakerDiarizationExecutor: Sendable {
     /// Validates a request and loads local resources without downloading.
     ///
     /// The analyzer calls this method once, before ``analyze(_:results:)``.
+    /// If the session ends during the call, the analyzer cancels the task that calls the method,
+    /// and calls ``cancel()``. Then stop loading, release what is loaded,
+    /// and throw `CancellationError`.
     /// - Parameter preparation: The request, audio format, and analyzer options to prepare for.
     /// - Throws: A configuration, availability, or preparation error.
     func prepare(_ preparation: SpeakerDiarizationPreparation) async throws

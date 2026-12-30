@@ -157,28 +157,25 @@ final class CoreMLCohereEngine: CohereInferenceEngine {
             try MLMultiArray(shape: shape.map { NSNumber(value: $0) }, dataType: type)
         }
         self.configuration = configuration
-        decoder = try load(Self.decoderName, units: decoderComputeUnits)
-        try Self.validateDecoder(
-            ModelInterface(decoder.modelDescription),
-            configuration: configuration
-        )
-        // On the GPU and the Neural Engine, the heads' outputs were wrong.
-        aligner = loadsAligner ? try load(Self.alignerName, units: .cpuOnly) : nil
-        if let aligner {
-            try Self.validateAligner(
-                ModelInterface(aligner.modelDescription),
-                configuration: configuration
-            )
-        }
-        let audio = configuration.audio
-        let encoders = try Self.loadEncoders(
+        let models = try Self.loadModels(
             configuration: configuration,
-            load: { try load(Self.encoderName, units: encoderComputeUnits) },
+            loadsAligner: loadsAligner,
+            load: { name in
+                switch name {
+                case Self.encoderName: try load(name, units: encoderComputeUnits)
+                case Self.decoderName: try load(name, units: decoderComputeUnits)
+                // On the GPU and the Neural Engine, the aligner's outputs were wrong.
+                default: try load(name, units: .cpuOnly)
+                }
+            },
             interface: { ModelInterface($0.modelDescription) }
         )
+        decoder = models.decoder
+        aligner = models.aligner
+        let audio = configuration.audio
         let length = try array([1], .int32)
         melLength = length
-        windows = try zip(audio.windows, encoders).map { frames, encoder in
+        windows = try zip(audio.windows, models.encoders).map { frames, encoder in
             let mel = try array([1, audio.melBins, frames], .float32)
             let input = try MLDictionaryFeatureProvider(dictionary: [
                 "mel": mel, "mel_length": length,
@@ -194,6 +191,35 @@ final class CoreMLCohereEngine: CohereInferenceEngine {
             "cross_mask": crossMask,
         ])
         state = decoder.makeState()
+    }
+
+    /// Loads the decoder, the word aligner if the engine needs it, and one encoder per window,
+    /// validating each model before the next one loads. A cancellation of the task stops the load
+    /// before the next model.
+    static func loadModels<Model>(
+        configuration: CohereModelConfiguration,
+        loadsAligner: Bool,
+        load: (_ name: String) throws -> Model,
+        interface: (Model) -> ModelInterface
+    ) throws -> (decoder: Model, aligner: Model?, encoders: [Model]) {
+        func loadNext(_ name: String) throws -> Model {
+            try Task.checkCancellation()
+            return try load(name)
+        }
+        let decoder = try loadNext(decoderName)
+        try validateDecoder(interface(decoder), configuration: configuration)
+        var aligner: Model?
+        if loadsAligner {
+            let model = try loadNext(alignerName)
+            try validateAligner(interface(model), configuration: configuration)
+            aligner = model
+        }
+        let encoders = try loadEncoders(
+            configuration: configuration,
+            load: { try loadNext(encoderName) },
+            interface: interface
+        )
+        return (decoder, aligner, encoders)
     }
 
     /// Loads one encoder per window, validating `audio.windows` against the first encoder's

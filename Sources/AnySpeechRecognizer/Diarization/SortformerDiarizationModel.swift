@@ -375,6 +375,7 @@ public struct SortformerDiarizationModel: SpeakerDiarizationModel {
 /// Runs one Sortformer pipeline for one diarizer, with source-time results.
 actor SortformerExecutor: SpeakerDiarizationExecutor {
     let model: SortformerDiarizationModel
+    private let loading = CancellableLoad()
     private var pipeline: SortformerPipeline?
     private var request: SpeakerDiarizationRequest?
     /// The results of each update of the pipeline, which are taken at once, in pipeline order.
@@ -397,14 +398,12 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
         let url = model.modelURL
         let units = model.computeUnits
         let make = model.makeInference
-        let inference = try await Task.detached {
-            UncheckedInference(try make(url, units))
-        }.value
+        let inference = try await loading.value { try make(url, units) }
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
         self.request = request
         pipeline = SortformerPipeline(
-            inference: inference.value,
+            inference: inference,
             parameters: model.postProcessing.segmenterParameters,
             reportsVolatileResults: request.includesVolatileResults
         )
@@ -444,14 +443,8 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
 
     func cancel() async {
         cancelled = true
+        loading.cancel()
         pipeline = nil
         delivery.cancel()
     }
-}
-
-/// Moves a newly loaded engine to its owning executor.
-/// The engine is created on a background task and used only by that executor afterward.
-private struct UncheckedInference: @unchecked Sendable {
-    let value: any SortformerInference
-    init(_ value: any SortformerInference) { self.value = value }
 }

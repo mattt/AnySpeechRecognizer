@@ -146,6 +146,8 @@ final class CoreMLTinyASREncoder: TinyASREncoder {
         _ computeUnits: MLComputeUnits
     ) throws -> any Window {
         if let window = cache[frames] { return window }
+        // A cancellation also stops a load on the CPU after a failure of the selected compute units.
+        try Task.checkCancellation()
         let window = try load(frames, computeUnits)
         cache[frames] = window
         return window

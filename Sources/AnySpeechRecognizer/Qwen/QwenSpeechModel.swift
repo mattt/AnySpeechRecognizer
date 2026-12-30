@@ -291,7 +291,13 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
 /// Runs one Qwen3-ASR recognizer for one module: buffers input, transcribes segments,
 /// and publishes one final result per segment.
 actor QwenExecutor: SpeechRecognitionExecutor {
+    /// Loads an engine from a directory.
+    typealias MakeEngine =
+        @Sendable (QwenSpeechModel, URL, QwenModelConfiguration) throws -> any QwenInferenceEngine
+
     let model: QwenSpeechModel
+    private let makeEngine: MakeEngine
+    private let loading = CancellableLoad()
     private var recognizer: QwenRecognizer?
     let delivery = ResultDelivery<SpeechRecognitionResultSink>()
     /// Samples of the current segment that no result covers yet.
@@ -306,7 +312,21 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     private var lastCharacter: Character?
     private var cancelled = false
 
-    init(model: QwenSpeechModel) { self.model = model }
+    /// Creates an executor that loads its engine with a function, which tests replace.
+    init(
+        model: QwenSpeechModel,
+        makeEngine: @escaping MakeEngine = { model, directory, configuration in
+            try CoreMLQwenEngine(
+                directory: directory,
+                configuration: configuration,
+                encoderComputeUnits: model.encoderComputeUnits,
+                decoderComputeUnits: model.decoderComputeUnits
+            )
+        }
+    ) {
+        self.model = model
+        self.makeEngine = makeEngine
+    }
 
     /// The end of the latest appended buffer, for tests.
     var inputEnd: CMTime? { expected }
@@ -335,9 +355,9 @@ actor QwenExecutor: SpeechRecognitionExecutor {
             )
         }
         let languageCode = model.languageCode
-        let encoderUnits = model.encoderComputeUnits
-        let decoderUnits = model.decoderComputeUnits
-        let loaded = try await Task.detached {
+        let model = model
+        let makeEngine = makeEngine
+        let recognizer = try await loading.value {
             let configuration = try QwenModelConfiguration(
                 contentsOf: directory.appending(path: CoreMLQwenEngine.configurationName)
             )
@@ -350,25 +370,19 @@ actor QwenExecutor: SpeechRecognitionExecutor {
                 }
                 prefill = language.prefill
             }
+            try Task.checkCancellation()
             let vocabulary = try QwenVocabulary(
                 contentsOf: directory.appending(path: CoreMLQwenEngine.vocabularyName),
                 skipping: Set(configuration.skippedTokenIds)
             )
             let engine = try reportingBackendFailures {
-                try CoreMLQwenEngine(
-                    directory: directory,
-                    configuration: configuration,
-                    encoderComputeUnits: encoderUnits,
-                    decoderComputeUnits: decoderUnits
-                )
+                try makeEngine(model, directory, configuration)
             }
-            return UncheckedRecognizer(
-                QwenRecognizer(engine: engine, vocabulary: vocabulary, prefill: prefill)
-            )
-        }.value
+            return QwenRecognizer(engine: engine, vocabulary: vocabulary, prefill: prefill)
+        }
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
-        use(loaded.value)
+        use(recognizer)
     }
 
     /// Serves a loaded recognizer. Tests call this method directly with a fake engine.
@@ -489,15 +503,9 @@ actor QwenExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelled = true
+        loading.cancel()
         recognizer = nil
         delivery.cancel()
         buffered = []
     }
-}
-
-/// Moves a newly loaded recognizer to its owning executor.
-/// The recognizer is created on a background task and used only by that executor afterward.
-private struct UncheckedRecognizer: @unchecked Sendable {
-    let value: QwenRecognizer
-    init(_ value: QwenRecognizer) { self.value = value }
 }

@@ -266,6 +266,11 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
 /// Runs the recognizers of one module: feeds them input, and publishes one final result for each
 /// piece of audio that has words, and volatile results before it if the module requests them.
 actor TinyASRExecutor: SpeechRecognitionExecutor {
+    /// Creates the encoder for one language of the pack in a directory.
+    typealias MakeEncoder =
+        @Sendable (URL, TinyASRModelFiles, _ language: Int, MLComputeUnits) throws ->
+        CoreMLTinyASREncoder
+
     /// Audio without a gap, and its recognizer.
     ///
     /// Only the last run receives input. A gap in the input ends a run, and so does finalization.
@@ -278,6 +283,8 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
     }
 
     let model: TinyASRSpeechModel
+    private let makeEncoder: MakeEncoder
+    private let loading = CancellableLoad()
     private var networks: TinyASRRecognizer.Networks?
     private var timesWords = false
     private var reportsVolatileResults = false
@@ -293,7 +300,22 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
     private var showsVolatileRange = false
     private var cancelled = false
 
-    init(model: TinyASRSpeechModel) { self.model = model }
+    /// Creates an executor that loads its encoder with a function, which tests replace.
+    init(
+        model: TinyASRSpeechModel,
+        makeEncoder: @escaping MakeEncoder = { directory, files, language, computeUnits in
+            try CoreMLTinyASREncoder(
+                directory: directory,
+                configuration: files.configuration,
+                weights: files.weights,
+                language: language,
+                computeUnits: computeUnits
+            )
+        }
+    ) {
+        self.model = model
+        self.makeEncoder = makeEncoder
+    }
 
     func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
         let request = preparation.request
@@ -325,7 +347,8 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             )
         }
         let computeUnits = model.encoderComputeUnits
-        let loaded = try await Task.detached {
+        let makeEncoder = makeEncoder
+        let networks = try await loading.value {
             let files = try TinyASRModelFiles(directory: directory)
             let configuration = files.configuration
             guard
@@ -339,30 +362,23 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
                 )
             }
             let encoder = try reportingBackendFailures {
-                try CoreMLTinyASREncoder(
-                    directory: directory,
-                    configuration: configuration,
-                    weights: files.weights,
-                    language: index,
-                    computeUnits: computeUnits
-                )
+                try makeEncoder(directory, files, index, computeUnits)
             }
             if request.includesVolatileResults {
                 try reportingBackendFailures { try encoder.loadWindows() }
             }
-            return try UncheckedNetworks(
-                value: .init(
-                    encoder: encoder,
-                    weights: files.weights,
-                    configuration: configuration,
-                    language: index
-                )
+            try Task.checkCancellation()
+            return try TinyASRRecognizer.Networks(
+                encoder: encoder,
+                weights: files.weights,
+                configuration: configuration,
+                language: index
             )
-        }.value
+        }
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
         use(
-            loaded.value,
+            networks,
             timesWords: options.attributeOptions.contains(.audioTimeRange),
             reportsVolatileResults: request.includesVolatileResults
         )
@@ -531,14 +547,9 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelled = true
+        loading.cancel()
         delivery.cancel()
         networks = nil
         runs = []
     }
-}
-
-/// Moves newly loaded networks to their owning executor.
-/// The networks are created on a background task and used only by that executor afterward.
-private struct UncheckedNetworks: @unchecked Sendable {
-    let value: TinyASRRecognizer.Networks
 }

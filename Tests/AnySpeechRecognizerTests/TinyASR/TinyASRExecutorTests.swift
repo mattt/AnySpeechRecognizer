@@ -488,6 +488,24 @@ struct CoreMLTinyASREncoderTests {
         #expect(log.runs == ["cpuOnly 256"])
     }
 
+    /// A failure of the GPU after a cancellation does not start a load on the CPU,
+    /// and a load that completes after it is the last one.
+    @Test(arguments: [true, false]) func loadsNoOtherWindowAfterACancellation(fails: Bool) async {
+        let load = Task {
+            let log = Log()
+            let encoder = CoreMLTinyASREncoder(windows: [256, 512], computeUnits: .cpuAndGPU) {
+                let name = "\($1.name) \($0)"
+                log.loads.append(name)
+                withUnsafeCurrentTask { $0?.cancel() }
+                if fails { throw TestFailure.backend }
+                return Window(name: name, log: log)
+            }
+            #expect(throws: CancellationError.self) { try encoder.loadWindows() }
+            return log.loads
+        }
+        #expect(await load.value == ["cpuAndGPU 256"])
+    }
+
     /// The output must have the type, the shape, and the layout that the token search reads.
     @Test func checksTheOutput() throws {
         func array(

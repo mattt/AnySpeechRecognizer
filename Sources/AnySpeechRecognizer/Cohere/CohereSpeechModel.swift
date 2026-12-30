@@ -310,7 +310,14 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
 /// Runs one Cohere Transcribe recognizer for one module: buffers input, transcribes segments,
 /// and publishes one final result per segment that has text.
 actor CohereExecutor: SpeechRecognitionExecutor {
+    /// Loads an engine from a directory.
+    typealias MakeEngine =
+        @Sendable (CohereSpeechModel, URL, CohereModelConfiguration, _ timesWords: Bool) throws ->
+        any CohereInferenceEngine
+
     let model: CohereSpeechModel
+    private let makeEngine: MakeEngine
+    private let loading = CancellableLoad()
     private var recognizer: CohereRecognizer?
     let delivery = ResultDelivery<SpeechRecognitionResultSink>()
     /// Input that no result covers yet.
@@ -319,7 +326,22 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     private var lastCharacter: Character?
     private var cancelled = false
 
-    init(model: CohereSpeechModel) { self.model = model }
+    /// Creates an executor that loads its engine with a function, which tests replace.
+    init(
+        model: CohereSpeechModel,
+        makeEngine: @escaping MakeEngine = { model, directory, configuration, timesWords in
+            try CoreMLCohereEngine(
+                directory: directory,
+                configuration: configuration,
+                encoderComputeUnits: model.encoderComputeUnits,
+                decoderComputeUnits: model.decoderComputeUnits,
+                loadsAligner: timesWords
+            )
+        }
+    ) {
+        self.model = model
+        self.makeEngine = makeEngine
+    }
 
     /// The end of the latest appended buffer, for tests.
     var inputEnd: CMTime? { audio.inputEnd }
@@ -346,31 +368,24 @@ actor CohereExecutor: SpeechRecognitionExecutor {
             )
         }
         let model = model
+        let makeEngine = makeEngine
         let timesWords = options.attributeOptions.contains(.audioTimeRange)
-        let loaded = try await Task.detached {
+        let recognizer = try await loading.value {
             let files = try CohereModelFiles(directory: directory)
             let engine = try reportingBackendFailures {
-                try CoreMLCohereEngine(
-                    directory: directory,
-                    configuration: files.configuration,
-                    encoderComputeUnits: model.encoderComputeUnits,
-                    decoderComputeUnits: model.decoderComputeUnits,
-                    loadsAligner: timesWords
-                )
+                try makeEngine(model, directory, files.configuration, timesWords)
             }
-            return try UncheckedRecognizer(
-                value: CohereRecognizer(
-                    engine: engine,
-                    tokenizers: files.tokenizers,
-                    mode: model.transcriptMode,
-                    language: model.languageCode,
-                    timesWords: timesWords
-                )
+            return try CohereRecognizer(
+                engine: engine,
+                tokenizers: files.tokenizers,
+                mode: model.transcriptMode,
+                language: model.languageCode,
+                timesWords: timesWords
             )
-        }.value
+        }
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
-        use(loaded.value)
+        use(recognizer)
     }
 
     /// Serves a loaded recognizer. Tests call this method directly with a fake engine.
@@ -465,6 +480,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelled = true
+        loading.cancel()
         recognizer = nil
         delivery.cancel()
         audio.removeAll()
@@ -502,10 +518,4 @@ extension CohereRecognizer.Transcript {
             reachedContextLimit: other.reachedContextLimit
         )
     }
-}
-
-/// Moves a newly loaded recognizer to its owning executor.
-/// The recognizer is created on a background task and used only by that executor afterward.
-private struct UncheckedRecognizer: @unchecked Sendable {
-    let value: CohereRecognizer
 }

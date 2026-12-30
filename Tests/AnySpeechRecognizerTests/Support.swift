@@ -412,6 +412,7 @@ final class Latch: Sendable {
     }
     private let state = Mutex(State())
 
+    var isOpen: Bool { state.withLock { $0.isOpen } }
     var hasWaiter: Bool { state.withLock { $0.waiter != nil } }
 
     func wait() async {

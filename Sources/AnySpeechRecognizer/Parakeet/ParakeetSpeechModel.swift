@@ -327,7 +327,14 @@ public struct ParakeetSpeechModel: SpeechRecognitionModel {
 
 /// Runs one Parakeet recognizer for one module, with source-time mapping and phrase results.
 actor ParakeetExecutor: SpeechRecognitionExecutor {
+    /// Loads an engine from a directory.
+    typealias MakeEngine =
+        @Sendable (URL, CoreMLParakeetEngine.Configuration, ParakeetModelDescription) throws ->
+        any ParakeetInferenceEngine
+
     let model: ParakeetSpeechModel
+    private let makeEngine: MakeEngine
+    private let loading = CancellableLoad()
     private var engine: (any ParakeetInferenceEngine)?
     private var vocabulary: ParakeetVocabulary?
     private var configuration = ParakeetRecognizer.Configuration.file
@@ -341,7 +348,20 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
     private var expected: CMTime?
     private var cancelled = false
 
-    init(model: ParakeetSpeechModel) { self.model = model }
+    /// Creates an executor that loads its engine with a function, which tests replace.
+    init(
+        model: ParakeetSpeechModel,
+        makeEngine: @escaping MakeEngine = { directory, configuration, model in
+            try CoreMLParakeetEngine(
+                directory: directory,
+                configuration: configuration,
+                model: model
+            )
+        }
+    ) {
+        self.model = model
+        self.makeEngine = makeEngine
+    }
 
     func prepare(_ preparation: SpeechRecognitionPreparation) async throws {
         let request = preparation.request
@@ -371,7 +391,8 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
         let units = model.computeUnits
         let variant = model.variant
         let description = variant.modelDescription
-        let (engine, vocabulary) = try await Task.detached {
+        let makeEngine = makeEngine
+        let (engine, vocabulary) = try await loading.value {
             // A staged directory for a different variant fails here, before the encoder loads,
             // instead of decoding with the wrong blank token.
             let vocabulary = try ParakeetVocabulary(
@@ -389,19 +410,15 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
             options.encoderName = selection.encoder
             options.forcedCommitEncoderName = selection.forcedCommitEncoder
             let engine = try reportingBackendFailures {
-                try CoreMLParakeetEngine(
-                    directory: directory,
-                    configuration: options,
-                    model: description
-                )
+                try makeEngine(directory, options, description)
             }
-            return (UncheckedEngine(engine), vocabulary)
-        }.value
+            return (engine, vocabulary)
+        }
         try Task.checkCancellation()
         guard !cancelled else { throw CancellationError() }
-        let windowFrames = engine.value.model.windowFrames
+        let windowFrames = engine.model.windowFrames
         use(
-            engine.value,
+            engine,
             vocabulary: vocabulary,
             request: request,
             configuration: fast
@@ -514,15 +531,9 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
 
     func cancel() async {
         cancelled = true
+        loading.cancel()
         recognizer = nil
         engine = nil
         delivery.cancel()
     }
-}
-
-/// Moves a newly loaded engine to its owning executor.
-/// The engine is created on a background task and used only by that executor afterward.
-private struct UncheckedEngine: @unchecked Sendable {
-    let value: CoreMLParakeetEngine
-    init(_ value: CoreMLParakeetEngine) { self.value = value }
 }
