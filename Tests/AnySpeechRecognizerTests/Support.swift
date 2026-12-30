@@ -348,6 +348,10 @@ extension DeliveringExecutor {
 }
 
 extension TinyASRExecutor: DeliveringExecutor {}
+extension CohereExecutor: DeliveringExecutor {}
+extension QwenExecutor: DeliveringExecutor {}
+extension ParakeetExecutor: DeliveringExecutor {}
+extension SortformerExecutor: DeliveringExecutor {}
 
 func collect<Module: SpeechModule>(_ module: Module) async throws -> [Module.Result] {
     var results: [Module.Result] = []

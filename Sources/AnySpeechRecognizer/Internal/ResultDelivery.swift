@@ -20,9 +20,13 @@ extension SpeakerDiarizationResultSink: ResultSink {}
 /// that another call is publishing, and one that the sink refused earlier.
 /// Newer results replace a volatile result, so one that the sink refuses is dropped, with its range.
 ///
+/// The audio of a result is gone, and no other call may follow, so a call whose task is cancelled
+/// still sends its results. The sink sees that cancellation, and decides whether it accepts them.
+///
 /// The executor's actor owns the delivery, and every method runs in the isolation of that actor.
-/// Nothing suspends between the check for a cancellation and the call of the sink,
-/// so no call of the sink starts after ``cancel()`` returns; one that started before can still run.
+/// After ``cancel()``, no attempt calls the sink, and no range changes.
+/// A call that was made before can still reach the sink later, so the analyzer's sink also checks
+/// its own state.
 final class ResultDelivery<Sink: ResultSink> {
     /// A result, a new volatile range, or a result and the volatile range from then on.
     private struct Publication {
@@ -38,6 +42,8 @@ final class ResultDelivery<Sink: ResultSink> {
     private var published = 0
     /// The attempt to publish the first element of ``pending``.
     private var attempt: Task<Void, any Error>?
+    /// The value of ``published`` when everything has left that cancelled calls did not wait for.
+    private var abandoned = 0
     private var cancelled = false
     /// The number of calls that wait for the attempt of another call, for tests.
     private(set) var waiterCount = 0
@@ -67,19 +73,27 @@ final class ResultDelivery<Sink: ResultSink> {
 
     /// Waits until the sink has accepted everything that is pending now.
     ///
-    /// One attempt runs at a time. Its caller cancels it, and other callers wait for its end and then
-    /// make their own attempt at what is left.
+    /// One attempt runs at a time. Its caller passes on a cancellation to it, and other callers wait
+    /// for its end and then make their own attempt at what is left. A cancelled caller stops waiting,
+    /// and leaves its results to the caller whose attempt runs.
     func deliver(isolation: isolated any Actor = #isolation) async throws {
         let target = published + pending.count
-        while published < target {
+        while published < max(target, abandoned) {
             guard !cancelled else { throw CancellationError() }
             if let attempt {
                 waiterCount += 1
                 defer { waiterCount -= 1 }
-                try await CancellableWait.value(of: Task { _ = await attempt.result })
+                do {
+                    try await CancellableWait.value(of: Task { _ = await attempt.result })
+                } catch {
+                    // If the attempt has ended meanwhile, this call makes the next one.
+                    if self.attempt != nil {
+                        abandoned = max(abandoned, target)
+                        throw error
+                    }
+                }
                 continue
             }
-            try Task.checkCancellation()
             let task = Task { try await publishFirst(isolation: isolation) }
             attempt = task
             try await withTaskCancellationHandler {
@@ -92,7 +106,6 @@ final class ResultDelivery<Sink: ResultSink> {
 
     private func publishFirst(isolation: isolated any Actor) async throws {
         defer { attempt = nil }
-        try Task.checkCancellation()
         guard let sink, let publication = pending.first else { throw CancellationError() }
         if let result = publication.result {
             do {

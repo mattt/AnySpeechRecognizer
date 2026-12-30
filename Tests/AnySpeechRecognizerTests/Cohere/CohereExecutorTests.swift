@@ -216,6 +216,32 @@ struct CohereExecutorTests {
         #expect(received.all.map(\.range) == [CMTimeRange(start: .zero, end: audio.endTime)])
     }
 
+    /// A finalization that is cancelled during its last prediction has the transcript,
+    /// and it publishes the transcript although no other call follows.
+    @Test func publishesTheTranscriptOfACancelledFinalization() async throws {
+        let engine = T.engine("Well um")
+        let executor = try await executor(engine)
+        let sink = HeldSink()
+        let branch = AudioBranch(format: AudioFormats.monoFloat16k)
+        let analysis = Task {
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink.speech)
+        }
+        let audio = try buffer(T.noise(count: 48_000), start: 0)
+        try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
+        try await branch.waitUntilProcessed(mark: branch.sent)
+
+        let last = T.promptCount + T.tokens("Well um").count
+        engine.willPredict = { [unowned engine] in
+            if engine.sequences.last?.count == last - 1 { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+        let finalization = Task { try await executor.finalize(through: audio.endTime) }
+        _ = await finalization.result
+        #expect(engine.sequences.map(\.count) == [last])
+        #expect(sink.results.map(\.text) == ["Well um"])
+        branch.finish()
+        try await analysis.value
+    }
+
     /// A finalization whose cutoff rounds to no sample past the buffered audio ends,
     /// and the rest of the audio is transcribed once at the next finalization.
     @Test(.timeLimit(.minutes(1)))

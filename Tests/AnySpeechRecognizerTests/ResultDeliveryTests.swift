@@ -134,26 +134,27 @@ struct ResultDeliveryTests {
         #expect(sink.attempts.count == 1)
     }
 
-    /// A cancelled delivery does not send a result, which stays for the next one.
-    /// A result that the sink accepts although the delivery is cancelled is not sent again.
-    @Test func sendsAResultOnceWhenTheCallIsCancelled() async throws {
+    /// The audio of a result is gone, and no other call may follow, so a cancelled call still sends
+    /// its results and ranges. The sink decides whether it accepts them.
+    @Test func aCancelledCallDeliversWhatIsPending() async throws {
         let sink = HeldSink(.hold)
         let publisher = await publisher(sink)
-        let accepted = await hold(Self.one, publisher, sink)
-        accepted.cancel()
+        await publisher.enqueue(Self.one)
+        await publisher.enqueue(volatileRange: nil)
+        let first = await hold(Self.two, publisher, sink)
+        first.cancel()
         await sink.gate.open()
-        try await accepted.value
-        #expect(sink.results.map(\.text) == ["one"])
-
-        let unsent = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            try await publisher.publish(Self.two)
-        }
-        await #expect(throws: CancellationError.self) { try await unsent.value }
-        #expect(sink.attempts.count == 1)
-        try await publisher.deliver()
+        try await first.value
         #expect(sink.results.map(\.text) == ["one", "two"])
-        #expect(sink.attempts.count == 2)
+        #expect(sink.volatileRanges == [nil])
+
+        let second = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await publisher.publish(Self.three)
+        }
+        try await second.value
+        #expect(sink.results.map(\.text) == ["one", "two", "three"])
+        #expect(sink.attempts.count == 3)
     }
 
     /// A call that waits for another one stops when it is cancelled, and the other one goes on.
@@ -172,6 +173,23 @@ struct ResultDeliveryTests {
         try await first.value
         #expect(sink.results.map(\.text) == ["one"])
         #expect(sink.attempts.count == 1)
+    }
+
+    /// A call that waits and is cancelled leaves its results to the call that publishes.
+    @Test func deliversWhatACancelledWaiterLeaves() async throws {
+        let sink = HeldSink(.hold)
+        let publisher = await publisher(sink)
+        let first = await hold(Self.one, publisher, sink)
+        let waiter = Task { try await publisher.publish(Self.two) }
+        await eventually { await publisher.deliveryWaiterCount == 1 }
+        waiter.cancel()
+        await #expect(throws: CancellationError.self) {
+            try await completing { try await waiter.value }
+        }
+        await sink.gate.open()
+        try await first.value
+        #expect(sink.results.map(\.text) == ["one", "two"])
+        #expect(sink.attempts.count == 2)
     }
 
     /// When the sink refuses the result of one call, a call that waits sends the result again.

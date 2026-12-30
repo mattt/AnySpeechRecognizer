@@ -334,18 +334,11 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
     private var recognizer: ParakeetRecognizer?
     private var builder: ParakeetResultBuilder?
     private var request: SpeechRecognitionRequest?
-    private var results: SpeechRecognitionResultSink?
+    /// The results of each update of the recognizer, which are built at once,
+    /// in the order that the recognizer commits tokens.
+    let delivery = ResultDelivery<SpeechRecognitionResultSink>()
     /// The next expected buffer start in the current segment.
     private var expected: CMTime?
-    /// The emission of the latest publication's results.
-    ///
-    /// Emitting a result suspends the executor, so ``finalize(through:)`` can run while
-    /// ``append(_:)`` waits to emit, or the reverse. Each publication builds its results
-    /// immediately, in the order that the recognizer commits tokens, and emits them after the
-    /// previous publication's results, so results arrive in source order. Without this, the
-    /// finalization at the end of a file emitted the last phrase between the phrases of the
-    /// last buffer, and validation rejected the next of those.
-    private var emission: Task<Void, any Error>?
     private var cancelled = false
 
     init(model: ParakeetSpeechModel) { self.model = model }
@@ -435,7 +428,7 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
-        self.results = results
+        delivery.start(results)
         for try await buffer in input {
             guard !cancelled else { throw CancellationError() }
             try await append(buffer)
@@ -455,7 +448,8 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
         recognizer?.append(UnsafeBufferPointer(start: samples, count: count))
         builder?.receivedSamples += count
         expected = buffer.endTime
-        try await publish(recognizer!.process(), flush: false)
+        try enqueue(recognizer!.process(), flush: false)
+        try await delivery.deliver()
     }
 
     private func startSegment(at origin: CMTime) throws {
@@ -479,58 +473,50 @@ actor ParakeetExecutor: SpeechRecognitionExecutor {
 
     private func flushSegment() async throws {
         guard let recognizer else { return }
-        try await publish(recognizer.process(endOfInput: true), flush: true, segmentEnded: true)
+        try enqueue(recognizer.process(endOfInput: true), flush: true, segmentEnded: true)
         self.recognizer = nil
         expected = nil
+        try await delivery.deliver()
     }
 
-    private func publish(_ update: ParakeetUpdate, flush: Bool, segmentEnded: Bool = false)
-        async throws
-    {
-        guard let results, var builder else { return }
-        let finals = builder.commit(update.committed, flush: flush)
+    /// Enqueues the final results of an update, and then its volatile result.
+    private func enqueue(_ update: ParakeetUpdate, flush: Bool, segmentEnded: Bool = false) {
+        guard var builder else { return }
+        for result in builder.commit(update.committed, flush: flush) { delivery.enqueue(result) }
         let volatile =
             configuration.reportsVolatileResults && !segmentEnded
             ? builder.volatileResult(update.volatile) : nil
         self.builder = builder
-        let reportsVolatileResults = configuration.reportsVolatileResults
-        let previous = emission
-        let task = Task {
-            _ = await previous?.result
-            for result in finals { try await results.emit(result) }
-            if let volatile {
-                try await results.emit(volatile)
-                results.setVolatileRange(volatile.range)
-            } else if reportsVolatileResults {
-                results.setVolatileRange(nil)
-            }
-        }
-        emission = task
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+        if let volatile {
+            delivery.enqueue(volatile, volatileRange: volatile.range)
+        } else if configuration.reportsVolatileResults {
+            delivery.enqueue(volatileRange: nil)
         }
     }
 
     func finalize(through time: CMTime) async throws {
-        guard let recognizer, let builder, !cancelled else { return }
-        let offset = time - builder.origin
-        guard offset >= .zero else { return }
-        // Finalization is inclusive, so commit through the sample after `time`.
-        let sample =
-            Int(
-                CMTimeConvertScale(offset, timescale: 16_000, method: .roundTowardPositiveInfinity)
-                    .value
-            ) + 1
-        try await publish(recognizer.process(finalizeThrough: sample), flush: true)
+        guard !cancelled else { return }
+        if let recognizer, let builder, time - builder.origin >= .zero {
+            // Finalization is inclusive, so commit through the sample after `time`.
+            let sample =
+                Int(
+                    CMTimeConvertScale(
+                        time - builder.origin,
+                        timescale: 16_000,
+                        method: .roundTowardPositiveInfinity
+                    ).value
+                ) + 1
+            try enqueue(recognizer.process(finalizeThrough: sample), flush: true)
+        }
+        // Another call can still be publishing a result, or the sink can have refused one.
+        try await delivery.deliver()
     }
 
     func cancel() async {
         cancelled = true
         recognizer = nil
         engine = nil
-        results = nil
+        delivery.cancel()
     }
 }
 
