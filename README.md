@@ -51,7 +51,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.1")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.6.0")
 ```
 
 The package uses
@@ -143,14 +143,14 @@ try await analyzer.finalizeAndFinishThroughEndOfInput()
 ```
 
 The package does not capture audio.
-Supply buffers in any PCM format; the analyzer converts them for each module.
+Supply PCM buffers at any sample rate; the analyzer converts them for each module.
 `finalize(through:)` makes results final through a time while input continues,
 and `volatileRange` reports the audio whose results can still change.
 
 > [!WARNING]
-> On macOS 27.0.1, Apple's `AnalyzerInput(buffer:)` initializer traps
-> for Float32 buffers.
-> Convert capture buffers to Int16 before you wrap them.
+> On macOS 27.0.1, Apple's `AnalyzerInput` initializers accept only Int16 buffers
+> with one channel, and trap for others.
+> Convert capture buffers to mono Int16 before you wrap them.
 
 ### Dictation and speech detection
 
@@ -190,6 +190,9 @@ Cancellation discards buffered results, ends every module's results,
 and waits for cleanup.
 The active input operation throws `CancellationError`.
 If the session already failed, it keeps the original error.
+An input sequence that throws `CancellationError` also cancels the session.
+To stop recording and keep the results, end the sequence without an error,
+and then call `finalizeAndFinishThroughEndOfInput()`.
 
 Keep a reference to an analyzer that reads input by itself.
 Releasing it ends the input and closes every module's results,
@@ -322,6 +325,8 @@ about 591 MB more, which makes live transcription faster
 but raises its word error rate on long files.
 Until it is installed, those modules use the 15-second encoder,
 and `AssetInventory.status(forModules:)` reports them as not installed.
+`.fastResults` alone gives only final results.
+For provisional results, request `.volatileResults`, alone or together with it.
 
 The files go into the standard Hugging Face cache:
 `HF_HUB_CACHE` or `$HF_HOME/hub` if set,
@@ -466,7 +471,7 @@ with file and live input, volatile results, and word timing.
 A pack has the weights for one to seven languages and takes 40 to 56 MB.
 Together the packs recognize 75 languages,
 many of which no other on-device model in this package recognizes,
-such as Bengali, Georgian, Kazakh, Khmer, and Uzbek.
+such as Georgian, Kazakh, Khmer, and Uzbek.
 
 The conversions are published at
 [mattt/tinyasr-coreml](https://huggingface.co/mattt/tinyasr-coreml),
@@ -496,6 +501,8 @@ The script and the region of the language select a variant:
 `uz-Latn` or `uz-Cyrl`, `zh-Hans` or `zh-Hant`, `sr-Cyrl` or `sr-Latn`,
 Kurmanji (`ku-Latn`) or Sorani (`ku-Arab`),
 and a regional variety of Arabic, such as `ar-EG` for Egypt.
+Text in `uz-Latn` has the letters `ş`, `ç`, `ö`, and `ğ`
+instead of the usual `sh`, `ch`, `oʻ`, and `gʻ`.
 For a language that no pack has,
 preparation fails with `SpeechRecognitionError` of kind `.unsupportedLanguage`
 before the model reads a file or audio.
@@ -507,8 +514,10 @@ With `.volatileResults`, the model also gives the words of the open sentence.
 It decodes that sentence again about every third of a second,
 or less often on a slow device,
 and the final results are the same as without volatile results.
-In Chinese and Korean, `.audioTimeRange` gives each character a time range,
-and in Khmer, each syllable.
+With `.audioTimeRange`, each word has a time range,
+or in Mandarin Chinese and Korean, each character, and in Khmer, each syllable.
+In Japanese and Cantonese, which have no spaces between words,
+one range can cover a whole sentence.
 Requests for fast results, confidence, or dictation
 fail with `SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
 
@@ -522,8 +531,8 @@ In the longest window, one other clip had different tokens.
 The pack passed on the GPU.
 
 When the GPU cannot load or run the encoder, the model uses the CPU
-and tries the GPU again after 2 pieces of audio,
-and after up to 32 pieces if the GPU keeps failing.
+and tries the GPU again a short time later,
+with longer waits if the GPU keeps failing.
 An iOS app can lose the GPU in the background, for example.
 The model writes these changes to the system log.
 With `.cpuAndNeuralEngine`, the model is unavailable,
@@ -534,7 +543,7 @@ because an encoder gave wrong output with these units.
 `OpenAISpeechModel` sends audio to a server with OpenAI's transcription API,
 `POST {baseURL}/audio/transcriptions`.
 OpenAI, OpenRouter, Groq, and some local servers implement that API.
-Unlike the other backends, this model sends the audio that the analyzer reads
+Unlike the on-device backends, this model sends the audio that the analyzer reads
 to the server at `baseURL`.
 The server decides what the requests cost and how it handles and keeps the audio.
 
@@ -567,6 +576,10 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
+OpenAI [plans to shut down](https://developers.openai.com/api/docs/deprecations)
+`whisper-1` and the `gpt-4o` transcription models on February 26, 2027.
+OpenAI's replacement for files, `gpt-transcribe`, gives no word times,
+and `OpenAISpeechModel` has not been run with it.
 A request for `.audioTimeRange` fails
 with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
 when the last path component of the model ID starts with
@@ -997,6 +1010,32 @@ For a provider written for version 0.3,
 [Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
 shows the changes to preparation, availability, and asset installation.
 
+## Migrating to 0.6.0
+
+Your code should compile without changes, but these behaviors are different:
+
+- A Parakeet transcriber with only `.fastResults` gives final results alone.
+  To keep the provisional results, add `.volatileResults` to the reporting options.
+  With `hear --backend parakeet --fast --json`, add `--live`.
+- If the sequence that you pass to `start(inputSequence:)` or to the analyzer's initializer
+  throws `CancellationError`, the session is cancelled.
+  It loses the results that are not final yet, and final results that your code has not read.
+  To keep them, end the sequence without an error, and then finish the session.
+- Input without audio fails if a model is unavailable,
+  such as one whose assets are not installed.
+  It used to end without results or an error.
+- `OpenAISpeechModel` waits five times the longest segment for a server,
+  which is 5 minutes by default, and not 60 seconds.
+  To set another limit, use `Options.requestTimeout`.
+  A shorter `timeoutIntervalForRequest` of your `URLSession` no longer applies.
+- `OpenAISpeechModel` does not follow a redirect to another scheme, host, or port.
+  Set `baseURL` to that server.
+- A request for `.audioTimeRange` fails for OpenAI's `gpt-4o-transcribe`
+  and `gpt-4o-mini-transcribe` models and their variants, on every server.
+  These models never gave times.
+- `hear transcribe --backend qwen --diarize` needs `--json`,
+  and `hear evaluate --rttm` rejects a file without a `SPEAKER` line.
+
 ## Migrating to 0.5.0
 
 - `CohereSpeechModel` requires Core ML conversions with tensor contract 2.
@@ -1132,14 +1171,15 @@ in `~/Library/Caches` and in the directory that `getconf DARWIN_USER_CACHE_DIR` 
 `status` checks assets without downloading.
 
 `--live` reads the file in 100 ms blocks with volatile results,
-which `--backend openai` and `gemini` do not give for the transcript,
-and `--diarize` adds a Sortformer diarizer
+which `--backend openai` and `gemini` do not give for the transcript.
+The `qwen` and `cohere` backends do not accept `--live`.
+`--diarize` adds a Sortformer diarizer
 and prints one line for each speaker turn.
 `--json` writes one record per line with word ranges, speaker segments,
 and finalization times.
 `evaluate` also reports elapsed time, peak memory,
 and, with `--reference` or `--rttm`, the word error rate or diarization error rate.
-Run `swift run hear --help` for all options.
+Run `swift run hear help transcribe`, or the name of another command, for its options.
 
 ## Accuracy and performance
 
@@ -1230,6 +1270,8 @@ and 9.3 GB for Transcribe 2.
 The figures are from the tensor contract 2 conversions.
 
 For TinyASR, the table below gives word error rates with the converted packs on the GPU.
+A test program with the package's own runtime wrote these transcripts.
+`hear evaluate` gave the same text for every set but the second, which it did not run.
 The Rust column is TinyASR's own runtime in float32 with the same pack, voice detector, and beam search.
 The two columns compare complete runtimes:
 the converted encoder, the audio features, and the arithmetic of the search all differ a little.
@@ -1277,8 +1319,9 @@ was 25.73% for v2 and 23.42% for v2.1.
   they insert repeated filler, such as "and the other thing",
   and reach 15% to 22% WER on long recordings.
   Live mode does this less often.
-- Parakeet sometimes decodes a window of speech as silence,
-  mostly in live mode and in meetings with overlapping speech.
+- Parakeet sometimes decodes a window of speech as silence.
+  This occurs mostly in live mode and in recordings of several speakers,
+  also when they take turns without overlapping speech.
 - Parakeet Unified's word start times are currently about 300 ms late.
 - Parakeet on a physical iPhone and the OS 26 runtime are not yet tested.
 - Qwen3-ASR transcribes files only, with no word timing and no context prompt,
@@ -1289,6 +1332,7 @@ was 25.73% for v2 and 23.42% for v2.1.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
 - TinyASR has no contextual strings and no language detection.
+  In rare cases, it leaves out a whole sentence.
   It is not tested on iOS devices or on macOS 26.
   Its fallback to the CPU is tested with simulated failures of the GPU only.
   Error rates were measured for the languages in the table above;
@@ -1365,7 +1409,7 @@ The [`Tools`](Tools) directory contains the development tools:
   `make-cohere-manifest.py`, and `make-tinyasr-manifest.py`
   generate the pinned model manifests.
 - `natural-speech-eval.py` downloads the test sets
-  and reproduces the measurements above.
+  and reproduces most of the measurements above.
 - `make-evaluation-audio.swift` and `make-diarization-audio.swift`
   generate synthetic recordings for stress and diarization tests.
 

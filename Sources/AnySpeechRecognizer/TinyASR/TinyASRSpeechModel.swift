@@ -16,8 +16,9 @@ import Speech
 /// A piece ends at a pause where the model finds that the speaker has finished, after 3 seconds of
 /// silence, or 20 seconds after its first speech. The input and finalization can also end a piece.
 /// Audio without speech gives no result.
-/// The attribute option `audioTimeRange` adds the time of each word, or in Chinese and Korean, of each
-/// character, and in Khmer, of each syllable.
+/// The attribute option `audioTimeRange` adds the time of each word, or in Mandarin Chinese and Korean,
+/// of each character, and in Khmer, of each syllable. In Japanese and Cantonese, which have no spaces
+/// between words, one time range can cover a whole sentence.
 /// With the reporting option `volatileResults`, the model also publishes the words so far of the piece
 /// that has not ended, and replaces them about every third of a second. The final results are the same
 /// with and without this option.

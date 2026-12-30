@@ -34,7 +34,7 @@ the analyzer checks the module's ``SpeechRecognitionRequest``
 against the provider's declared capabilities.
 A request for a module or an option that the capabilities exclude fails
 with an error of the kind `unsupportedConfiguration`.
-The ``AnalysisContext`` is a separate input, which each model applies or ignores:
+The ``AnalysisContext-typealias`` is a separate input, which each model applies or ignores:
 a model whose ``SpeechRecognitionCapabilities/contextualStrings`` is `false`
 ignores the context's contextual strings without an error.
 If the module is not prepared when an input operation starts

@@ -5,6 +5,11 @@ import Speech
 
 /// An Apple-backed module that detects speech in the input.
 /// Each instance belongs to one analyzer and permits one result iterator.
+///
+/// - Warning: Apple's framework ends the process, without an error that you can catch,
+///   when a session starts with a detector and no Apple-backed transcriber.
+///   Adding or replacing a detector with ``SpeechAnalyzer-15uy6/setModules(_:)`` can do the same.
+///   Start the session with the detector and an Apple-backed transcriber, and keep both.
 public final class SpeechDetector: SpeechModule, AnalyzerModule {
     /// Native detection sensitivity.
     public typealias SensitivityLevel = Speech.SpeechDetector.SensitivityLevel

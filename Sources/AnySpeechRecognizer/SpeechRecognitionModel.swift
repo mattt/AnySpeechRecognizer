@@ -415,7 +415,7 @@ public enum SpeechRecognitionAvailability: Sendable, Hashable {
 /// An input operation checks each such module that is not prepared when the operation starts,
 /// before it reads input, so the request fails also for empty input.
 /// Preparation checks the request again before the executor's `prepare(_:)`.
-/// The ``AnalysisContext`` is a separate input, which the analyzer does not check:
+/// The ``AnalysisContext-typealias`` is a separate input, which the analyzer does not check:
 /// a provider applies it or ignores it, and ``contextualStrings`` reports which.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
@@ -511,7 +511,7 @@ public struct SpeechRecognitionCapabilities: Sendable, Hashable {
     public var liveInput: Bool
     /// Whether the caller can constrain the recognition language.
     public var languageControl: Bool
-    /// Whether the provider applies the contextual strings of an ``AnalysisContext``.
+    /// Whether the provider applies the contextual strings of an ``AnalysisContext-typealias``.
     ///
     /// Contextual strings only tune recognition,
     /// so the analyzer does not check a context against this value.
