@@ -211,12 +211,15 @@ a feeder that receives this error while the state is `finished` has reached the 
 A module can read audio after the time before the session finishes,
 so the time is not a limit on the audio that the analyzer reads.
 
-A finish does not wait for `setModules(_:)`.
+A finish does not wait for `setModules(_:)` to add a module.
 If the session finishes while a change is adding a module,
 the module's results close without a finalization.
 A module that is installed after the finish has chosen its modules
 loses the results that it has not published when the session finishes,
 also when `setModules(_:)` has returned.
+If a change is removing a module that is not Apple-backed,
+`finish(after:)` stops the module and closes its results,
+and the finishes that finalize wait for its final results.
 
 When a session fails, the results of each module that are still open end with the error.
 The analyzer does not wrap the error:
@@ -1299,7 +1302,14 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Removing an Apple-backed module with `setModules(_:)`
   discards its results that are not final yet.
   To keep them, first call `finalize(through:)` with a time that the input has passed.
-- If you add an Apple-backed module to a running session that has none,
+- Apple's Speech framework ends the process
+  when a session starts with a `SpeechDetector` and no Apple-backed transcriber.
+  It can also end the process when `setModules(_:)` adds a `SpeechDetector`
+  and the session has no detector with the same sensitivity,
+  also if the change replaces a detector or the session has only model-backed modules.
+  Replacing a detector with an equal one can do the same
+  if the change also removes another Apple-backed module.
+- If you add an Apple-backed module to a running session,
   audio that arrives while `setModules(_:)` adds the module
   can produce no results for it when no more audio follows.
 - An interrupted download keeps the files that finished,
