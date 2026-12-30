@@ -191,10 +191,13 @@ In total, 745 of 760 files had the same words on the GPU, and 715 on the CPU.
 
 PyTorch gave the same tokens as the Rust runtime for 930 of 933 clips of all 38 packs, with the excerpts.
 
-- **`yue` fails on the CPU.** `verify.py` accepts an error of up to 5%, and one clip has 8.9%.
+- **`yue` fails on the CPU.** `verify.py` accepts an error of up to 5%, and one clip has up to 8.9%.
   Two of the clip's 40 ms frames cause it.
   They amplify small differences: noise of 0.1% in the features changes one of them by 6% in PyTorch too.
-  The tokens of that clip and the words of all 8 files are the same.
+  In the shortest window that holds each clip, which is the window that the runtime uses,
+  the tokens of all 8 clips are the same.
+  In the window of 1,536 frames, one other clip has different tokens.
+  The Swift runtime's words for all 8 whole files are the same as the Rust runtime's.
   `exceptions.json` approves this failure, so the verdict is `passed with exceptions`.
 - **`tt-ba` fails the search check.** For one clip, two durations of a token
   have scores that differ by less than 0.000004, and the converted decoder picks the other one.

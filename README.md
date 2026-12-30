@@ -512,8 +512,11 @@ fail with `SpeechRecognitionError.unsupportedConfiguration` before the model pro
 By default, the encoder runs on the GPU, and the rest of the model on the CPU.
 With `encoderComputeUnits: .cpuOnly`, the model needs less memory and more time.
 On the CPU, the Cantonese pack, `yue`, did not pass the verification of its conversion:
-the encoder's output for one of 8 clips had an error of 8.9%, and the limit is 5%.
-The words of all 8 clips were the same, and the pack passed on the GPU.
+the encoder's output for one of 8 clips had an error of up to 8.9%, and the limit is 5%.
+In the shortest window that holds each clip, which is the window that the model uses,
+the tokens of all 8 clips were the same.
+In the longest window, one other clip had different tokens.
+The pack passed on the GPU.
 
 When the GPU cannot load or run the encoder, the model uses the CPU
 and tries the GPU again after 2 pieces of audio,

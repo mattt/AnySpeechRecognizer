@@ -63,8 +63,9 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
     ///
     /// The conversions were verified on the GPU and on the CPU. The CPU is slower, and its output differs
     /// more from the reference. The Cantonese pack, `yue`, did not pass the verification on the CPU:
-    /// the encoder's output for one of 8 clips had an error of 8.9%, over the limit of 5%.
-    /// The words of all 8 clips were the same.
+    /// the encoder's output for one of 8 clips had an error of up to 8.9%, over the limit of 5%.
+    /// In the shortest window that holds each clip, which is the window that the model uses,
+    /// the tokens of all 8 clips were the same. In the longest window, one other clip had different tokens.
     public let encoderComputeUnits: MLComputeUnits
     /// The pack and the code of the language, or `nil` if no pack has it.
     let packLanguage: TinyASRLanguage?
