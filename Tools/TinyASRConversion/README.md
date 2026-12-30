@@ -120,6 +120,7 @@ The verdict is `passed` only if all of these are true:
 A difference in tokens on Core ML's output is reported, but it does not fail the verification.
 `exceptions.json` lists the failures that are approved.
 An entry applies to one pack, check, and clip, up to an error, and gives the reason.
+Its `card` field is the sentence for the model card.
 The verdict is then `passed with exceptions`.
 
 `uv run python -m unittest` tests these rules and the model card without a model.
@@ -200,9 +201,15 @@ PyTorch gave the same tokens as the Rust runtime for 930 of 933 clips of all 38 
   In the window of 1,536 frames, one other clip has different tokens.
   The Swift runtime's words for all 8 whole files are the same as the Rust runtime's.
   `exceptions.json` approves this failure, so the verdict is `passed with exceptions`.
-- **`tt-ba` fails the search check.** For one clip, two durations of a token
-  have scores that differ by less than 0.000004, and the converted decoder picks the other one.
-  No exception is approved, so `package.py` refuses this pack.
+- **`tt-ba` fails the search check** for 1 of 16 clips, which are 8 Kazakh recordings run as Tatar and as Bashkir.
+  In that clip, run as Bashkir, two durations of a blank token
+  have scores that differ by less than 0.000004, so rounding can choose the other one.
+  The converted decoder then writes two words in another way than the Rust runtime.
+  Random noise of 0.01% to 0.3% in the encoder's output, in 40 trials at each of four levels,
+  also changed two words of that clip in about half of the trials, and none in the others.
+  With a beam search in the Swift runtime, the words of the clip are the same as the Rust runtime's on the GPU,
+  and one word differs on the CPU.
+  `exceptions.json` approves this failure for this clip only.
 - FLEURS has no Sinhala, Albanian, Turkmen, Tatar, Bashkir, or Kurmanji, and no Norwegian in Nynorsk.
   The clips for these languages are Tamil, Romanian, Turkish, Kazakh, Sorani, and Bokmål.
   All varieties of Arabic use the same Egyptian files, because FLEURS has no others.
