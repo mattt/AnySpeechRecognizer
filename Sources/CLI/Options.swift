@@ -69,7 +69,7 @@ struct ModelOptions: ParsableArguments {
     @Option(
         name: .customLong("model"),
         help: ArgumentHelp(
-            "The model that an OpenAI-compatible server runs, such as gpt-4o-transcribe "
+            "The model that an OpenAI-compatible server runs, such as gpt-transcribe "
                 + "(required for openai), or a Gemini model (default: \(Self.defaultGeminiModel)). "
                 + "The API key is read from OPENAI_API_KEY or GEMINI_API_KEY.",
             valueName: "id"
@@ -80,7 +80,8 @@ struct ModelOptions: ParsableArguments {
     @Flag(
         help: """
             Ask Gemini or an OpenAI-compatible server for word times. \
-            Not every model of an OpenAI-compatible server supports them (verbose_json).
+            Not every model of an OpenAI-compatible server supports them (verbose_json); \
+            gpt-transcribe does not.
             """
     )
     var wordTimes = false
@@ -185,7 +186,9 @@ struct ModelOptions: ParsableArguments {
         throw ValidationError(
             "Speaker turns with --backend \(backend) require --word-times"
                 + (backend == .openai
-                    ? ", and a server model that returns word times, such as whisper-1. " : ". ")
+                    ? ", and a server model that returns word times, such as whisper-1; "
+                        + "gpt-transcribe does not. "
+                    : ". ")
                 + "--json writes speaker segments without word times."
         )
     }
