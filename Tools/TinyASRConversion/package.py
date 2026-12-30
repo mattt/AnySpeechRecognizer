@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -44,15 +45,17 @@ SET_NAMES = {
     "fleurs-pt": "FLEURS Portuguese",
     "fleurs-bn": "FLEURS Bengali",
 }
+# The number, the length, and the utterance, such as `000-02_2094-142345-0041`.
+LIBRISPEECH_CLIP = re.compile(r"\d+-\d+_\d+-\d+-\d+")
 TOOL_URL = f"{tinyasr.APP_REPOSITORY}/tree/main/Tools/TinyASRConversion"
 
 
-def listed(items: list[str]) -> str:
+def listed(items: list[str], conjunction: str = "and") -> str:
     """Items as "a, b, and c"."""
     *rest, last = items
     if not rest:
         return last
-    return f"{rest[0]} and {last}" if len(rest) == 1 else f"{', '.join(rest)}, and {last}"
+    return f"{', '.join(rest)}{',' if len(rest) > 1 else ''} {conjunction} {last}"
 
 
 def megabytes(record: dict[str, Any]) -> float:
@@ -76,21 +79,22 @@ def language_notes(records: list[dict[str, Any]]) -> str:
     packs = {record["pack"]: record["conversion"]["languages"] for record in records}
     notes = []
     if hidden := [f"`{code}`" for code in dict.fromkeys(codes) if LANGUAGES[code].identifier is None]:
-        notes.append(f"- AnySpeechRecognizer cannot select {listed(hidden)}. The table gives the code in the pack.")
+        notes.append(
+            f"- AnySpeechRecognizer cannot select {listed(hidden, 'or')}. The table gives the code in the pack."
+        )
     # A region in place of a variety needs an explanation. The other identifiers follow from the names.
     regions = {"ar-Gulf": "Gulf", "ar-Levantine": "Levantine"}
     if names := [
         f"`{LANGUAGES[code].identifier}` for {name} Arabic" for code, name in regions.items() if code in codes
     ]:
         notes.append(f"- An identifier with a region selects a variety of Arabic, such as {listed(names)}.")
-    for code, default in DEFAULT_PACKS.items():
-        others = [f"`{name}`" for name, languages in packs.items() if code in languages and name != default]
-        if others:
-            notes.append(
-                f"- For {LANGUAGES[code].name}, AnySpeechRecognizer uses the pack `{default}`. "
-                f"{listed(others)} {'has' if len(others) == 1 else 'have'} the language too, "
-                "which AnySpeechRecognizer uses only from a local copy."
-            )
+    shared = [code for code in DEFAULT_PACKS if codes.count(code) > 1 and DEFAULT_PACKS[code] in packs]
+    if shared:
+        defaults = listed([f"`{DEFAULT_PACKS[code]}` for {LANGUAGES[code].name}" for code in shared])
+        notes.append(
+            f"- Some languages are in more than one pack. AnySpeechRecognizer downloads {defaults}, "
+            "and uses the other packs for these languages only from a local copy."
+        )
     return "\n".join(notes)
 
 
@@ -125,35 +129,43 @@ The Rust column is TinyASR's own runtime in float32 with the same pack, voice de
 
 
 def error_table(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> str:
-    rows = ["| Pack | Clips | Excerpts | Largest error, GPU | Largest error, CPU |", "| --- | --- | --- | --- | --- |"]
+    rows = ["| Pack | Clips | Largest error, GPU | Largest error, CPU |", "| --- | --- | --- | --- |"]
     for record, report in zip(records, reports):
         gpu, cpu = (report["summary"][units]["max_error"] for units in checks.UNITS)
-        excerpts = sum(clip.endswith("-excerpt") for clip in report["clips"])
-        rows.append(f"| `{record['pack']}` | {len(report['clips']) - excerpts} | {excerpts} | {gpu:.2%} | {cpu:.2%} |")
+        # The excerpts of clips, for the shortest window, are in the errors and not in the count.
+        clips = sum(not clip.endswith("-excerpt") for clip in report["clips"])
+        rows.append(f"| `{record['pack']}` | {clips} | {gpu:.2%} | {cpu:.2%} |")
     return "\n".join(rows)
 
 
-def exceptions(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> list[str]:
-    """The approved failures, with the current text of exceptions.json."""
+def exceptions(records: list[dict[str, Any]], reports: list[dict[str, Any]]) -> str:
+    """What the approved failures mean for a person who uses the packs, with the text of exceptions.json."""
     approved = checks.load_exceptions()
-    return [
-        f"The pack `{record['pack']}` did not pass every check, and was accepted. {reason}"
+    return "".join(
+        f"- `{record['pack']}`: {sentence}\n"
         for record, report in zip(records, reports)
-        for reason in dict.fromkeys(
-            entry["reason"] for entry in checks.verdict(record["pack"], report["clips"], approved)["exceptions"]
+        for sentence in dict.fromkeys(
+            entry["card"] for entry in checks.verdict(record["pack"], report["clips"], approved)["exceptions"]
         )
-    ]
+    )
 
 
-def substitutes(codes: list[str]) -> str:
-    """The languages whose clips are in another language or variety."""
-    found = [f"{LANGUAGES[code].name} ({SUBSTITUTES[code]})" for code in codes if code in SUBSTITUTES]
-    text = ""
+def clip_sources(codes: list[str], reports: list[dict[str, Any]]) -> str:
+    """Where the clips are from, and the languages whose clips are in another language or variety."""
+    found = sorted((LANGUAGES[code].name, SUBSTITUTES[code]) for code in codes if code in SUBSTITUTES)
+    text = "- The clips are from FLEURS"
     if found:
-        text = (
-            "- FLEURS has no clips for some languages, so their clips are in another language or variety, "
-            f"in parentheses: {listed(sorted(found))}.\n"
+        text += (
+            f", which has no recordings in {listed([name for name, _ in found], 'or')}. "
+            "Those languages were checked with recordings in another language or variety: "
+            f"{listed([f'{other} for {name}' for name, other in found])}"
         )
+    text += ".\n"
+    for report in reports:
+        if count := sum(bool(LIBRISPEECH_CLIP.fullmatch(clip)) for clip in report["clips"]):
+            text += (
+                f"- For English, `{report['pack']}` was checked with {count} clips from LibriSpeech test-clean too.\n"
+            )
     if any(code.startswith("ar-") for code in codes):
         text += "- The clips for every variety of Arabic are in Egyptian Arabic, the only one that FLEURS has.\n"
     return text
@@ -170,8 +182,7 @@ def model_card(records: list[dict[str, Any]], reports: list[dict[str, Any]], eva
         for record, size in zip(records, sizes)
     )
     notes = language_notes(records)
-    accepted = exceptions(records, reports)
-    limits = "".join(f"- {text}\n" for text in accepted)
+    limits = exceptions(records, reports)
     tools = records[0]["tools"]
     footprint = evaluation["peakFootprintMB"]
     front_matter = "\n".join(f"- {code}" for code in metadata)
@@ -198,17 +209,6 @@ at revision `{tinyasr.REVISION}`.
 with the same API as Apple's `SpeechTranscriber`.
 Each folder is one pack, and an app downloads only the pack of its language.
 
-## Languages
-
-The {len(packs)} packs transcribe speech in {len(metadata)} languages.
-The code after each name is the identifier that selects the language in AnySpeechRecognizer.
-
-| Pack | Languages | Size |
-| --- | --- | --- |
-{table}
-
-{notes}
-
 ## Use
 
 ```swift
@@ -230,6 +230,17 @@ let model = TinyASRSpeechModel(
 ```
 
 If your app contains or distributes the files of a pack, include the pack's `LICENSE` and `NOTICE` files with them.
+
+## Languages
+
+The {len(packs)} packs transcribe speech in {len(metadata)} languages.
+The code after each name is the identifier that selects the language in AnySpeechRecognizer.
+
+| Pack | Languages | Size |
+| --- | --- | --- |
+{table}
+
+{notes}
 
 ## Limitations
 
@@ -269,8 +280,6 @@ The converter keeps the weights that TinyASR ships, in INT4 and INT8, and quanti
 `Tools/TinyASRConversion/verify.py` compared each encoder with the same encoder in PyTorch in float32,
 and PyTorch with TinyASR's Rust runtime.
 Each clip ran in every window that holds it, on the GPU and on the CPU.
-For each language, one more clip is the first 4 seconds of another one, for the shortest window.
-The table counts these excerpts separately.
 The error is the root mean square of the difference, relative to that of the PyTorch output,
 and an error of more than {checks.TOLERANCE:.0%} fails.
 
@@ -279,7 +288,7 @@ and an error of more than {checks.TOLERANCE:.0%} fails.
 The checks have these limits:
 
 - They compare the conversion with TinyASR's own runtime. They do not measure the quality of the recognition.
-{substitutes(codes)}
+{clip_sources(codes, reports)}
 The [conversion tool's documentation]({TOOL_URL}) has the details.
 
 ## Files

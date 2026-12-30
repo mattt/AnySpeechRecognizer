@@ -26,7 +26,11 @@ def report(pack: str) -> dict:
         | {unit: results for unit in checks.UNITS}
         for code in tinyasr.SOURCES[f"{pack}.tzf"]["languages"]
     }
-    return {"clips": rows, "summary": {"CPU_AND_GPU": {"max_error": 0.0123}, "CPU_ONLY": {"max_error": 0.0456}}}
+    return {
+        "pack": pack,
+        "clips": rows,
+        "summary": {"CPU_AND_GPU": {"max_error": 0.0123}, "CPU_ONLY": {"max_error": 0.0456}},
+    }
 
 
 def card(*packs: str) -> str:
@@ -52,7 +56,7 @@ class ModelCardTests(unittest.TestCase):
     def test_describes_only_its_packs(self):
         text = card("bn")
         self.assertIn("| `bn` | Bengali (`bn`) | 50.0 MB |", text)
-        self.assertIn("| `bn` | 1 | 0 | 1.23% | 4.56% |", text)
+        self.assertIn("| `bn` | 1 | 1.23% | 4.56% |", text)
         self.assertIn("language:\n- bn\ntags:", text)
         self.assertNotIn("FLEURS English", text)
         self.assertNotIn("Arabic", text)
@@ -60,9 +64,20 @@ class ModelCardTests(unittest.TestCase):
 
     def test_names_codes_that_nothing_selects(self):
         text = card("hi-mr-ur", "nl-sv-no-da-is-af")
-        self.assertIn("cannot select `hi-Deva` and `mr-Deva`", text)
+        self.assertIn("cannot select `hi-Deva` or `mr-Deva`", text)
         self.assertIn("- nb\n- nl\n- nn\n", text)
         self.assertIn("Error rates were not measured", text)
+        self.assertIn("no recordings in Norwegian Nynorsk. ", text)
+        self.assertIn("variety: Norwegian Bokmål for Norwegian Nynorsk.", text)
+
+    def test_names_the_pack_of_a_shared_language_once(self):
+        text = card("bn", "gu-bn-pa-si-or-as", "en-es-it-pt", "en-fa", "fa")
+        self.assertIn("downloads `bn` for Bengali, `en-es-it-pt` for English, and `fa` for Persian, and", text)
+        self.assertNotIn("more than one pack", card("bn"))
+
+    def test_has_a_sentence_for_every_exception(self):
+        for exception in checks.load_exceptions():
+            self.assertTrue(exception["reason"] and exception["card"])
 
 
 if __name__ == "__main__":
