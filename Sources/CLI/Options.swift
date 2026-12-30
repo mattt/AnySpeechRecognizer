@@ -132,7 +132,7 @@ struct ModelOptions: ParsableArguments {
             if version != nil {
                 throw ValidationError("Versions do not apply to TinyASR; --locale selects the pack.")
             }
-            if locale?.isEmpty ?? true {
+            if locale == nil {
                 throw ValidationError(
                     "--backend tinyasr requires --locale with the language of the audio."
                 )
@@ -150,6 +150,16 @@ struct ModelOptions: ParsableArguments {
                 throw ValidationError("--base-url must be an http or https URL with a host.")
             }
         }
+        if let locale, !Self.hasLanguage(locale) {
+            throw ValidationError("--locale must be an identifier with a language, such as en-US.")
+        }
+    }
+
+    /// Whether a locale identifier has a language.
+    /// Apple's framework traps on a locale without one, such as an empty identifier or `_US`.
+    static func hasLanguage(_ identifier: String) -> Bool {
+        !identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && Locale(identifier: identifier).language.languageCode != nil
     }
 
     /// Whether text is an http or https URL, with the scheme in any case, and has a host.

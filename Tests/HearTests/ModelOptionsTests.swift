@@ -102,6 +102,29 @@ struct ModelOptionsTests {
         }
     }
 
+    /// Apple's framework traps on a locale without a language,
+    /// so every command rejects one for every backend before it creates a model.
+    @Test(arguments: ["", " ", "\t\n", "_", "_US"])
+    func rejectsALocaleWithoutALanguage(locale: String) throws {
+        for backend in Backend.allCases {
+            let options = ["--backend", backend.rawValue, "--locale", locale]
+            let model = backend == .openai ? ["--model", "m"] : []
+            #expect(throws: (any Error).self) { try Status.parse(options + model) }
+            #expect(throws: (any Error).self) { try Prepare.parse(options + model) }
+            #expect(throws: (any Error).self) { try Transcribe.parse(["a.wav"] + options + model) }
+            #expect(throws: (any Error).self) { try Evaluate.parse(["a.wav"] + options + model) }
+        }
+        let error = #expect(throws: (any Error).self) {
+            try Status.parse(["--backend", "apple", "--locale", locale])
+        }
+        #expect(error.map { Status.message(for: $0) }?.contains("--locale") == true)
+    }
+
+    @Test(arguments: ["en", "en-US", "en_US", "uz-Cyrl", "yue", "zh-Hant-TW"])
+    func acceptsALocaleWithALanguage(locale: String) throws {
+        _ = try Status.parse(["--backend", "apple", "--locale", locale])
+    }
+
     /// `--backend gemini` has a default model, and otherwise takes the options of `openai`.
     @Test func selectsGemini() throws {
         let (options, results) = try parse(["--backend", "gemini", "--live"])
