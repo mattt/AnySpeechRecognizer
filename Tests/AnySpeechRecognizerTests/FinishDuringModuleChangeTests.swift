@@ -338,7 +338,9 @@ import Testing
         #expect(try await completing { try await collect(added) }.isEmpty)
         for gate in [stop, finalize] { await gate.open() }
         _ = try await completing { await removal.result }
-        #expect(await late.cancelCount == 1)
+        // The finish stops the module in another task,
+        // and the change can end before that task calls `cancel()`.
+        await eventually { await late.cancelCount == 1 }
     }
 
     /// A module that is installed after the finish has chosen its modules loses a result
