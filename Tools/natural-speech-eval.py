@@ -449,8 +449,10 @@ def basic_words(text: str) -> list[str]:
 
     Hyphens, dashes, and slashes separate words, as in LibriSpeech's references.
     Numbers and spellings are not normalized.
+    The words are in Unicode NFC, because some references, such as those of FLEURS Bengali, are not,
+    and the same word in another form is not an error.
     """
-    text = text.lower().replace("’", "'").replace("‘", "'")
+    text = unicodedata.normalize("NFC", text.lower()).replace("’", "'").replace("‘", "'")
     text = re.sub(r"[-‐‑–—/]", " ", text)
     # `\w` leaves out combining marks, such as the vowel signs of Bengali.
     text = "".join(c if unicodedata.category(c)[0] == "M" else re.sub(r"[^\w\s']", " ", c) for c in text)

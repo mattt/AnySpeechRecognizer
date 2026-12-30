@@ -1229,6 +1229,7 @@ The two columns compare complete runtimes:
 the converted encoder, the audio features, and the arithmetic of the search all differ a little.
 The first row has the same 252 utterances as the tables above, and the second row has all 2,620.
 The FLEURS references write numbers as digits, as described above.
+Words are compared in Unicode NFC, because 64 of the 100 Bengali references are not in that form.
 
 | Test set | TinyASR | TinyASR, Rust runtime | Words that differ |
 | --- | --- | --- | --- |
@@ -1238,7 +1239,7 @@ The FLEURS references write numbers as digits, as described above.
 | FLEURS Spanish | 5.30% | 5.30% | 0 of 2,501 |
 | FLEURS Italian | 5.22% | 5.22% | 0 of 2,517 |
 | FLEURS Portuguese | 7.25% | 7.25% | 0 of 2,539 |
-| FLEURS Bengali | 21.08% | 21.19% | 3 of 1,885 |
+| FLEURS Bengali | 13.60% | 13.70% | 3 of 1,885 |
 
 With the encoder on the CPU, 124 words of all LibriSpeech test-clean utterances
 differ from the Rust runtime, and the word error rate is 5.20%.
@@ -1250,7 +1251,7 @@ At best, file mode took 17 seconds per hour of audio on the GPU,
 and live mode, with volatile results, 172 seconds.
 With more work on the Mac, and load averages of 21 to 62,
 the same runs took 19 to 46 seconds and 272 to 597 seconds.
-Peak memory was a physical footprint of 0.68 GB for file mode and 0.73 GB for live mode.
+Peak memory was a physical footprint of 0.68 GB for file mode and 0.72 GB for live mode.
 With the encoder on the CPU, file mode took 35 to 71 seconds per hour
 in a test program without the command-line tool.
 That program needed 0.54 GB, with the whole recording in memory,
