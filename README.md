@@ -469,7 +469,9 @@ such as Bengali, Georgian, Kazakh, Khmer, and Uzbek.
 No conversion is published yet, so `AssetInventory` has nothing to install.
 Convert the pack of your language with
 [`Tools/TinyASRConversion`](Tools/TinyASRConversion),
-and pass its output directory:
+and pass its output directory.
+If your app contains or distributes the files of a pack,
+include the pack's `LICENSE` and `NOTICE` files with them.
 
 ```swift
 let model = TinyASRSpeechModel(
@@ -509,10 +511,16 @@ fail with `SpeechRecognitionError.unsupportedConfiguration` before the model pro
 
 By default, the encoder runs on the GPU, and the rest of the model on the CPU.
 With `encoderComputeUnits: .cpuOnly`, the model needs less memory and more time.
-When a prediction on the GPU fails, the model repeats it on the CPU
-and tries the GPU again for the next piece of audio.
+On the CPU, the Cantonese pack, `yue`, did not pass the verification of its conversion:
+the encoder's output for one of 8 clips had an error of 8.9%, and the limit is 5%.
+The words of all 8 clips were the same, and the pack passed on the GPU.
+
+When the GPU cannot load or run the encoder, the model uses the CPU
+and tries the GPU again after 2 pieces of audio,
+and after up to 32 pieces if the GPU keeps failing.
 An iOS app can lose the GPU in the background, for example.
-Preparation rejects `.cpuAndNeuralEngine`,
+The model writes these changes to the system log.
+With `.cpuAndNeuralEngine`, the model is unavailable,
 because an encoder gave wrong output with these units.
 
 ### OpenAI-compatible servers
@@ -1216,29 +1224,37 @@ and 9.3 GB for Transcribe 2.
 The figures are from the tensor contract 2 conversions.
 
 For TinyASR, the table below gives word error rates with the converted packs on the GPU.
-The Rust column is TinyASR's own runtime in float32 with the same pack, voice detector, and beam search,
-so the difference between the columns is the effect of the conversion.
+The Rust column is TinyASR's own runtime in float32 with the same pack, voice detector, and beam search.
+The two columns compare complete runtimes:
+the converted encoder, the audio features, and the arithmetic of the search all differ a little.
+The first row has the same 252 utterances as the tables above, and the second row has all 2,620.
 The FLEURS references write numbers as digits, as described above.
 
 | Test set | TinyASR | TinyASR, Rust runtime | Words that differ |
 | --- | --- | --- | --- |
-| LibriSpeech test-clean, utterances | 5.59% | 5.58% | 30 of 52,320 |
-| FLEURS English | 11.11% | 11.16% | 1 of 2,109 |
+| LibriSpeech test-clean, utterances | 5.36% | 5.31% | 4 of 5,332 |
+| LibriSpeech test-clean, every utterance | 5.17% | 5.16% | 30 of 52,320 |
+| FLEURS English | 8.90% | 8.94% | 1 of 2,109 |
 | FLEURS Spanish | 5.30% | 5.30% | 0 of 2,501 |
 | FLEURS Italian | 5.22% | 5.22% | 0 of 2,517 |
 | FLEURS Portuguese | 7.25% | 7.25% | 0 of 2,539 |
 | FLEURS Bengali | 21.08% | 21.19% | 3 of 1,885 |
 
-With the encoder on the CPU, 124 words of LibriSpeech test-clean differ from the Rust runtime,
-and the word error rate is 5.64%.
-A greedy search in place of the beam search of width 4 gives 5.79% on the GPU.
+With the encoder on the CPU, 124 words of all LibriSpeech test-clean utterances
+differ from the Rust runtime, and the word error rate is 5.20%.
+A greedy search in place of the beam search of width 4 gives 5.33% on the GPU.
 
-On 31 minutes of LibriSpeech, file mode took 17 seconds per hour of audio on the GPU,
+Speed was measured on 31 minutes of LibriSpeech in one file,
+and it depends on what else uses the GPU.
+At best, file mode took 17 seconds per hour of audio on the GPU,
 and live mode, with volatile results, 172 seconds.
-Peak memory was a physical footprint of 0.67 GB for file mode and 0.73 GB for live mode.
-With the encoder on the CPU, the model without the command-line tool needed 0.26 GB
-and took 43 to 71 seconds per hour in file mode.
-The Mac also did other work during these measurements, with a load average of 11 to 41.
+With more work on the Mac, and load averages of 21 to 62,
+the same runs took 19 to 46 seconds and 272 to 597 seconds.
+Peak memory was a physical footprint of 0.68 GB for file mode and 0.73 GB for live mode.
+With the encoder on the CPU, file mode took 35 to 71 seconds per hour
+in a test program without the command-line tool.
+That program needed 0.54 GB, with the whole recording in memory,
+and 0.26 GB for the same audio in 13 files.
 In live mode, on 36 minutes of English and Spanish,
 a word appeared in a volatile result 0.12 seconds of audio after its end (median),
 and in a final result 5.7 seconds after its end.

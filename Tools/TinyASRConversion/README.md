@@ -34,6 +34,7 @@ with the parts that they share in `modules.py`.
 | `AudioEncoder.mlmodelc` | The full-context audio encoder, with one function for each window | 36.5 MB | 41.9 MB |
 | `weights.safetensors` | The decoder, the joiner, the end-of-turn head, the language vectors, and Silero VAD | 6.4 MB | 3.4 MB |
 | `tinyasr_config.json` | The settings, the languages, and the tokens | < 0.1 MB | < 0.1 MB |
+| `LICENSE`, `NOTICE` | The Apache License, the source, the changes, and the license of Silero VAD | < 0.1 MB | < 0.1 MB |
 | `conversion.json` | The source, the tool versions, and the size and SHA-256 digest of every file | < 0.1 MB | < 0.1 MB |
 
 The unpacked source of `en-es-it-pt` has 36.9 MB, without Silero VAD, and the conversion has 42.9 MB.
@@ -87,7 +88,9 @@ uv run python convert.py --pack en-es-it-pt
 
 The first run downloads the pack, about 32 MB, to `build/cache/`.
 The conversion took 91 s on a busy M4 Max.
-`tinyasr.py` lists the names of the packs.
+`tinyasr.py` lists the names of the packs,
+and `sources.json` has the digest of each unpacked source file and the languages of each pack.
+Every use of a source file checks its digest, also when the file is already in `build/cache/`.
 
 ## Verify
 
@@ -104,26 +107,41 @@ The reference computes in float32 (`TINYASR_KERNEL=f32`).
 By default, the Rust runtime rounds activations to INT8,
 which changed the tokens or their frames in 11 of the 38 LibriSpeech clips below.
 
+The report, `build/reports/verify-<pack>.json`, has a verdict and the digests of the files that it is for.
+The verdict is `passed` only if all of these are true:
+
+- Every encoder output, on the GPU and on the CPU, has a finite error of at most 5%.
+- The PyTorch encoder has an error of at most 0.1% against the Rust runtime.
+- The search with the converted decoder, on the Rust runtime's encoder output, gives the Rust runtime's tokens.
+- Each language has a clip, and each window has a result on the GPU and on the CPU.
+  `--every-window` runs each clip in every window that holds it,
+  and adds the first 4 seconds of one clip of each language for the shortest window.
+
+A difference in tokens on Core ML's output is reported, but it does not fail the verification.
+`exceptions.json` lists the failures that are approved.
+An entry applies to one pack, check, and clip, up to an error, and gives the reason.
+The verdict is then `passed with exceptions`.
+
+`uv run python -m unittest` tests these rules without a model.
+
 ### Results
 
 These are the results on an M4 Max with macOS 27.0.1.
 The clips of `en-es-it-pt` are 38 utterances of LibriSpeech test-clean of about 2, 5, 10, and 20 seconds,
 and 10 FLEURS test files in each of its four languages.
 Those of `bn` are 40 FLEURS test files.
-Each clip runs in every window that holds it.
+Each clip runs in every window that holds it,
+and the runs include the 4-second excerpts for the shortest window.
 The error is the root mean square of the difference, relative to that of the reference.
 
 | Pack | Comparison | Runs | Mean error | Largest error | Same tokens |
 | --- | --- | --- | --- | --- | --- |
-| `en-es-it-pt`, LibriSpeech | PyTorch with Rust | 38 | | 0.009% | 38 |
-| `en-es-it-pt`, LibriSpeech | Core ML on the GPU with PyTorch | 122 | 0.19% | 0.89% | 120 |
-| `en-es-it-pt`, LibriSpeech | Core ML on the CPU with PyTorch | 122 | 0.88% | 2.25% | 122 |
-| `en-es-it-pt`, FLEURS | PyTorch with Rust | 40 | | 0.011% | 40 |
-| `en-es-it-pt`, FLEURS | Core ML on the GPU with PyTorch | 89 | 0.14% | 0.37% | 89 |
-| `en-es-it-pt`, FLEURS | Core ML on the CPU with PyTorch | 89 | 0.83% | 2.49% | 84 |
-| `bn` | PyTorch with Rust | 40 | | 0.010% | 40 |
-| `bn` | Core ML on the GPU with PyTorch | 84 | 0.25% | 0.64% | 82 |
-| `bn` | Core ML on the CPU with PyTorch | 84 | 0.81% | 1.75% | 84 |
+| `en-es-it-pt` | PyTorch with Rust | 82 | | 0.011% | 82 |
+| `en-es-it-pt` | Core ML on the GPU with PyTorch | 227 | 0.17% | 0.89% | 225 |
+| `en-es-it-pt` | Core ML on the CPU with PyTorch | 227 | 0.87% | 2.49% | 222 |
+| `bn` | PyTorch with Rust | 41 | | 0.010% | 41 |
+| `bn` | Core ML on the GPU with PyTorch | 88 | 0.25% | 0.64% | 86 |
+| `bn` | Core ML on the CPU with PyTorch | 88 | 0.81% | 1.75% | 88 |
 
 ### Every pack
 
@@ -135,48 +153,52 @@ In total, 745 of 760 files had the same words on the GPU, and 715 on the CPU.
 | Pack | Size | Largest error, GPU | Largest error, CPU | Same words, GPU | Same words, CPU |
 | --- | --- | --- | --- | --- | --- |
 | `am` | 46.4 MB | 1.48% | 1.31% | 8 of 8 | 8 of 8 |
-| `ar` | 53.6 MB | 0.18% | 0.82% | 95 of 96 | 95 of 96 |
-| `be` | 46.4 MB | 0.31% | 0.76% | 8 of 8 | 8 of 8 |
+| `ar` | 53.6 MB | 0.43% | 1.31% | 95 of 96 | 95 of 96 |
+| `be` | 46.4 MB | 0.48% | 0.81% | 8 of 8 | 8 of 8 |
 | `bg-sr-hr-bs-sl-mk` | 46.4 MB | 1.31% | 4.30% | 54 of 56 | 54 of 56 |
 | `el` | 45.3 MB | 0.41% | 1.67% | 8 of 8 | 7 of 8 |
 | `en-fa` | 40.5 MB | 1.28% | 4.92% | 16 of 16 | 15 of 16 |
-| `en-km` | 40.5 MB | 0.57% | 1.12% | 16 of 16 | 15 of 16 |
+| `en-km` | 40.5 MB | 0.57% | 1.39% | 16 of 16 | 15 of 16 |
 | `en-ru-uk` | 44.2 MB | 0.42% | 1.11% | 24 of 24 | 23 of 24 |
 | `fa` | 45.3 MB | 0.49% | 1.19% | 8 of 8 | 8 of 8 |
 | `fr-de` | 42.9 MB | 0.78% | 1.57% | 16 of 16 | 16 of 16 |
 | `gu-bn-pa-si-or-as` | 48.0 MB | 0.86% | 4.06% | 44 of 48 | 40 of 48 |
-| `he` | 47.4 MB | 0.49% | 1.54% | 7 of 8 | 6 of 8 |
+| `he` | 47.4 MB | 0.49% | 1.69% | 7 of 8 | 6 of 8 |
 | `hi-mr-ur` | 48.8 MB | 0.33% | 2.37% | 39 of 40 | 38 of 40 |
-| `hu-fi-et` | 47.4 MB | 0.39% | 1.76% | 23 of 24 | 23 of 24 |
+| `hu-fi-et` | 47.4 MB | 0.50% | 2.02% | 23 of 24 | 23 of 24 |
 | `id-ms` | 42.9 MB | 0.44% | 1.79% | 16 of 16 | 15 of 16 |
 | `ja` | 48.5 MB | 1.30% | 2.23% | 24 of 24 | 24 of 24 |
 | `ka-hy` | 46.4 MB | 0.50% | 1.61% | 16 of 16 | 15 of 16 |
-| `kk-ky` | 47.4 MB | 0.27% | 0.82% | 16 of 16 | 16 of 16 |
+| `kk-ky` | 47.4 MB | 0.27% | 0.85% | 16 of 16 | 16 of 16 |
 | `ko` | 47.4 MB | 1.71% | 3.45% | 8 of 8 | 8 of 8 |
 | `ku` | 46.4 MB | 0.61% | 1.98% | 16 of 16 | 12 of 16 |
 | `lt-lv` | 46.4 MB | 0.74% | 2.45% | 16 of 16 | 16 of 16 |
 | `mn` | 46.4 MB | 0.20% | 0.65% | 8 of 8 | 8 of 8 |
 | `my` | 45.3 MB | 0.43% | 2.24% | 8 of 8 | 8 of 8 |
-| `nl-sv-no-da-is-af` | 48.0 MB | 0.47% | 1.72% | 56 of 56 | 54 of 56 |
+| `nl-sv-no-da-is-af` | 48.0 MB | 0.73% | 1.72% | 56 of 56 | 54 of 56 |
 | `pl-cs-sk` | 45.6 MB | 0.59% | 0.93% | 24 of 24 | 24 of 24 |
-| `ro-sq` | 46.4 MB | 0.63% | 2.01% | 14 of 16 | 9 of 16 |
+| `ro-sq` | 46.4 MB | 0.66% | 2.43% | 14 of 16 | 9 of 16 |
 | `ta-te-kn-ml` | 48.5 MB | 0.84% | 1.54% | 32 of 32 | 29 of 32 |
 | `tg` | 46.4 MB | 0.35% | 0.79% | 8 of 8 | 8 of 8 |
-| `th-lo` | 46.4 MB | 0.66% | 1.73% | 16 of 16 | 15 of 16 |
+| `th-lo` | 46.4 MB | 0.66% | 1.96% | 16 of 16 | 15 of 16 |
 | `tk` | 46.4 MB | 0.34% | 0.97% | 7 of 8 | 7 of 8 |
 | `tr-az` | 42.9 MB | 1.43% | 1.30% | 16 of 16 | 16 of 16 |
 | `tt-ba` | 47.4 MB | 0.31% | 0.86% | 14 of 16 | 13 of 16 |
-| `uz` | 45.0 MB | 0.29% | 1.42% | 32 of 32 | 31 of 32 |
+| `uz` | 45.0 MB | 0.91% | 3.39% | 32 of 32 | 31 of 32 |
 | `vi` | 46.4 MB | 1.63% | 2.64% | 8 of 8 | 8 of 8 |
 | `yue` | 49.6 MB | 0.46% | 8.88% | 8 of 8 | 8 of 8 |
 | `zh` | 55.7 MB | 1.43% | 2.11% | 16 of 16 | 15 of 16 |
 
-PyTorch gave the same tokens as the Rust runtime for 836 of 839 clips of all 38 packs.
+PyTorch gave the same tokens as the Rust runtime for 930 of 933 clips of all 38 packs, with the excerpts.
 
 - **`yue` fails on the CPU.** `verify.py` accepts an error of up to 5%, and one clip has 8.9%.
   Two of the clip's 40 ms frames cause it.
   They amplify small differences: noise of 0.1% in the features changes one of them by 6% in PyTorch too.
   The tokens of that clip and the words of all 8 files are the same.
+  `exceptions.json` approves this failure, so the verdict is `passed with exceptions`.
+- **`tt-ba` fails the search check.** For one clip, two durations of a token
+  have scores that differ by less than 0.000004, and the converted decoder picks the other one.
+  No exception is approved, so `package.py` refuses this pack.
 - FLEURS has no Sinhala, Albanian, Turkmen, Tatar, Bashkir, or Kurmanji, and no Norwegian in Nynorsk.
   The clips for these languages are Tamil, Romanian, Turkish, Kazakh, Sorani, and Bokmål.
   All varieties of Arabic use the same Egyptian files, because FLEURS has no others.
@@ -302,6 +324,21 @@ The final results of all 43 recordings had the same words as in file mode,
 because the runtime decodes a piece in the same way in both modes.
 TinyASR's session can end a sentence before the pause at its end, so its words become final sooner.
 
+Live input differs from TinyASR's session on purpose, so that final results are the same as in file mode:
+
+- The session keeps words that two decodings in a row wrote.
+  In this runtime, each decoding replaces the last one.
+- The session shows an ellipsis at a pause after which the speaker goes on.
+  This runtime writes one only at the end of the audio.
+- The session asks the end-of-turn head again at 0.48 s of a pause. This runtime asks once in each pause.
+- Without a head, the session ends a sentence after 1.6 s of silence, and this runtime after 3 s, as in file mode.
+- The session removes words of its streaming pass that repeat the words before them.
+  This runtime has no streaming pass.
+- This runtime balances quotation marks in volatile results too,
+  so a quotation mark appears when its pair does.
+- This runtime ends times at the end of the received audio,
+  and starts no word before a time through which the caller has finalized.
+
 ## Package and upload
 
 ```sh
@@ -310,6 +347,9 @@ uv run python upload_dry_run.py --package /tmp/tinyasr-publish
 ```
 
 The package has a folder for each pack, so that an application downloads only the pack of its language.
+Each folder has its own `LICENSE` and `NOTICE`, which the manifest lists, so an installation has them too.
+`package.py` refuses a pack whose files do not match `conversion.json`, whose windows, contract, or languages
+are not those of a release, or whose report is missing, failed, incomplete, or for other files.
 `upload_dry_run.py` checks every file and prints the upload commands, but it does not run them.
 After an upload, `Tools/make-tinyasr-manifest.py` generates the manifests that pin the packs.
 An upload replaces the files at the root of the repository,
