@@ -64,6 +64,46 @@ struct OpenAISpeechModelTests: HostedModelTests {
         #expect(abs(Int(integer(Int16.self, at: 44)) - 8_192) <= 1)
     }
 
+    /// The whole body of a request, up to the audio, for a model that is not `gpt-transcribe`:
+    /// the fields' names, order, values, and line breaks do not change.
+    /// `languages[]` and `keywords[]` are extra fields for these models.
+    @Test(arguments: [
+        ("whisper-1", true), ("gpt-4o-transcribe", false), ("microsoft/mai-transcribe-2.5", true),
+        ("gpt-transcribe/other", true), ("my-gpt-transcribe", true),
+    ])
+    func keepsTheBodyForOtherModels(identifier: String, timesWords: Bool) async throws {
+        let server = StubServer()
+        let model = OpenAISpeechModel(
+            baseURL: server.baseURL,
+            model: identifier,
+            language: Locale.Language(identifier: "zh-Hant-HK"),
+            options: .init(temperature: 0.2, extraFields: ["languages[]": "fr", "keywords[]": "<k>"]),
+            session: server.session
+        )
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = ["a<b>", "", "c\r\nd"]
+        _ = try await transcribe(
+            model,
+            attributeOptions: timesWords ? [.audioTimeRange] : [],
+            context: context,
+            [input(frames: 16_000)]
+        )
+        let request = try #require(server.requests.first)
+        let boundary = try #require(request.headers["Content-Type"]?.split(separator: "=").last)
+        var fields = [
+            ("model", identifier), ("language", "zh"), ("prompt", "a<b>, c\r\nd"),
+            ("response_format", timesWords ? "verbose_json" : "json"),
+        ]
+        if timesWords { fields.append(("timestamp_granularities[]", "word")) }
+        fields += [("temperature", "0.2"), ("keywords[]", "<k>"), ("languages[]", "fr")]
+        var expected = fields.map { name, value in
+            "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n"
+        }.joined()
+        expected += "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
+        expected += "Content-Type: audio/wav\r\n\r\nRIFF"
+        #expect(request.body.starts(with: Data(expected.utf8)))
+    }
+
     /// A base URL with or without a trailing slash reaches the same endpoint.
     @Test func appendsTheEndpointToTheBaseURL() {
         let withSlash = OpenAISpeechModel(baseURL: URL(string: "http://localhost:8080/v1/")!, model: "m")

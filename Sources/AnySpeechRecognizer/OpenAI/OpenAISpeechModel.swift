@@ -166,6 +166,9 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     /// The session that sends requests.
     let session: URLSession
 
+    /// What the model's name decides about its requests.
+    let family: OpenAIModelFamily
+
     /// Why the options cannot be used, or `nil` when they can.
     /// The initializer checks them without arithmetic, so that no value traps.
     let optionsProblem: String?
@@ -173,15 +176,6 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     public var modelID: String { model }
 
     public let capabilities: SpeechRecognitionCapabilities
-
-    /// Whether a server model can answer `verbose_json` with word times.
-    /// OpenAI's `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` models,
-    /// with their dated and diarizing variants, answer `json` only.
-    /// Another model can, as far as this type knows.
-    static func canTimeWords(model: String) -> Bool {
-        let name = model.split(separator: "/").last ?? Substring(model)
-        return !["gpt-4o-transcribe", "gpt-4o-mini-transcribe"].contains { name.hasPrefix($0) }
-    }
 
     /// Creates a model without sending a request.
     ///
@@ -218,20 +212,22 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         self.language = language
         self.options = options
         self.session = session
+        let family = OpenAIModelFamily(model: model)
+        self.family = family
         capabilities = SpeechRecognitionCapabilities(
             transcription: .init(
                 reportingOptions: [],
-                attributeOptions: Self.canTimeWords(model: model) ? [.audioTimeRange] : []
+                attributeOptions: family.canTimeWords ? [.audioTimeRange] : []
             ),
             liveInput: false,
             languageControl: true,
             contextualStrings: true
         )
-        optionsProblem = Self.problem(with: options)
+        optionsProblem = Self.problem(with: options, family: family)
     }
 
     /// Why options cannot be used, found by comparisons alone, or `nil` when they can.
-    static func problem(with options: Options) -> String? {
+    static func problem(with options: Options, family: OpenAIModelFamily) -> String? {
         let duration = options.maximumSegmentDuration
         guard Options.supportedSegmentDurations.contains(duration) else {
             return "The longest segment must be 10 to 780 seconds, not \(duration)."
@@ -248,8 +244,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         guard names.allSatisfy(MultipartForm.isValidName) else {
             return "Extra field names must be ASCII letters, digits, and the characters _ - . [ ]."
         }
-        let conflicts = Set(names)
-            .intersection(OpenAITranscriptionClient.fieldNames).sorted()
+        let conflicts = family.reservedFieldNames.intersection(names).sorted()
         guard conflicts.isEmpty else {
             return "Extra fields cannot replace the fields that the model sends: "
                 + conflicts.joined(separator: ", ") + "."

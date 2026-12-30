@@ -43,12 +43,6 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
         }
     }
 
-    /// The names of the fields that the client sends, which extra fields cannot replace.
-    static let fieldNames: Set<String> = [
-        "file", "model", "language", "prompt", "response_format", "timestamp_granularities[]",
-        "temperature",
-    ]
-
     let url: URL
     let apiKey: @Sendable () -> String?
     let session: URLSession
