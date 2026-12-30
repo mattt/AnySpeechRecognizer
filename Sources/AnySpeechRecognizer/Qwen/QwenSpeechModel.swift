@@ -293,7 +293,7 @@ public struct QwenSpeechModel: SpeechRecognitionModel {
 actor QwenExecutor: SpeechRecognitionExecutor {
     let model: QwenSpeechModel
     private var recognizer: QwenRecognizer?
-    private var results: SpeechRecognitionResultSink?
+    let delivery = ResultDelivery<SpeechRecognitionResultSink>()
     /// Samples of the current segment that no result covers yet.
     private var buffered: [Float] = []
     /// The number of samples removed from `buffered` so far.
@@ -304,8 +304,6 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     private var expected: CMTime?
     /// The last character of the latest published text, for spacing between results.
     private var lastCharacter: Character?
-    /// The emission of the latest result; see `ParakeetExecutor.emission`.
-    private var emission: Task<Void, any Error>?
     private var cancelled = false
 
     init(model: QwenSpeechModel) { self.model = model }
@@ -379,7 +377,7 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
-        self.results = results
+        delivery.start(results)
         for try await buffer in input {
             guard !cancelled else { throw CancellationError() }
             try await append(buffer)
@@ -398,19 +396,27 @@ actor QwenExecutor: SpeechRecognitionExecutor {
         buffered += UnsafeBufferPointer(start: samples, count: Int(buffer.buffer.frameLength))
         expected = buffer.endTime
         try await transcribe(through: 0)
+        // The sink can have refused a finalization's result, and no segment may end for a while.
+        try await delivery.deliver()
     }
 
     func finalize(through time: CMTime) async throws {
-        guard !cancelled, !buffered.isEmpty else { return }
+        guard !cancelled else { return }
         let offset = time - origin
-        guard offset >= .zero else { return }
-        // Finalization is inclusive, so finalize through the sample after `time`.
-        let sample =
-            Int(
-                CMTimeConvertScale(offset, timescale: 16_000, method: .roundTowardPositiveInfinity)
-                    .value
-            ) + 1
-        try await transcribe(through: min(sample, buffered.count))
+        if !buffered.isEmpty, offset >= .zero {
+            // Finalization is inclusive, so finalize through the sample after `time`.
+            let sample =
+                Int(
+                    CMTimeConvertScale(
+                        offset,
+                        timescale: 16_000,
+                        method: .roundTowardPositiveInfinity
+                    ).value
+                ) + 1
+            try await transcribe(through: min(sample, buffered.count))
+        }
+        // Another call can still be publishing a result, or the sink can have refused one.
+        try await delivery.deliver()
     }
 
     /// Transcribes segments while the buffer is longer than a segment can be,
@@ -440,7 +446,8 @@ actor QwenExecutor: SpeechRecognitionExecutor {
         buffered.removeFirst(length)
         removedCount += length
         origin = range.end
-        try await publish(text, range: range)
+        enqueue(text, range: range)
+        try await delivery.deliver()
     }
 
     /// Transcribes one segment, and splits it in two near the middle when decoding reaches the
@@ -460,27 +467,18 @@ actor QwenExecutor: SpeechRecognitionExecutor {
         return Self.join(first, second)
     }
 
-    private func publish(_ text: String, range: CMTimeRange) async throws {
-        guard let results, !text.isEmpty else { return }
+    private func enqueue(_ text: String, range: CMTimeRange) {
+        guard !text.isEmpty else { return }
         let separated =
             lastCharacter.map { TextSpacing.needsSpace(between: $0, and: text.first!) } ?? false
         lastCharacter = text.last
-        let result = SpeechRecognitionResult(
-            text: AttributedString(separated ? " " + text : text),
-            range: range,
-            resultsFinalizationTime: range.end
+        delivery.enqueue(
+            SpeechRecognitionResult(
+                text: AttributedString(separated ? " " + text : text),
+                range: range,
+                resultsFinalizationTime: range.end
+            )
         )
-        let previous = emission
-        let task = Task {
-            _ = await previous?.result
-            try await results.emit(result)
-        }
-        emission = task
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
     }
 
     /// Joins the transcripts of adjacent segments.
@@ -492,7 +490,7 @@ actor QwenExecutor: SpeechRecognitionExecutor {
     func cancel() async {
         cancelled = true
         recognizer = nil
-        results = nil
+        delivery.cancel()
         buffered = []
     }
 }

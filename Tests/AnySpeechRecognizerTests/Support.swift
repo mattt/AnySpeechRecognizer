@@ -251,6 +251,108 @@ func liveInput() -> (AsyncStream<AnalyzerInput>, AsyncStream<AnalyzerInput>.Cont
     AsyncStream<AnalyzerInput>.makeStream()
 }
 
+/// A sink that records what an executor sends to it, in order, and that a test can hold back.
+///
+/// The sink accepts a result that it held also when the result's task is cancelled.
+final class HeldSink: Sendable {
+    /// What the sink does with a result.
+    enum Answer { case accept, hold, refuse }
+
+    struct Output: Equatable, CustomStringConvertible {
+        let text: String
+        let range: CMTimeRange
+        let isFinal: Bool
+
+        var description: String {
+            "\(isFinal ? "final" : "volatile") \(range.start.seconds) to \(range.end.seconds): \(text)"
+        }
+    }
+
+    enum Event: Equatable {
+        case result(Output)
+        case volatileRange(CMTimeRange?)
+    }
+
+    private struct State {
+        var answer: @Sendable (Output) -> Answer
+        var attempts: [Output] = []
+        var events: [Event] = []
+    }
+    private let state: Mutex<State>
+    /// Releases the results that the sink holds.
+    let gate = Gate()
+
+    init(_ answer: Answer = .accept) { state = Mutex(State(answer: { _ in answer })) }
+
+    func setAnswer(_ answer: Answer) { setAnswer { _ in answer } }
+    func setAnswer(_ answer: @escaping @Sendable (Output) -> Answer) {
+        state.withLock { $0.answer = answer }
+    }
+
+    /// The results that the sink received, also those that it holds or refused.
+    var attempts: [Output] { state.withLock { $0.attempts } }
+    /// The results that the sink accepted and the volatile ranges.
+    var events: [Event] { state.withLock { $0.events } }
+    /// The results that the sink accepted.
+    var results: [Output] {
+        events.compactMap { if case .result(let output) = $0 { output } else { nil } }
+    }
+    var volatileRanges: [CMTimeRange?] {
+        events.compactMap { if case .volatileRange(let range) = $0 { .some(range) } else { nil } }
+    }
+
+    var speech: SpeechRecognitionResultSink {
+        .init(
+            emit: { result in
+                try validateTiming(in: result.text, range: result.range)
+                try await self.emit(result, text: String(result.text.characters))
+            },
+            setVolatileRange: { self.setVolatileRange($0) }
+        )
+    }
+    var diarization: SpeakerDiarizationResultSink {
+        .init(
+            emit: { try await self.emit($0, text: $0.description) },
+            setVolatileRange: { self.setVolatileRange($0) }
+        )
+    }
+
+    private func emit(_ result: some SpeechModuleResult, text: String) async throws {
+        let output = Output(text: text, range: result.range, isFinal: result.isFinal)
+        let answer = state.withLock { state in
+            state.attempts.append(output)
+            return state.answer(output)
+        }
+        switch answer {
+        case .accept: break
+        case .hold: await gate.wait()
+        case .refuse: throw CancellationError()
+        }
+        state.withLock { $0.events.append(.result(output)) }
+    }
+
+    private func setVolatileRange(_ range: CMTimeRange?) {
+        state.withLock { $0.events.append(.volatileRange(range)) }
+    }
+}
+
+/// An executor that publishes through ``ResultDelivery``.
+protocol DeliveringExecutor: Actor {
+    associatedtype Sink: ResultSink
+    var delivery: ResultDelivery<Sink> { get }
+}
+
+extension DeliveringExecutor {
+    /// The number of calls that wait for a result that another call publishes.
+    var deliveryWaiterCount: Int { delivery.waiterCount }
+}
+
+extension TinyASRExecutor: DeliveringExecutor {}
+extension CohereExecutor: DeliveringExecutor {}
+extension QwenExecutor: DeliveringExecutor {}
+extension ParakeetExecutor: DeliveringExecutor {}
+extension SortformerExecutor: DeliveringExecutor {}
+
 func collect<Module: SpeechModule>(_ module: Module) async throws -> [Module.Result] {
     var results: [Module.Result] = []
     for try await result in module.results { results.append(result) }

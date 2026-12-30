@@ -247,45 +247,18 @@ struct TinyASRExecutorTests {
         #expect(received.texts == ["One."])
     }
 
-    /// A sink that a test holds back. It accepts a result also when its task is cancelled.
-    final class HeldSink: Sendable {
-        let received = Received()
-        let gate = Gate()
-        let attempts = Mutex(0)
-        /// The attempts that fail before the sink accepts a result.
-        let failures: Int
-
-        init(failures: Int = 0) { self.failures = failures }
-
-        var sink: SpeechRecognitionResultSink {
-            let accepted = received.sink
-            return .init(
-                publish: { result in
-                    let attempt = self.attempts.withLock {
-                        $0 += 1
-                        return $0
-                    }
-                    if attempt <= self.failures { throw CancellationError() }
-                    await self.gate.wait()
-                    try await accepted.emit(result)
-                },
-                volatile: { accepted.setVolatileRange($0) }
-            )
-        }
-    }
-
     /// Starts an analysis of audio, and waits until its sink has a result.
     func analyze(
         _ executor: TinyASRExecutor,
         _ audio: TimedAudioBuffer,
-        _ held: HeldSink
+        _ sink: HeldSink
     ) async throws -> (branch: AudioBranch, task: Task<Void, any Error>) {
         let branch = AudioBranch(format: AudioFormats.monoFloat16k)
         let task = Task {
-            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: held.sink)
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink.speech)
         }
         try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
-        await eventually { held.attempts.withLock { $0 } > 0 }
+        await eventually { !sink.attempts.isEmpty }
         return (branch, task)
     }
 
@@ -294,44 +267,44 @@ struct TinyASRExecutorTests {
     @Test func finalizationWaitsForEarlierResults() async throws {
         let executor = try await executor()
         let audio = try Self.buffer(T.speech([(0.2, 0)], tail: 2), start: 0)
-        let held = HeldSink()
-        let analysis = try await analyze(executor, audio, held)
+        let sink = HeldSink(.hold)
+        let analysis = try await analyze(executor, audio, sink)
         let time = CMTime(value: 4_000, timescale: 16_000)
         let finalization = Task {
             try await executor.finalize(through: time)
-            return held.received.texts
+            return sink.results.map(\.text)
         }
         let cancelled = Task { try await executor.finalize(through: time) }
         cancelled.cancel()
         await #expect(throws: CancellationError.self) { try await cancelled.value }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(held.received.all.isEmpty)
-        await held.gate.open()
+        await eventually { await executor.deliveryWaiterCount == 1 }
+        #expect(sink.results.isEmpty)
+        await sink.gate.open()
         #expect(try await finalization.value == ["One."])
         analysis.branch.finish()
         try await analysis.task.value
-        #expect(held.attempts.withLock { $0 } == 1)
+        #expect(sink.attempts.count == 1)
     }
 
     /// A result that the sink did not accept is published by the next finalization, once.
     @Test func publishesAnUnacceptedResultAgain() async throws {
         let executor = try await executor()
-        let held = HeldSink(failures: 1)
-        await held.gate.open()
+        let sink = HeldSink(.refuse)
         let audio = try Self.buffer(T.speech([(0.2, 0)]), start: 0)
         let branch = AudioBranch(format: AudioFormats.monoFloat16k)
         let analysis = Task {
-            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: held.sink)
+            try await executor.analyze(SpeechAnalysisInput(branch: branch), results: sink.speech)
         }
         try await branch.send(.init(audio: audio, sourceEnd: audio.endTime))
         await eventually { await executor.inputEnd == audio.endTime }
         await #expect(throws: CancellationError.self) {
             try await executor.finalize(through: audio.endTime)
         }
-        #expect(held.received.all.isEmpty)
+        #expect(sink.results.isEmpty)
+        sink.setAnswer(.accept)
         for _ in 0 ..< 2 { try await executor.finalize(through: audio.endTime) }
-        #expect(held.received.texts == ["One."])
-        #expect(held.attempts.withLock { $0 } == 2)
+        #expect(sink.results.map(\.text) == ["One."])
+        #expect(sink.attempts.count == 2)
         branch.finish()
         try await analysis.value
     }
@@ -340,18 +313,18 @@ struct TinyASRExecutorTests {
     @Test func reportsNoRangeAfterCancellation() async throws {
         let executor = TinyASRExecutor(model: Self.model)
         try await executor.use(T.networks(), reportsVolatileResults: true)
-        let held = HeldSink()
+        let sink = HeldSink(.hold)
         let audio = try Self.buffer(T.speech([(0.2, 0), (1, 1)], tail: 2), start: 0)
-        let analysis = try await analyze(executor, audio, held)
+        let analysis = try await analyze(executor, audio, sink)
         let finalization = Task { try await executor.finalize(through: audio.endTime) }
-        try await Task.sleep(for: .milliseconds(20))
+        await eventually { await executor.deliveryWaiterCount == 1 }
         await executor.cancel()
-        await held.gate.open()
+        await sink.gate.open()
         analysis.branch.finish()
         _ = await analysis.task.result
         _ = await finalization.result
-        #expect(held.attempts.withLock { $0 } == 1)
-        #expect(held.received.volatileRanges.withLock { $0.isEmpty })
+        #expect(sink.attempts.count == 1)
+        #expect(sink.volatileRanges.isEmpty)
     }
 
     @Test func stopsAfterCancellation() async throws {

@@ -312,13 +312,11 @@ public struct CohereSpeechModel: SpeechRecognitionModel {
 actor CohereExecutor: SpeechRecognitionExecutor {
     let model: CohereSpeechModel
     private var recognizer: CohereRecognizer?
-    private var results: SpeechRecognitionResultSink?
+    let delivery = ResultDelivery<SpeechRecognitionResultSink>()
     /// Input that no result covers yet.
     private var audio = SegmentedAudio(segmenter: CohereSegmenter.segmenter)
     /// The last character of the latest published text, for spacing between results.
     private var lastCharacter: Character?
-    /// The emission of the latest result; see `ParakeetExecutor.emission`.
-    private var emission: Task<Void, any Error>?
     private var cancelled = false
 
     init(model: CohereSpeechModel) { self.model = model }
@@ -381,7 +379,7 @@ actor CohereExecutor: SpeechRecognitionExecutor {
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
-        self.results = results
+        delivery.start(results)
         for try await buffer in input {
             guard !cancelled else { throw CancellationError() }
             try await append(buffer)
@@ -393,12 +391,16 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         if audio.startsAfterGap(buffer) { try await transcribe(before: audio.end) }
         try audio.append(buffer)
         while let segment = audio.completeSegment() { try await transcribe(segment) }
+        // The sink can have refused a finalization's result, and no segment may end for a while.
+        try await delivery.deliver()
     }
 
     func finalize(through time: CMTime) async throws {
         guard !cancelled else { return }
         // Finalization is inclusive, so finalize through the sample after `time`.
         try await transcribe(before: time + SegmentedAudio.time(1))
+        // Another call can still be publishing a result, or the sink can have refused one.
+        try await delivery.deliver()
     }
 
     /// Transcribes buffered samples before a time.
@@ -419,7 +421,8 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         guard !cancelled else { throw CancellationError() }
         let transcript = try transcribe(segment.samples)
         audio.remove(segment)
-        try await publish(transcript, range: segment.range)
+        enqueue(transcript, range: segment.range)
+        try await delivery.deliver()
     }
 
     /// Transcribes one segment, and splits it in two near the middle when decoding reaches the
@@ -437,8 +440,8 @@ actor CohereExecutor: SpeechRecognitionExecutor {
         )
     }
 
-    private func publish(_ transcript: CohereRecognizer.Transcript, range: CMTimeRange) async throws {
-        guard let results, let first = transcript.text.first else { return }
+    private func enqueue(_ transcript: CohereRecognizer.Transcript, range: CMTimeRange) {
+        guard let first = transcript.text.first else { return }
         let separated =
             lastCharacter.map { TextSpacing.needsSpace(between: $0, and: first) } ?? false
         lastCharacter = transcript.text.last
@@ -455,28 +458,15 @@ actor CohereExecutor: SpeechRecognitionExecutor {
                 )
             }
         )
-        let result = SpeechRecognitionResult(
-            text: text,
-            range: range,
-            resultsFinalizationTime: range.end
+        delivery.enqueue(
+            SpeechRecognitionResult(text: text, range: range, resultsFinalizationTime: range.end)
         )
-        let previous = emission
-        let task = Task {
-            _ = await previous?.result
-            try await results.emit(result)
-        }
-        emission = task
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
-        }
     }
 
     func cancel() async {
         cancelled = true
         recognizer = nil
-        results = nil
+        delivery.cancel()
         audio.removeAll()
     }
 }

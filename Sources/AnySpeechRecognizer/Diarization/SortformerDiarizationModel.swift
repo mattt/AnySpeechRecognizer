@@ -377,14 +377,8 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
     let model: SortformerDiarizationModel
     private var pipeline: SortformerPipeline?
     private var request: SpeakerDiarizationRequest?
-    private var results: SpeakerDiarizationResultSink?
-    /// The emission of the latest publication's results.
-    ///
-    /// Emitting a result suspends the executor, so ``finalize(through:)`` can run while
-    /// ``analyze(_:results:)`` waits to emit, or the reverse. Each publication takes its
-    /// results from the pipeline immediately, in pipeline order, and emits them after the
-    /// previous publication's results, so results arrive in source order.
-    private var emission: Task<Void, any Error>?
+    /// The results of each update of the pipeline, which are taken at once, in pipeline order.
+    let delivery = ResultDelivery<SpeakerDiarizationResultSink>()
     private var cancelled = false
 
     init(model: SortformerDiarizationModel) { self.model = model }
@@ -417,7 +411,7 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeakerDiarizationResultSink) async throws {
-        self.results = results
+        delivery.start(results)
         for try await buffer in input {
             guard !cancelled, let pipeline else { throw CancellationError() }
             guard let samples = buffer.buffer.floatChannelData?[0] else {
@@ -427,36 +421,31 @@ actor SortformerExecutor: SpeakerDiarizationExecutor {
                 UnsafeBufferPointer(start: samples, count: Int(buffer.buffer.frameLength)),
                 at: buffer.startTime
             )
-            try await publish(update)
+            enqueue(update)
+            try await delivery.deliver()
         }
     }
 
     func finalize(through time: CMTime) async throws {
         guard let pipeline, !cancelled else { return }
-        try await publish(pipeline.finalize(through: time))
+        try enqueue(pipeline.finalize(through: time))
+        try await delivery.deliver()
     }
 
-    private func publish(_ update: SortformerPipeline.Update) async throws {
-        guard let results else { return }
-        let reportsVolatileResults = request?.includesVolatileResults == true
-        let previous = emission
-        let task = Task {
-            _ = await previous?.result
-            for result in update.results { try await results.emit(result) }
-            if reportsVolatileResults { results.setVolatileRange(update.volatileRange) }
-        }
-        emission = task
-        try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            task.cancel()
+    /// Enqueues the results of an update, and its volatile range with or after the last one.
+    private func enqueue(_ update: SortformerPipeline.Update) {
+        for result in update.results where result.isFinal { delivery.enqueue(result) }
+        if let volatile = update.results.last, !volatile.isFinal {
+            delivery.enqueue(volatile, volatileRange: update.volatileRange)
+        } else if request?.includesVolatileResults == true {
+            delivery.enqueue(volatileRange: update.volatileRange)
         }
     }
 
     func cancel() async {
         cancelled = true
         pipeline = nil
-        results = nil
+        delivery.cancel()
     }
 }
 
