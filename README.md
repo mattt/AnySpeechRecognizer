@@ -18,8 +18,7 @@ with file and live input, volatile results, and word timing,
 and runtimes for Alibaba's [Qwen3-ASR](#qwen3-asr)
 and Cohere's [Transcribe 2](#cohere-transcribe) models, which transcribe files.
 It also runs [TinyASR](#tinyasr)'s small language packs for 75 languages,
-with file and live input,
-after you convert a pack with a tool in this repository.
+with file and live input.
 `OpenAISpeechModel` sends audio instead to a server
 with [OpenAI's transcription API](#openai-compatible-servers),
 such as OpenAI, OpenRouter, Groq, or a local server,
@@ -274,7 +273,7 @@ The package does not provide the OS 27 capture and asset input providers.
 | Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No | No | No |
 | Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` | Yes, up to 1,000, as the request's `custom_vocabulary` |
 | Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Required; it selects the pack | Detected by the server, not reported, or set | Detected by the server, not reported; a language you give is a hint |
-| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Files that you convert; no published conversion yet | None; audio goes to the server | None; audio goes to Google |
+| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache; only the pack of the language | None; audio goes to the server | None; audio goes to Google |
 
 For a model other than Apple's, the analyzer rejects a module or an option
 that the model does not support before the model processes audio.
@@ -466,29 +465,30 @@ Together the packs recognize 75 languages,
 many of which no other on-device model in this package recognizes,
 such as Bengali, Georgian, Kazakh, Khmer, and Uzbek.
 
-No conversion is published yet, so `AssetInventory` has nothing to install.
-Convert the pack of your language with
-[`Tools/TinyASRConversion`](Tools/TinyASRConversion),
-and pass its output directory.
-If your app contains or distributes the files of a pack,
-include the pack's `LICENSE` and `NOTICE` files with them.
+The conversions are published at
+[mattt/tinyasr-coreml](https://huggingface.co/mattt/tinyasr-coreml),
+and `AssetInventory` installs and verifies the pinned files of your language's pack
+as it does Parakeet's:
 
 ```swift
-let model = TinyASRSpeechModel(
-    language: Locale.Language(identifier: "bn"),
-    assets: .directory(url)
-)
 let transcriber = SpeechTranscriber(
-    model: model,
+    model: TinyASRSpeechModel(language: Locale.Language(identifier: "bn")),
     transcriptionOptions: [],
     reportingOptions: [.volatileResults],
     attributeOptions: [.audioTimeRange]
 )
 ```
 
+To use a conversion that you make with [`Tools/TinyASRConversion`](Tools/TinyASRConversion),
+or a copy of one folder of the published repository,
+pass its directory as `assets: .directory(url)`.
+Availability checks only file presence for a staged directory.
+If your app contains or distributes the files of a pack,
+include the pack's `LICENSE` and `NOTICE` files with them.
+
 The language is required, because the model does not detect it.
 `TinyASRSpeechModel.supportedLanguages` lists the languages,
-and the `pack` property names the pack to convert, such as `en-es-it-pt`.
+and the `pack` property names the language's pack, such as `en-es-it-pt`.
 The script and the region of the language select a variant:
 `uz-Latn` or `uz-Cyrl`, `zh-Hans` or `zh-Hant`, `sr-Cyrl` or `sr-Latn`,
 Kurmanji (`ku-Latn`) or Sorani (`ku-Arab`),
@@ -1085,7 +1085,7 @@ Every command requires an explicit `--backend`.
 and its `--locale` forces a language, such as `--locale ja`.
 `--backend cohere` takes the same options;
 its `--version` selects `2.0-nano` (the default) or `2.0`.
-`--backend tinyasr` requires `--locale` and the `--model-directory` of a converted pack.
+`--backend tinyasr` requires `--locale`, such as `--locale bn`, which selects the pack.
 `--backend openai` sends the audio to the server at `--base-url`
 (default: OpenAI's API) and requires `--model`;
 it reads the API key from the `OPENAI_API_KEY` environment variable
@@ -1285,7 +1285,7 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Cohere Transcribe transcribes files only.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
-- TinyASR has no published conversion, no contextual strings, and no language detection.
+- TinyASR has no contextual strings and no language detection.
   It is not tested on iOS devices or on macOS 26.
   Its fallback to the CPU is tested with simulated failures of the GPU only.
   Error rates were measured for the languages in the table above;
@@ -1401,7 +1401,8 @@ These models are licensed under the
   ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
   [Core ML conversion](https://huggingface.co/mattt/cohere-transcribe-2.0-coreml)).
 - The TinyASR language packs by TinyASR's authors
-  ([source](https://huggingface.co/TelegramMessenger/TinyASR)).
+  ([source](https://huggingface.co/TelegramMessenger/TinyASR),
+  [Core ML conversion](https://huggingface.co/mattt/tinyasr-coreml)).
   A converted pack also has the weights of
   [Silero VAD](https://github.com/snakers4/silero-vad) by Silero Team, licensed under the MIT License.
 

@@ -2,7 +2,9 @@
 
 This maintainer tool converts TinyASR language packs to Core ML
 for AnySpeechRecognizer's `TinyASRSpeechModel`.
-It also packages verified conversions for Hugging Face
+The conversions are published at
+[mattt/tinyasr-coreml](https://huggingface.co/mattt/tinyasr-coreml).
+The tool also packages verified conversions for Hugging Face
 and checks the package before a maintainer uploads it.
 The tool is not part of the Swift package products, and it never uploads.
 
@@ -366,6 +368,7 @@ It refuses a pack whose files do not match `conversion.json`, whose windows, con
 are not those of a release, or whose report is missing, failed, incomplete, or for other files.
 `upload_dry_run.py` checks every file and prints the upload commands, but it does not run them.
 After an upload, `Tools/make-tinyasr-manifest.py` generates the manifests that pin the packs.
+The package pins revision `6bba6aa14642ef524d4425e54a949cacd598e9bd`, which has all 38 packs.
 An upload replaces the files at the root of the repository,
 so package every published pack together.
 
