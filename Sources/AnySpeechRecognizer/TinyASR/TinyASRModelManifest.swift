@@ -75,8 +75,9 @@ struct TinyASRModelFiles {
             }
             configuration = try JSONDecoder().decode(TinyASRConfiguration.self, from: data)
             try configuration.validate()
+            try Task.checkCancellation()
             weights = try TinyASRWeights(contentsOf: url(Self.weightsName))
-        } catch let error as SpeechRecognitionError {
+        } catch let error where error is SpeechRecognitionError || error is CancellationError {
             throw error
         } catch {
             throw SpeechRecognitionError.missingAssets(

@@ -78,22 +78,17 @@ final class CoreMLParakeetEngine: ParakeetInferenceEngine {
                 atPath: directory.appendingPathComponent("Encoder_v2.mlmodelc").path
             )
                 ? "Encoder_v2.mlmodelc" : "Encoder.mlmodelc")
-        encoder = try WindowEncoder(
-            name: encoderName,
-            model: load(encoderName, units: configuration.encoderComputeUnits),
-            base: model
-        )
-        forcedCommitEncoder = try configuration.forcedCommitEncoderName.map {
-            try WindowEncoder(
-                name: $0,
-                model: load($0, units: configuration.encoderComputeUnits),
-                base: model
-            )
-        }
-        decoder = try load("Decoder.mlmodelc", units: configuration.predictionComputeUnits)
-        jointNetwork = try load(
-            "JointDecisionv3.mlmodelc",
-            units: configuration.predictionComputeUnits
+        (encoder, forcedCommitEncoder, decoder, jointNetwork) = try Self.loadModels(
+            encoderName: encoderName,
+            forcedCommitEncoderName: configuration.forcedCommitEncoderName,
+            loadEncoder: {
+                try WindowEncoder(
+                    name: $0,
+                    model: load($0, units: configuration.encoderComputeUnits),
+                    base: model
+                )
+            },
+            loadNetwork: { try load($0, units: configuration.predictionComputeUnits) }
         )
         let model = encoder.model
         self.model = model
@@ -130,6 +125,26 @@ final class CoreMLParakeetEngine: ParakeetInferenceEngine {
             "token_id": tokenOutput, "token_prob": probabilityOutput, "duration": durationOutput,
         ]
         try validateShapes()
+    }
+
+    /// Loads the encoders, and then the prediction and joint networks.
+    /// A cancellation of the task stops the load before the next model.
+    static func loadModels<Encoder, Network>(
+        encoderName: String,
+        forcedCommitEncoderName: String?,
+        loadEncoder: (_ name: String) throws -> Encoder,
+        loadNetwork: (_ name: String) throws -> Network
+    ) throws -> (encoder: Encoder, forcedCommitEncoder: Encoder?, decoder: Network, joint: Network) {
+        func load<Model>(_ name: String, _ load: (String) throws -> Model) throws -> Model {
+            try Task.checkCancellation()
+            return try load(name)
+        }
+        return (
+            encoder: try load(encoderName, loadEncoder),
+            forcedCommitEncoder: try forcedCommitEncoderName.map { try load($0, loadEncoder) },
+            decoder: try load("Decoder.mlmodelc", loadNetwork),
+            joint: try load("JointDecisionv3.mlmodelc", loadNetwork)
+        )
     }
 
     func encode(

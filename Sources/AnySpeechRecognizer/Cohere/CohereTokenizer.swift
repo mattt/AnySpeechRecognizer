@@ -150,6 +150,7 @@ struct CohereModelFiles: Sendable {
         configuration = try CohereModelConfiguration(
             contentsOf: directory.appending(path: CoreMLCohereEngine.configurationName)
         )
+        try Task.checkCancellation()
         tokenizers = try CohereTokenizers(
             contentsOf: directory.appending(path: CoreMLCohereEngine.tokenizersName)
         )

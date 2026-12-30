@@ -85,8 +85,9 @@ final class CoreMLQwenEngine: QwenInferenceEngine {
             return try MLModel(contentsOf: url, configuration: options)
         }
         self.configuration = configuration
-        encoder = try load(Self.encoderName, units: encoderComputeUnits)
-        decoder = try load(Self.decoderName, units: decoderComputeUnits)
+        (encoder, decoder) = try Self.loadModels { name in
+            try load(name, units: name == Self.encoderName ? encoderComputeUnits : decoderComputeUnits)
+        }
         state = decoder.makeState()
         let audio = configuration.audio
         let block = NSNumber(value: configuration.blockLength)
@@ -116,6 +117,16 @@ final class CoreMLQwenEngine: QwenInferenceEngine {
             "causal_mask": MLFeatureValue(multiArray: causalMask),
         ])
         try validateShapes()
+    }
+
+    /// Loads the encoder and then the decoder, unless the task is cancelled.
+    static func loadModels<Model>(_ load: (_ name: String) throws -> Model) throws
+        -> (encoder: Model, decoder: Model)
+    {
+        try Task.checkCancellation()
+        let encoder = try load(encoderName)
+        try Task.checkCancellation()
+        return (encoder, try load(decoderName))
     }
 
     func encode(
