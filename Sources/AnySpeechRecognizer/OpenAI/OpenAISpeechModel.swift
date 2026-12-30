@@ -15,7 +15,7 @@ import Speech
 /// let transcriber = SpeechTranscriber(
 ///     model: OpenAISpeechModel(
 ///         apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
-///         model: "gpt-4o-transcribe"
+///         model: "gpt-transcribe"
 ///     ),
 ///     attributeOptions: []
 /// )
@@ -46,11 +46,11 @@ import Speech
 ///
 /// The attribute option `audioTimeRange` asks the server for `verbose_json`
 /// with word times, and puts each word's time on the matching run of the result's text.
-/// Not every model supports that format; according to OpenAI's API reference,
-/// `whisper-1` does, and the `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` models do not.
-/// OpenAI plans to shut these models down on February 26, 2027.
-/// For a model identifier whose last path component starts with one of those two names,
-/// such as `gpt-4o-transcribe-diarize` or `openai/gpt-4o-mini-transcribe`,
+/// Not every model supports that format. Of OpenAI's models, only `whisper-1` does;
+/// OpenAI shuts it down on February 26, 2027, and has no replacement with word times.
+/// For a model identifier whose last path component starts with
+/// `gpt-transcribe`, `gpt-4o-transcribe`, or `gpt-4o-mini-transcribe`,
+/// such as `openai/gpt-transcribe`,
 /// ``capabilities`` excludes `audioTimeRange`,
 /// so a request for it fails before the model processes audio.
 /// The model cannot tell whether another server model supports the format.
@@ -61,6 +61,15 @@ import Speech
 /// or dictation; requests for them fail before the model processes audio.
 ///
 /// The analysis context's contextual strings become the request's `prompt`.
+///
+/// OpenAI's `gpt-transcribe` takes other fields:
+/// the language is in `languages[]`, and each contextual string is a `keywords[]` field.
+/// Every identifier that starts with `gpt-transcribe` and has no path gets these fields,
+/// on every server, also one that you pass as ``baseURL``.
+/// OpenAI rejects a keyword with `<`, `>`, or a line break,
+/// so the model sends a space in place of these characters.
+/// An identifier with a path, such as `openai/gpt-transcribe`, belongs to a router
+/// such as OpenRouter, whose API takes `language` and `prompt`, so it gets those.
 ///
 /// The model has no assets, and checks of its availability make no network request.
 /// A server that cannot be reached, or that answers with an error status,
@@ -125,6 +134,12 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         /// Another name, or the name of a field that the model sends,
         /// such as `model` or `response_format`,
         /// fails analysis before the model processes audio.
+        ///
+        /// For `gpt-transcribe` without a path, `prompt` can be an extra field,
+        /// which describes the recording,
+        /// and `languages[]` or `keywords[]` adds one more value, such as a second language,
+        /// which the request sends as written.
+        /// `language` cannot, because OpenAI says not to send it with `languages[]`.
         public var extraFields: [String: String]
 
         /// Creates request options.
@@ -154,7 +169,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     /// The closure that provides the API key for each request.
     private let tokenProvider: @Sendable () -> String?
 
-    /// The model identifier to send, such as `gpt-4o-transcribe`.
+    /// The model identifier to send, such as `gpt-transcribe`.
     public let model: String
 
     /// The language of the audio, or `nil` to let the server detect it.
@@ -185,13 +200,15 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
     ///   - tokenProvider: The API key, or an expression that returns it, which the model evaluates
     ///     for each request. `nil` or an empty key, the default for a local server,
     ///     sends no `Authorization` header. Whitespace around the key is removed.
-    ///   - model: The model identifier, such as `"gpt-4o-transcribe"`
+    ///   - model: The model identifier, such as `"gpt-transcribe"`
     ///     or `"microsoft/mai-transcribe-2.5"`.
     ///   - language: The language of the audio, such as `Locale.Language(identifier: "de")`,
     ///     or `nil` to let the server detect it. The model sends its ISO 639-1 code,
-    ///     which OpenAI requires. For a language without one, such as Cantonese,
-    ///     the model sends the locale's code, such as `yue`, which OpenAI rejects
-    ///     but other servers can accept.
+    ///     or the locale's code for a language without one, such as `yue` for Cantonese.
+    ///     `gpt-transcribe` accepts `yue` and some other codes of this kind;
+    ///     OpenAI's older models reject them.
+    ///     For Chinese with a region or a script, `gpt-transcribe` gets
+    ///     `zh-cn`, `zh-tw`, or `zh-hk`.
     ///   - options: The request options.
     ///   - session: The URL session that sends requests.
     public init(
@@ -244,6 +261,9 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         guard names.allSatisfy(MultipartForm.isValidName) else {
             return "Extra field names must be ASCII letters, digits, and the characters _ - . [ ]."
         }
+        if family == .gptTranscribe, names.contains("language") {
+            return "Set the model's `language` instead of the extra field `language`."
+        }
         let conflicts = family.reservedFieldNames.intersection(names).sorted()
         guard conflicts.isEmpty else {
             return "Extra fields cannot replace the fields that the model sends: "
@@ -252,12 +272,8 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         return nil
     }
 
-    /// The language code to send, such as `de`, or `nil` to let the server detect the language:
-    /// the ISO 639-1 code, or the locale's code, such as `yue`, for a language that has none.
-    var languageCode: String? {
-        guard let code = language?.languageCode else { return nil }
-        return code.identifier(.alpha2) ?? code.identifier
-    }
+    /// The language code to send, such as `de`, or `nil` to let the server detect the language.
+    var languageCode: String? { language.flatMap(family.code) }
 
     /// The longest segment, in samples at 16 kHz,
     /// or the default's when the options cannot be used, which preparation reports.
@@ -275,6 +291,7 @@ public struct OpenAISpeechModel: SpeechRecognitionModel, HostedSpeechModel {
             apiKey: tokenProvider,
             session: session,
             model: model,
+            family: family,
             language: languageCode,
             options: options,
             timeout: HostedRequestTimeout.seconds(
