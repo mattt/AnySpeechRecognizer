@@ -61,19 +61,41 @@ struct Analysis {
                     )
                 )
             }
-            async let transcript = consume(transcriber, json: json, printsText: diarizer == nil)
-            async let timeline = consume(diarizer, json: json)
-            if results.live {
-                _ = try await analyzer.analyzeSequence(try LiveBlocks(path))
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
-            } else if let time = try await analyzer.analyzeSequence(from: file) {
-                try await analyzer.finalizeAndFinish(through: time)
-            } else {
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
+            var transcript = AttributedString()
+            var speakers: SpeakerTimeline?
+            // The first error ends the whole group,
+            // so a result that cannot be written also stops the analysis.
+            try await withThrowingTaskGroup(of: Output?.self) { group in
+                group.addTask {
+                    .transcript(
+                        try await consume(transcriber, json: json, printsText: diarizer == nil)
+                    )
+                }
+                if let diarizer {
+                    group.addTask { .speakers(try await consume(diarizer, json: json)) }
+                }
+                group.addTask {
+                    if results.live {
+                        _ = try await analyzer.analyzeSequence(try LiveBlocks(path))
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                    } else if let time = try await analyzer.analyzeSequence(from: file) {
+                        try await analyzer.finalizeAndFinish(through: time)
+                    } else {
+                        try await analyzer.finalizeAndFinishThroughEndOfInput()
+                    }
+                    return nil
+                }
+                for try await output in group {
+                    switch output {
+                    case .transcript(let text): transcript = text
+                    case .speakers(let timeline): speakers = timeline
+                    case nil: break
+                    }
+                }
             }
             return Analysis(
-                transcript: try await transcript,
-                speakers: try await timeline,
+                transcript: transcript,
+                speakers: speakers,
                 audio: properties,
                 started: started
             )
@@ -81,6 +103,12 @@ struct Analysis {
             await analyzer.cancelAndFinishNow()
             throw error
         }
+    }
+
+    /// What one result consumer collects.
+    private enum Output {
+        case transcript(AttributedString)
+        case speakers(SpeakerTimeline)
     }
 
     @concurrent private static func consume(
@@ -94,17 +122,16 @@ struct Analysis {
             if json {
                 try writeJSON(ResultRecord(result))
             } else if result.isFinal, printsText {
-                FileHandle.standardOutput.write(Data(String(result.text.characters).utf8))
+                try writeOutput(Data(String(result.text.characters).utf8))
             }
             if result.isFinal { text += result.text }
         }
         return text
     }
 
-    @concurrent private static func consume(_ diarizer: SpeakerDiarizer?, json: Bool)
-        async throws -> SpeakerTimeline?
+    @concurrent private static func consume(_ diarizer: SpeakerDiarizer, json: Bool)
+        async throws -> SpeakerTimeline
     {
-        guard let diarizer else { return nil }
         var timeline = SpeakerTimeline()
         for try await result in diarizer.results {
             try Task.checkCancellation()

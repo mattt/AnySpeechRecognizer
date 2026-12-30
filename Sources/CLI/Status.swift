@@ -1,5 +1,6 @@
 import AnySpeechRecognizer
 import ArgumentParser
+import Foundation
 
 struct Status: CancellableCommand {
     static let configuration = CommandConfiguration(
@@ -16,7 +17,7 @@ struct Status: CancellableCommand {
     @OptionGroup(title: "Diarization Options") var diarizer: DiarizerOptions
 
     @concurrent func execute() async throws {
-        for line in try await report() { print(line) }
+        for line in try await report() { try writeOutput(Data("\(line)\n".utf8)) }
     }
 
     /// Checks the requests that `transcribe` analyzes, then reports for each module
