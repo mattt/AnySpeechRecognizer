@@ -143,14 +143,14 @@ try await analyzer.finalizeAndFinishThroughEndOfInput()
 ```
 
 The package does not capture audio.
-Supply buffers in any PCM format; the analyzer converts them for each module.
+Supply PCM buffers at any sample rate; the analyzer converts them for each module.
 `finalize(through:)` makes results final through a time while input continues,
 and `volatileRange` reports the audio whose results can still change.
 
 > [!WARNING]
-> On macOS 27.0.1, Apple's `AnalyzerInput(buffer:)` initializer traps
-> for Float32 buffers.
-> Convert capture buffers to Int16 before you wrap them.
+> On macOS 27.0.1, Apple's `AnalyzerInput` initializers accept only Int16 buffers
+> with one channel, and trap for others.
+> Convert capture buffers to mono Int16 before you wrap them.
 
 ### Dictation and speech detection
 
@@ -501,6 +501,8 @@ The script and the region of the language select a variant:
 `uz-Latn` or `uz-Cyrl`, `zh-Hans` or `zh-Hant`, `sr-Cyrl` or `sr-Latn`,
 Kurmanji (`ku-Latn`) or Sorani (`ku-Arab`),
 and a regional variety of Arabic, such as `ar-EG` for Egypt.
+Text in `uz-Latn` has the letters `ş`, `ç`, `ö`, and `ğ`
+instead of the usual `sh`, `ch`, `oʻ`, and `gʻ`.
 For a language that no pack has,
 preparation fails with `SpeechRecognitionError` of kind `.unsupportedLanguage`
 before the model reads a file or audio.
@@ -1014,10 +1016,14 @@ Your code should compile without changes, but these behaviors are different:
 
 - A Parakeet transcriber with only `.fastResults` gives final results alone.
   To keep the provisional results, add `.volatileResults` to the reporting options.
+  With `hear --backend parakeet --fast --json`, add `--live`.
 - If the sequence that you pass to `start(inputSequence:)` or to the analyzer's initializer
-  throws `CancellationError`, the session is cancelled,
-  and the results that are not final yet are lost.
+  throws `CancellationError`, the session is cancelled.
+  It loses the results that are not final yet, and final results that your code has not read.
   To keep them, end the sequence without an error, and then finish the session.
+- Input without audio fails if a model is unavailable,
+  such as one whose assets are not installed.
+  It used to end without results or an error.
 - `OpenAISpeechModel` waits five times the longest segment for a server,
   which is 5 minutes by default, and not 60 seconds.
   To set another limit, use `Options.requestTimeout`.
@@ -1313,8 +1319,9 @@ was 25.73% for v2 and 23.42% for v2.1.
   they insert repeated filler, such as "and the other thing",
   and reach 15% to 22% WER on long recordings.
   Live mode does this less often.
-- Parakeet sometimes decodes a window of speech as silence,
-  mostly in live mode and in meetings with overlapping speech.
+- Parakeet sometimes decodes a window of speech as silence.
+  This occurs mostly in live mode and in recordings of several speakers,
+  also when they take turns without overlapping speech.
 - Parakeet Unified's word start times are currently about 300 ms late.
 - Parakeet on a physical iPhone and the OS 26 runtime are not yet tested.
 - Qwen3-ASR transcribes files only, with no word timing and no context prompt,
@@ -1325,6 +1332,7 @@ was 25.73% for v2 and 23.42% for v2.1.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
 - TinyASR has no contextual strings and no language detection.
+  In rare cases, it leaves out a whole sentence.
   It is not tested on iOS devices or on macOS 26.
   Its fallback to the CPU is tested with simulated failures of the GPU only.
   Error rates were measured for the languages in the table above;

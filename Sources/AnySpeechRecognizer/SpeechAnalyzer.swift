@@ -555,8 +555,9 @@ public final actor SpeechAnalyzer {
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
     /// If the sequence throws an error, the session fails with it.
-    /// If the sequence throws `CancellationError`, the session is cancelled,
-    /// and results that are not final yet are lost. To keep them, end the sequence without an error.
+    /// If the sequence throws `CancellationError`, the session is cancelled.
+    /// It loses the results that are not final yet, and final results that nothing has read.
+    /// To keep them, end the sequence without an error.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Throws: An error if the session cannot accept input,
     ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
