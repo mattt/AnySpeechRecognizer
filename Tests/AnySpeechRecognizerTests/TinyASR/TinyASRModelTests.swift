@@ -77,6 +77,8 @@ struct TinyASRModelTests {
         let diagnostics = await model.diagnostics()
         #expect(diagnostics.requestedLocale == "uz-Cyrl")
         #expect(diagnostics.effectiveLocale == "uz-Cyrl")
+        #expect(diagnostics.modelRepository == "mattt/tinyasr-coreml")
+        #expect(diagnostics.modelRevision == TinyASRModelManifest.builtIn["uz"]?.revision)
         // The locale selects the same language again, also when the pack has another code for it.
         for language in TinyASRSpeechModel.supportedLanguages {
             let model = TinyASRSpeechModel(language: language)
@@ -129,18 +131,27 @@ struct TinyASRModelTests {
     /// another pack is used for; it can be pinned, but no language selects it.
     static let sourcePacks = Set(TinyASRLanguage.packs.map(\.pack)).union(["en-fa"])
 
+    /// Every pack is pinned at one revision, with its license files, so each language installs.
     @Test func builtInManifestsAreValid() throws {
         #expect(Self.sourcePacks.count == 38)
+        #expect(Set(TinyASRModelManifest.builtIn.keys) == Self.sourcePacks)
+        #expect(Set(TinyASRModelManifest.builtIn.values.map(\.revision)).count == 1)
         for (pack, manifest) in TinyASRModelManifest.builtIn {
             try manifest.validate()
             #expect(manifest.pack == pack)
-            #expect(Self.sourcePacks.contains(pack))
+            let paths = Set(manifest.files.map(\.path))
+            #expect(paths.isSuperset(of: ["\(pack)/LICENSE", "\(pack)/NOTICE"]))
+        }
+        for language in TinyASRSpeechModel.supportedLanguages {
+            let model = TinyASRSpeechModel(language: language)
+            #expect(model.manifest != nil)
+            #expect(model.manifest?.pack == model.pack)
         }
         for language in ["en", "fa"] { #expect(model(language).pack != "en-fa") }
     }
 
     #if arch(arm64)
-        /// A pack without a published conversion has no files to install.
+        /// A pack without a pinned conversion has no files to install.
         @Test func packsWithoutAManifestNeedAStagedDirectory() async {
             let model = model("bn")
             let request = SpeechRecognitionRequest.transcription(.init())
@@ -185,6 +196,12 @@ struct TinyASRModelTests {
                 )
                 let request = SpeechRecognitionRequest.transcription(.init())
                 #expect(await model.availability(for: request) == .unavailable(.assetsNotInstalled))
+                // A staged directory is not installed, and the error names it.
+                let missing = await #expect(throws: SpeechRecognitionError.self) {
+                    try await model.assetInstallationRequest(supporting: [request])
+                }
+                #expect(missing?.kind == .missingAssets)
+                #expect(missing?.localizedDescription.contains(root.lastPathComponent) == true)
                 try Self.stage(TinyASRTestSupport.configuration, in: root)
                 #expect(await model.availability(for: request) == .available)
                 // The Neural Engine gives wrong output, so preparation fails with the same files.

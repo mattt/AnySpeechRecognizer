@@ -25,9 +25,9 @@ import Speech
 /// requests for them fail before the model processes audio.
 /// It ignores contextual strings.
 ///
-/// No conversion is published yet, so ``Assets/builtIn`` has no files to install.
-/// Convert a pack with `Tools/TinyASRConversion`,
-/// and pass the output directory as ``Assets/directory(_:)``.
+/// ``AssetInventory-enum`` installs the pinned files of the language's pack.
+/// To use a pack that you converted with `Tools/TinyASRConversion`,
+/// pass the output directory as ``Assets/directory(_:)``.
 ///
 /// - Note: This API is exclusive to AnySpeechRecognizer
 ///   and using it means your code is no longer drop-in compatible
@@ -41,8 +41,9 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
         /// The pinned files of the language's pack from its published conversion, installed with
         /// ``AssetInventory-enum`` into the Hugging Face cache and loaded from there.
         case builtIn
-        /// A directory that `Tools/TinyASRConversion/convert.py` wrote for one pack, used as is,
-        /// without download or digest verification. The pack must have the language.
+        /// A directory that `Tools/TinyASRConversion/convert.py` wrote for one pack, or a copy of the
+        /// pack's folder from the published conversion, used as is, without download or digest
+        /// verification. The pack must have the language.
         case directory(URL)
     }
 
@@ -74,8 +75,8 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
     /// The store that installs and checks built-in assets.
     let store: ModelAssetStore
 
-    /// The name of the pack for the language, such as `en-es-it-pt`,
-    /// which `Tools/TinyASRConversion/convert.py` converts, or `nil` if no pack has the language.
+    /// The name of the pack for the language, such as `en-es-it-pt`, or `nil` if no pack has the
+    /// language.
     public var pack: String? { packLanguage?.pack }
 
     public var modelID: String { pack.map { "tinyasr-\($0)" } ?? "tinyasr" }
@@ -218,11 +219,16 @@ public struct TinyASRSpeechModel: SpeechRecognitionModel {
         case .unavailable(.unsupportedLanguage): throw unsupportedLanguage
         default: break
         }
-        guard case .builtIn = assets, let manifest else {
-            let location = directory.map { " in \($0.path)" } ?? ""
+        if case .directory(let url) = assets {
+            throw SpeechRecognitionError.missingAssets(
+                "\(url.path) does not have the files of a TinyASR pack. Use the built-in assets, "
+                    + "or convert the pack \(pack ?? "") with Tools/TinyASRConversion."
+            )
+        }
+        guard let manifest else {
             throw SpeechRecognitionError.missingAssets(
                 "No published conversion of the TinyASR pack \(pack ?? "") is pinned. Convert the pack "
-                    + "with Tools/TinyASRConversion and stage its files\(location)."
+                    + "with Tools/TinyASRConversion and use its directory."
             )
         }
         let store = store
