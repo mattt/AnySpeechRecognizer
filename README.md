@@ -51,7 +51,7 @@ The package does not implement the older `SFSpeechRecognizer` API.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.5.1")
+.package(url: "https://github.com/mattt/AnySpeechRecognizer", from: "0.6.0")
 ```
 
 The package uses
@@ -1007,6 +1007,28 @@ the request's `downloadAndInstall()` method does the work.
 For a provider written for version 0.3,
 [Migrating to version 0.4](Sources/AnySpeechRecognizer/AnySpeechRecognizer.docc/MigratingToVersion0.4.md)
 shows the changes to preparation, availability, and asset installation.
+
+## Migrating to 0.6.0
+
+Your code should compile without changes, but these behaviors are different:
+
+- A Parakeet transcriber with only `.fastResults` gives final results alone.
+  To keep the provisional results, add `.volatileResults` to the reporting options.
+- If the sequence that you pass to `start(inputSequence:)` or to the analyzer's initializer
+  throws `CancellationError`, the session is cancelled,
+  and the results that are not final yet are lost.
+  To keep them, end the sequence without an error, and then finish the session.
+- `OpenAISpeechModel` waits five times the longest segment for a server,
+  which is 5 minutes by default, and not 60 seconds.
+  To set another limit, use `Options.requestTimeout`.
+  A shorter `timeoutIntervalForRequest` of your `URLSession` no longer applies.
+- `OpenAISpeechModel` does not follow a redirect to another scheme, host, or port.
+  Set `baseURL` to that server.
+- A request for `.audioTimeRange` fails for OpenAI's `gpt-4o-transcribe`
+  and `gpt-4o-mini-transcribe` models and their variants, on every server.
+  These models never gave times.
+- `hear transcribe --backend qwen --diarize` needs `--json`,
+  and `hear evaluate --rttm` rejects a file without a `SPEAKER` line.
 
 ## Migrating to 0.5.0
 
