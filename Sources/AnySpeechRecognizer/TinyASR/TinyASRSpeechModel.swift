@@ -277,30 +277,18 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
         let continues: Bool
     }
 
-    /// A result, if any, and the volatile range from then on.
-    private struct Publication {
-        var result: SpeechRecognitionResult?
-        var volatileRange: CMTimeRange?
-    }
-
     let model: TinyASRSpeechModel
     private var networks: TinyASRRecognizer.Networks?
     private var timesWords = false
     private var reportsVolatileResults = false
     private var runs: [Run] = []
-    private var results: SpeechRecognitionResultSink?
+    let delivery = ResultDelivery<SpeechRecognitionResultSink>()
     /// The end of the latest appended buffer.
     private(set) var inputEnd: CMTime?
     /// Whether the audio before the first run ended a sentence.
     private var endedSentence = true
     /// The last character of the latest final text, for spacing between results.
     private var lastCharacter: Character?
-    /// What the sink has not accepted yet, in order. A final result stays here until the sink accepts it.
-    private var pending: [Publication] = []
-    /// The number of publications that have left ``pending``.
-    private var published = 0
-    /// The attempt to publish the first element of ``pending``.
-    private var delivery: Task<Void, any Error>?
     /// Whether the range of the last publication, pending or not, is a volatile one.
     private var showsVolatileRange = false
     private var cancelled = false
@@ -392,7 +380,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
     }
 
     func analyze(_ input: SpeechAnalysisInput, results: SpeechRecognitionResultSink) async throws {
-        self.results = results
+        delivery.start(results)
         for try await buffer in input {
             guard !cancelled else { throw CancellationError() }
             try append(buffer)
@@ -463,7 +451,7 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             guard !cancelled else { throw CancellationError() }
             if let segment = try reportingBackendFailures({ try run.recognizer.next() }) {
                 publish(segment, of: run, isFinal: true)
-                try await deliver()
+                try await delivery.deliver()
             } else if run.recognizer.isFinished {
                 runs.removeFirst()
                 if let next = runs.first, next.continues {
@@ -482,59 +470,13 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
                 break
             }
         }
-        try await deliver()
+        try await delivery.deliver()
     }
 
     private func clearVolatileRange() {
         guard showsVolatileRange else { return }
         showsVolatileRange = false
-        pending.append(Publication())
-    }
-
-    /// Waits until the sink has accepted everything that is pending now.
-    ///
-    /// One attempt runs at a time. Its caller cancels it, and other callers wait for its end and then
-    /// make their own attempt at what is left.
-    private func deliver() async throws {
-        let target = published + pending.count
-        while published < target {
-            guard !cancelled else { throw CancellationError() }
-            if let delivery {
-                try await CancellableWait.value(of: Task { _ = await delivery.result })
-                continue
-            }
-            try Task.checkCancellation()
-            let task = Task { try await publishFirst() }
-            delivery = task
-            try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-        }
-    }
-
-    private func publishFirst() async throws {
-        defer { delivery = nil }
-        try Task.checkCancellation()
-        guard let results, let publication = pending.first else { throw CancellationError() }
-        if let result = publication.result {
-            do {
-                try await results.emit(result)
-            } catch {
-                // Newer words replace a volatile result, so only a final one is worth another attempt.
-                if !cancelled, !result.isFinal { removeFirst() }
-                throw error
-            }
-        }
-        guard !cancelled else { throw CancellationError() }
-        removeFirst()
-        if reportsVolatileResults { results.setVolatileRange(publication.volatileRange) }
-    }
-
-    private func removeFirst() {
-        pending.removeFirst()
-        published += 1
+        delivery.enqueue(volatileRange: nil)
     }
 
     private func publish(_ segment: TinyASRRecognizer.Segment, of run: Run, isFinal: Bool) {
@@ -580,16 +522,18 @@ actor TinyASRExecutor: SpeechRecognitionExecutor {
             resultsFinalizationTime: isFinal ? range.end : time(run.recognizer.boundary)
         )
         showsVolatileRange = !isFinal
-        pending.append(Publication(result: result, volatileRange: isFinal ? nil : range))
+        if reportsVolatileResults {
+            delivery.enqueue(result, volatileRange: isFinal ? nil : range)
+        } else {
+            delivery.enqueue(result)
+        }
     }
 
     func cancel() async {
         cancelled = true
-        delivery?.cancel()
+        delivery.cancel()
         networks = nil
-        results = nil
         runs = []
-        pending = []
     }
 }
 
