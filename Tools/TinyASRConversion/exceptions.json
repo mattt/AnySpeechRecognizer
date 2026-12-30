@@ -1,0 +1,17 @@
+[
+  {
+    "pack": "yue",
+    "check": "encoder on CPU_ONLY",
+    "audio_sha256": "5509fcdd3c6c4bdd1785d6135223594f4cd27abf41ac5beb2f0548ffca514bb5",
+    "maximum_error": 0.09,
+    "reason": "On the CPU, the encoder's output for one of 8 clips has an error of up to 8.9%, over the limit of 5%. Two of the clip's frames amplify small differences. In the shortest window that holds each clip, which is the window that the runtime uses, the tokens of all 8 clips are the same. In the longest window, one other clip has different tokens. The pack passes on the GPU.",
+    "card": "With the encoder on the CPU, the output for one of 8 test clips differs from the original by up to 8.9%, more than the 5% that the checks allow. The recognized tokens are the same in the window that AnySpeechRecognizer uses. The pack passes on the GPU, which is the default."
+  },
+  {
+    "pack": "tt-ba",
+    "check": "token search",
+    "audio_sha256": "1a09e15f508376ce441eb4f6f5aeaa789f80bd92b34039eb0c80908c5998a7ab",
+    "reason": "In 1 of 16 clips, a Kazakh recording that was run as Bashkir, two durations of a blank token have scores that differ by less than 0.000004, so rounding can choose the other one. The converted decoder then writes two words of the clip in another way than the Rust runtime. Random noise of 0.01% to 0.3% in the encoder's output also changed two words in about half of the trials, and none in the others.",
+    "card": "In one of 16 test clips, two scores are almost equal, and rounding can change a word or two."
+  }
+]

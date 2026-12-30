@@ -82,6 +82,7 @@ If input or result consumption stops early, call
 - ``ParakeetSpeechModel``
 - ``QwenSpeechModel``
 - ``CohereSpeechModel``
+- ``TinyASRSpeechModel``
 - ``OpenAISpeechModel``
 - ``OpenAISpeechModelError``
 - ``GeminiSpeechModel``

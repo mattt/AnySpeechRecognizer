@@ -3,7 +3,7 @@ import ArgumentParser
 import Foundation
 
 enum Backend: String, CaseIterable, ExpressibleByArgument {
-    case apple, parakeet, qwen, cohere, openai, gemini
+    case apple, parakeet, qwen, cohere, tinyasr, openai, gemini
 
     /// Whether the backend sends audio to a server, which gives only final results.
     var isHosted: Bool { self == .openai || self == .gemini }
@@ -29,7 +29,8 @@ struct ModelOptions: ParsableArguments {
         help: ArgumentHelp(
             "Apple recognition locale (default: en-US), or a language that Qwen3-ASR, "
                 + "Cohere Transcribe, or an OpenAI-compatible server must use "
-                + "(default: automatic). Gemini takes the language as a hint.",
+                + "(default: automatic). Gemini takes the language as a hint. "
+                + "TinyASR requires the language, such as en or uz-Cyrl.",
             valueName: "identifier"
         )
     )
@@ -47,7 +48,8 @@ struct ModelOptions: ParsableArguments {
 
     @Option(
         help: ArgumentHelp(
-            "A staged Parakeet, Qwen3-ASR, or Cohere Transcribe directory, used without download.",
+            "A staged Parakeet, Qwen3-ASR, Cohere Transcribe, or TinyASR directory, "
+                + "used without download.",
             valueName: "path"
         )
     )
@@ -125,6 +127,15 @@ struct ModelOptions: ParsableArguments {
         case .cohere:
             if let version, CohereSpeechModel.Variant(rawValue: version) == nil {
                 throw ValidationError("Cohere Transcribe variants are \(Self.cohereVariants).")
+            }
+        case .tinyasr:
+            if version != nil {
+                throw ValidationError("Versions do not apply to TinyASR; --locale selects the pack.")
+            }
+            if locale?.isEmpty ?? true {
+                throw ValidationError(
+                    "--backend tinyasr requires --locale with the language of the audio."
+                )
             }
         case .openai, .gemini:
             if modelDirectory != nil || version != nil {
@@ -221,6 +232,11 @@ struct ModelOptions: ParsableArguments {
                     ?? .transcribe2Nano,
                 assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn,
                 language: locale.map { Locale.Language(identifier: $0) }
+            )
+        case .tinyasr:
+            TinyASRSpeechModel(
+                language: Locale.Language(identifier: locale ?? ""),
+                assets: modelDirectory.map { .directory(URL(fileURLWithPath: $0)) } ?? .builtIn
             )
         case .openai:
             OpenAISpeechModel(

@@ -809,6 +809,8 @@ private let samplePostProcessing = SortformerDiarizationModel.PostProcessing(
     let cohere = CohereSpeechModel()
     #expect(cohere.encoderComputeUnits == .cpuAndGPU)
     #expect(cohere.decoderComputeUnits == .cpuOnly)
+    let english = Locale.Language(identifier: "en")
+    #expect(TinyASRSpeechModel(language: english).encoderComputeUnits == .cpuAndGPU)
     #expect(SortformerDiarizationModel().computeUnits == .cpuAndNeuralEngine)
 
     let staged = SortformerDiarizationModel(

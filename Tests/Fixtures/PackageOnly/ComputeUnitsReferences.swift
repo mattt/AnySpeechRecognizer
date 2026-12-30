@@ -19,6 +19,8 @@ func referenceInitializers() -> [Any] {
             CohereSpeechModel.Variant, CohereSpeechModel.Assets, Locale.Language?,
             CohereSpeechModel.TranscriptMode, MLComputeUnits, MLComputeUnits
         ) -> CohereSpeechModel = CohereSpeechModel.init
+    let tinyASR: (Locale.Language, TinyASRSpeechModel.Assets, MLComputeUnits) -> TinyASRSpeechModel =
+        TinyASRSpeechModel.init
     let sortformer:
         (
             SortformerDiarizationModel.Version, SortformerDiarizationModel.Assets, MLComputeUnits,
@@ -26,7 +28,8 @@ func referenceInitializers() -> [Any] {
         ) -> SortformerDiarizationModel = SortformerDiarizationModel.init
     return [
         ParakeetSpeechModel.init, QwenSpeechModel.init, CohereSpeechModel.init,
-        SortformerDiarizationModel.init, parakeet, qwen, cohere, sortformer,
+        TinyASRSpeechModel.init, SortformerDiarizationModel.init, parakeet, qwen, cohere, tinyASR,
+        sortformer,
     ]
 }
 

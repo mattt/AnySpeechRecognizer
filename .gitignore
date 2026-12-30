@@ -9,3 +9,4 @@ DerivedData/
 
 /reports/
 /models/
+__pycache__/

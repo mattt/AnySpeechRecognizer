@@ -76,6 +76,14 @@ func name(of assets: CohereSpeechModel.Assets) -> String {
     }
 }
 
+func name(of assets: TinyASRSpeechModel.Assets) -> String {
+    switch assets {
+    case .builtIn: "builtIn"
+    case .directory(let url): url.path
+    @unknown default: "unknown"
+    }
+}
+
 func name(of assets: SortformerDiarizationModel.Assets) -> String {
     switch assets {
     case .builtIn: "builtIn"
@@ -102,6 +110,7 @@ func name(of availability: SpeechRecognitionAvailability) -> String {
         print(name(of: ParakeetSpeechModel.Assets.builtIn))
         print(name(of: QwenSpeechModel.Assets.builtIn))
         print(name(of: CohereSpeechModel.Assets.builtIn))
+        print(name(of: TinyASRSpeechModel.Assets.builtIn))
         print(name(of: SortformerDiarizationModel.Assets.builtIn))
     }
 }

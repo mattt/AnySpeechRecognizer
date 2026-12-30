@@ -44,7 +44,9 @@ struct ModelOptionsTests {
 
     /// `prepare` loads what `transcribe` needs, such as Cohere Transcribe's word aligner,
     /// which only a request for word times loads.
-    @Test(arguments: [["cohere"], ["qwen"], ["parakeet", "--live"]])
+    @Test(arguments: [
+        ["cohere"], ["qwen"], ["parakeet", "--live"], ["tinyasr", "--locale", "it", "--live"],
+    ])
     func preparesTheRequestThatTranscribeAnalyzes(arguments: [String]) throws {
         let prepare = try Prepare.parse(["--backend"] + arguments)
         let model = prepare.model.model()
@@ -80,6 +82,23 @@ struct ModelOptionsTests {
         #expect(throws: (any Error).self) { try parse(["--backend", "cohere"] + timeout) }
         #expect(throws: (any Error).self) {
             try parse(["--backend", "gemini", "--request-timeout", "0"])
+        }
+    }
+
+    /// `--backend tinyasr` needs a language, which selects the pack, and has no versions.
+    @Test func selectsATinyASRPack() throws {
+        let (options, _) = try parse([
+            "--backend", "tinyasr", "--locale", "uz-Cyrl", "--model-directory", "/tmp/uz",
+        ])
+        let model = try #require(options.model() as? TinyASRSpeechModel)
+        #expect(model.language == Locale.Language(identifier: "uz-Cyrl"))
+        #expect(model.pack == "uz")
+        #expect(model.assets == .directory(URL(fileURLWithPath: "/tmp/uz")))
+        #expect(options.attributeOptions(for: model) == [.audioTimeRange])
+        for arguments in [[], ["--locale", ""], ["--locale", "en", "--version", "1"]] {
+            #expect(throws: (any Error).self) {
+                try ModelOptions.parse(["--backend", "tinyasr"] + arguments)
+            }
         }
     }
 

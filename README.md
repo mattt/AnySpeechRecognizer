@@ -17,6 +17,8 @@ The package also has its own runtime for NVIDIA's
 with file and live input, volatile results, and word timing,
 and runtimes for Alibaba's [Qwen3-ASR](#qwen3-asr)
 and Cohere's [Transcribe 2](#cohere-transcribe) models, which transcribe files.
+It also runs [TinyASR](#tinyasr)'s small language packs for 75 languages,
+with file and live input.
 `OpenAISpeechModel` sends audio instead to a server
 with [OpenAI's transcription API](#openai-compatible-servers),
 such as OpenAI, OpenRouter, Groq, or a local server,
@@ -260,18 +262,18 @@ The package does not provide the OS 27 capture and asset input providers.
 
 ## Backends
 
-| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe | OpenAI-compatible server | Gemini |
-| --- | --- | --- | --- | --- | --- | --- |
-| `SpeechTranscriber` | Yes | Yes | Yes | Yes | Yes | Yes |
-| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No | No | No |
-| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment | No; live input gives final results per segment | No; live input gives final results per segment |
-| Fast results | Yes | Yes, with less right context | No | No | No | No |
-| Alternatives, etiquette replacement | Yes | No | No | No | No | No |
-| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | The server's word times, when it returns them | Yes, the server's word times |
-| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No | No |
-| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` | Yes, up to 1,000, as the request's `custom_vocabulary` |
-| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Detected by the server, not reported, or set | Detected by the server, not reported; a language you give is a hint |
-| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | None; audio goes to the server | None; audio goes to Google |
+| Capability | Apple | Parakeet | Qwen3-ASR | Cohere Transcribe | TinyASR | OpenAI-compatible server | Gemini |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `SpeechTranscriber` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| `DictationTranscriber`, `SpeechDetector` | Yes | No | No | No | No | No | No |
+| Live input and volatile results | Yes | Yes | No; live input gives final results per segment | No; live input gives final results per segment | Yes | No; live input gives final results per segment | No; live input gives final results per segment |
+| Fast results | Yes | Yes, with less right context | No | No | No | No | No |
+| Alternatives, etiquette replacement | Yes | No | No | No | No | No | No |
+| Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | Yes, in 40 ms frames | The server's word times, when it returns them | Yes, the server's word times |
+| Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No | No | No |
+| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` | Yes, up to 1,000, as the request's `custom_vocabulary` |
+| Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Required; it selects the pack | Detected by the server, not reported, or set | Detected by the server, not reported; a language you give is a hint |
+| Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache; only the pack of the language | None; audio goes to the server | None; audio goes to Google |
 
 For a model other than Apple's, the analyzer rejects a module or an option
 that the model does not support before the model processes audio.
@@ -452,6 +454,77 @@ Peak memory is the physical footprint, which includes memory that the GPU uses
 and decides whether a model fits on a device.
 Resident memory counts mapped weights but leaves out much of the GPU's memory.
 The first segment takes longer because the GPU runtime prepares the weights.
+
+### TinyASR
+
+`TinyASRSpeechModel` runs the language packs of
+[TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) on Core ML,
+with file and live input, volatile results, and word timing.
+A pack has the weights for one to seven languages and takes 40 to 56 MB.
+Together the packs recognize 75 languages,
+many of which no other on-device model in this package recognizes,
+such as Bengali, Georgian, Kazakh, Khmer, and Uzbek.
+
+The conversions are published at
+[mattt/tinyasr-coreml](https://huggingface.co/mattt/tinyasr-coreml),
+and `AssetInventory` installs and verifies the pinned files of your language's pack
+as it does Parakeet's:
+
+```swift
+let transcriber = SpeechTranscriber(
+    model: TinyASRSpeechModel(language: Locale.Language(identifier: "bn")),
+    transcriptionOptions: [],
+    reportingOptions: [.volatileResults],
+    attributeOptions: [.audioTimeRange]
+)
+```
+
+To use a conversion that you make with [`Tools/TinyASRConversion`](Tools/TinyASRConversion),
+or a copy of one folder of the published repository,
+pass its directory as `assets: .directory(url)`.
+Availability checks only file presence for a staged directory.
+If your app contains or distributes the files of a pack,
+include the pack's `LICENSE` and `NOTICE` files with them.
+
+The language is required, because the model does not detect it.
+`TinyASRSpeechModel.supportedLanguages` lists the languages,
+and the `pack` property names the language's pack, such as `en-es-it-pt`.
+The script and the region of the language select a variant:
+`uz-Latn` or `uz-Cyrl`, `zh-Hans` or `zh-Hant`, `sr-Cyrl` or `sr-Latn`,
+Kurmanji (`ku-Latn`) or Sorani (`ku-Arab`),
+and a regional variety of Arabic, such as `ar-EG` for Egypt.
+For a language that no pack has,
+preparation fails with `SpeechRecognitionError` of kind `.unsupportedLanguage`
+before the model reads a file or audio.
+
+The model transcribes audio sentence by sentence.
+A result becomes final at a pause where the model finds that the speaker has finished,
+after 3 seconds of silence, or 20 seconds after the first speech.
+With `.volatileResults`, the model also gives the words of the open sentence.
+It decodes that sentence again about every third of a second,
+or less often on a slow device,
+and the final results are the same as without volatile results.
+In Chinese and Korean, `.audioTimeRange` gives each character a time range,
+and in Khmer, each syllable.
+Requests for fast results, confidence, or dictation
+fail with `SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
+
+By default, the encoder runs on the GPU, and the rest of the model on the CPU.
+With `encoderComputeUnits: .cpuOnly`, the model needs less memory and more time.
+On the CPU, the Cantonese pack, `yue`, did not pass the verification of its conversion:
+the encoder's output for one of 8 clips had an error of up to 8.9%, and the limit is 5%.
+In the shortest window that holds each clip, which is the window that the model uses,
+the tokens of all 8 clips were the same.
+In the longest window, one other clip had different tokens.
+The pack passed on the GPU.
+
+When the GPU cannot load or run the encoder, the model uses the CPU
+and tries the GPU again after 2 pieces of audio,
+and after up to 32 pieces if the GPU keeps failing.
+An iOS app can lose the GPU in the background, for example.
+The model writes these changes to the system log.
+With `.cpuAndNeuralEngine`, the model is unavailable,
+because an encoder gave wrong output with these units.
 
 ### OpenAI-compatible servers
 
@@ -1012,6 +1085,7 @@ Every command requires an explicit `--backend`.
 and its `--locale` forces a language, such as `--locale ja`.
 `--backend cohere` takes the same options;
 its `--version` selects `2.0-nano` (the default) or `2.0`.
+`--backend tinyasr` requires `--locale`, such as `--locale bn`, which selects the pack.
 `--backend openai` sends the audio to the server at `--base-url`
 (default: OpenAI's API) and requires `--model`;
 it reads the API key from the `OPENAI_API_KEY` environment variable
@@ -1152,6 +1226,43 @@ Peak memory on a 309-second file was a physical footprint of 0.5 GB for Nano
 and 9.3 GB for Transcribe 2.
 The figures are from the tensor contract 2 conversions.
 
+For TinyASR, the table below gives word error rates with the converted packs on the GPU.
+The Rust column is TinyASR's own runtime in float32 with the same pack, voice detector, and beam search.
+The two columns compare complete runtimes:
+the converted encoder, the audio features, and the arithmetic of the search all differ a little.
+The first row has the same 252 utterances as the tables above, and the second row has all 2,620.
+The FLEURS references write numbers as digits, as described above.
+Words are compared in Unicode NFC, because 64 of the 100 Bengali references are not in that form.
+
+| Test set | TinyASR | TinyASR, Rust runtime | Words that differ |
+| --- | --- | --- | --- |
+| LibriSpeech test-clean, utterances | 5.36% | 5.31% | 4 of 5,332 |
+| LibriSpeech test-clean, every utterance | 5.17% | 5.16% | 30 of 52,320 |
+| FLEURS English | 8.90% | 8.94% | 1 of 2,109 |
+| FLEURS Spanish | 5.30% | 5.30% | 0 of 2,501 |
+| FLEURS Italian | 5.22% | 5.22% | 0 of 2,517 |
+| FLEURS Portuguese | 7.25% | 7.25% | 0 of 2,539 |
+| FLEURS Bengali | 13.60% | 13.70% | 3 of 1,885 |
+
+With the encoder on the CPU, 124 words of all LibriSpeech test-clean utterances
+differ from the Rust runtime, and the word error rate is 5.20%.
+A greedy search in place of the beam search of width 4 gives 5.33% on the GPU.
+
+Speed was measured on 31 minutes of LibriSpeech in one file,
+and it depends on what else uses the GPU.
+At best, file mode took 17 seconds per hour of audio on the GPU,
+and live mode, with volatile results, 172 seconds.
+With more work on the Mac, and load averages of 21 to 62,
+the same runs took 19 to 46 seconds and 272 to 597 seconds.
+Peak memory was a physical footprint of 0.68 GB for file mode and 0.72 GB for live mode.
+With the encoder on the CPU, file mode took 35 to 71 seconds per hour
+in a test program without the command-line tool.
+That program needed 0.54 GB, with the whole recording in memory,
+and 0.26 GB for the same audio in 13 files.
+In live mode, on 36 minutes of English and Spanish,
+a word appeared in a volatile result 0.12 seconds of audio after its end (median),
+and in a final result 5.7 seconds after its end.
+
 With Parakeet v3 in the same analyzer,
 Sortformer's diarization error rate on the 16 AMI test meetings,
 with overlapping speech and no collar,
@@ -1174,6 +1285,11 @@ was 25.73% for v2 and 23.42% for v2.1.
 - Cohere Transcribe transcribes files only.
   It is not tested on iOS devices,
   and the larger model's peak footprint is about 9 GB.
+- TinyASR has no contextual strings and no language detection.
+  It is not tested on iOS devices or on macOS 26.
+  Its fallback to the CPU is tested with simulated failures of the GPU only.
+  Error rates were measured for the languages in the table above;
+  the packs of the other languages were only compared with TinyASR's own runtime.
 - `OpenAISpeechModel` has been run against OpenAI
   with only two short recordings of synthetic speech.
   It has not been run against OpenRouter, Groq, or a local server,
@@ -1215,6 +1331,8 @@ Integration tests read their inputs from environment variables:
 selects the Parakeet tests,
 `ANYSPEECH_QWEN_MODELS` with `ANYSPEECH_QWEN_AUDIO` selects the Qwen3-ASR tests,
 `ANYSPEECH_COHERE_MODELS` with `ANYSPEECH_COHERE_AUDIO` selects the Cohere Transcribe tests,
+`ANYSPEECH_TINYASR_MODELS` with `ANYSPEECH_TINYASR_AUDIO` selects the TinyASR tests
+(`ANYSPEECH_TINYASR_LANGUAGE` gives the recording's language, `en` by default),
 and `ANYSPEECH_OPENAI_BASE_URL` with `ANYSPEECH_OPENAI_MODEL` and `ANYSPEECH_OPENAI_AUDIO`
 selects the tests of an OpenAI-compatible server,
 which send `OPENAI_API_KEY` when it is set.
@@ -1231,8 +1349,10 @@ The [`Tools`](Tools) directory contains the development tools:
   for `QwenSpeechModel`.
 - [`CohereConversion`](Tools/CohereConversion) converts, verifies, and packages
   Cohere Transcribe 2 for `CohereSpeechModel`.
+- [`TinyASRConversion`](Tools/TinyASRConversion) converts, verifies, and packages
+  TinyASR's language packs for `TinyASRSpeechModel`.
 - `make-parakeet-manifest.py`, `make-sortformer-manifest.py`, `make-qwen-manifest.py`,
-  and `make-cohere-manifest.py`
+  `make-cohere-manifest.py`, and `make-tinyasr-manifest.py`
   generate the pinned model manifests.
 - `natural-speech-eval.py` downloads the test sets
   and reproduces the measurements above.
@@ -1280,6 +1400,11 @@ These models are licensed under the
 - Cohere Transcribe 2 by Cohere and Cohere Labs
   ([source](https://huggingface.co/CohereLabs/cohere-transcribe-2.0),
   [Core ML conversion](https://huggingface.co/mattt/cohere-transcribe-2.0-coreml)).
+- The TinyASR language packs by TinyASR's authors
+  ([source](https://huggingface.co/TelegramMessenger/TinyASR),
+  [Core ML conversion](https://huggingface.co/mattt/tinyasr-coreml)).
+  A converted pack also has the weights of
+  [Silero VAD](https://github.com/snakers4/silero-vad) by Silero Team, licensed under the MIT License.
 
 These models are licensed under the
 [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/):
@@ -1331,3 +1456,6 @@ licensed under the Apache License, Version 2.0.
 The Cohere encoder windows and the word aligner that scores only a transcript's classes
 follow the Core ML conversion of
 [Whisper Notes](https://github.com/WhisperNotesHQ/cohere-transcribe-2-nano-coreml).
+The TinyASR features, token search, segmentation, and text rules
+are ported from [TinyASR's Rust runtime](https://github.com/dkaraush/tinyasr),
+licensed under the Apache License, Version 2.0.

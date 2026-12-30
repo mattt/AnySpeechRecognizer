@@ -183,6 +183,12 @@ func check(_ assets: CohereSpeechModel.Assets) {
     }
 }
 
+func check(_ assets: TinyASRSpeechModel.Assets) {
+    switch assets {
+    case .builtIn, .directory: break
+    }
+}
+
 func check(_ assets: SortformerDiarizationModel.Assets) {
     switch assets {
     case .builtIn, .compiledModel: break
@@ -206,6 +212,7 @@ for type_name in \
     ParakeetSpeechModel.Assets \
     QwenSpeechModel.Assets \
     CohereSpeechModel.Assets \
+    TinyASRSpeechModel.Assets \
     SortformerDiarizationModel.Assets; do
     if ! grep -q "error: .*switch covers known cases, but '$type_name' may have additional unknown values" \
         "$exhaustive_log"; then

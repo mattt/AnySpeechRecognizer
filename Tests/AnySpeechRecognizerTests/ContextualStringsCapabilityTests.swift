@@ -13,6 +13,8 @@ import Testing
     #expect(!ParakeetSpeechModel().capabilities.contextualStrings)
     #expect(!QwenSpeechModel().capabilities.contextualStrings)
     #expect(!CohereSpeechModel().capabilities.contextualStrings)
+    let tinyASR = TinyASRSpeechModel(language: .init(identifier: "en"))
+    #expect(!tinyASR.capabilities.contextualStrings)
     #expect(!SpeechRecognitionCapabilities().contextualStrings)
 }
 
