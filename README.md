@@ -190,6 +190,9 @@ Cancellation discards buffered results, ends every module's results,
 and waits for cleanup.
 The active input operation throws `CancellationError`.
 If the session already failed, it keeps the original error.
+An input sequence that throws `CancellationError` also cancels the session.
+To stop recording and keep the results, end the sequence without an error,
+and then call `finalizeAndFinishThroughEndOfInput()`.
 
 Keep a reference to an analyzer that reads input by itself.
 Releasing it ends the input and closes every module's results,
@@ -322,6 +325,8 @@ about 591 MB more, which makes live transcription faster
 but raises its word error rate on long files.
 Until it is installed, those modules use the 15-second encoder,
 and `AssetInventory.status(forModules:)` reports them as not installed.
+`.fastResults` alone gives only final results.
+For provisional results, request `.volatileResults`, alone or together with it.
 
 The files go into the standard Hugging Face cache:
 `HF_HUB_CACHE` or `$HF_HOME/hub` if set,
@@ -466,7 +471,7 @@ with file and live input, volatile results, and word timing.
 A pack has the weights for one to seven languages and takes 40 to 56 MB.
 Together the packs recognize 75 languages,
 many of which no other on-device model in this package recognizes,
-such as Bengali, Georgian, Kazakh, Khmer, and Uzbek.
+such as Georgian, Kazakh, Khmer, and Uzbek.
 
 The conversions are published at
 [mattt/tinyasr-coreml](https://huggingface.co/mattt/tinyasr-coreml),
@@ -507,8 +512,10 @@ With `.volatileResults`, the model also gives the words of the open sentence.
 It decodes that sentence again about every third of a second,
 or less often on a slow device,
 and the final results are the same as without volatile results.
-In Chinese and Korean, `.audioTimeRange` gives each character a time range,
-and in Khmer, each syllable.
+With `.audioTimeRange`, each word has a time range,
+or in Mandarin Chinese and Korean, each character, and in Khmer, each syllable.
+In Japanese and Cantonese, which have no spaces between words,
+one range can cover a whole sentence.
 Requests for fast results, confidence, or dictation
 fail with `SpeechRecognitionError.unsupportedConfiguration` before the model processes audio.
 
@@ -522,8 +529,8 @@ In the longest window, one other clip had different tokens.
 The pack passed on the GPU.
 
 When the GPU cannot load or run the encoder, the model uses the CPU
-and tries the GPU again after 2 pieces of audio,
-and after up to 32 pieces if the GPU keeps failing.
+and tries the GPU again a short time later,
+with longer waits if the GPU keeps failing.
 An iOS app can lose the GPU in the background, for example.
 The model writes these changes to the system log.
 With `.cpuAndNeuralEngine`, the model is unavailable,
@@ -534,7 +541,7 @@ because an encoder gave wrong output with these units.
 `OpenAISpeechModel` sends audio to a server with OpenAI's transcription API,
 `POST {baseURL}/audio/transcriptions`.
 OpenAI, OpenRouter, Groq, and some local servers implement that API.
-Unlike the other backends, this model sends the audio that the analyzer reads
+Unlike the on-device backends, this model sends the audio that the analyzer reads
 to the server at `baseURL`.
 The server decides what the requests cost and how it handles and keeps the audio.
 
@@ -567,6 +574,10 @@ let timed = SpeechTranscriber(
 ```
 
 OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
+OpenAI [plans to shut down](https://developers.openai.com/api/docs/deprecations)
+`whisper-1` and the `gpt-4o` transcription models on February 26, 2027.
+OpenAI's replacement for files, `gpt-transcribe`, gives no word times,
+and `OpenAISpeechModel` has not been run with it.
 A request for `.audioTimeRange` fails
 with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
 when the last path component of the model ID starts with
@@ -1132,14 +1143,15 @@ in `~/Library/Caches` and in the directory that `getconf DARWIN_USER_CACHE_DIR` 
 `status` checks assets without downloading.
 
 `--live` reads the file in 100 ms blocks with volatile results,
-which `--backend openai` and `gemini` do not give for the transcript,
-and `--diarize` adds a Sortformer diarizer
+which `--backend openai` and `gemini` do not give for the transcript.
+The `qwen` and `cohere` backends do not accept `--live`.
+`--diarize` adds a Sortformer diarizer
 and prints one line for each speaker turn.
 `--json` writes one record per line with word ranges, speaker segments,
 and finalization times.
 `evaluate` also reports elapsed time, peak memory,
 and, with `--reference` or `--rttm`, the word error rate or diarization error rate.
-Run `swift run hear --help` for all options.
+Run `swift run hear help transcribe`, or the name of another command, for its options.
 
 ## Accuracy and performance
 
@@ -1230,6 +1242,8 @@ and 9.3 GB for Transcribe 2.
 The figures are from the tensor contract 2 conversions.
 
 For TinyASR, the table below gives word error rates with the converted packs on the GPU.
+A test program with the package's own runtime wrote these transcripts.
+`hear evaluate` gave the same text for every set but the second, which it did not run.
 The Rust column is TinyASR's own runtime in float32 with the same pack, voice detector, and beam search.
 The two columns compare complete runtimes:
 the converted encoder, the audio features, and the arithmetic of the search all differ a little.
@@ -1365,7 +1379,7 @@ The [`Tools`](Tools) directory contains the development tools:
   `make-cohere-manifest.py`, and `make-tinyasr-manifest.py`
   generate the pinned model manifests.
 - `natural-speech-eval.py` downloads the test sets
-  and reproduces the measurements above.
+  and reproduces most of the measurements above.
 - `make-evaluation-audio.swift` and `make-diarization-audio.swift`
   generate synthetic recordings for stress and diarization tests.
 

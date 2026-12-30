@@ -48,6 +48,7 @@ import Speech
 /// with word times, and puts each word's time on the matching run of the result's text.
 /// Not every model supports that format; according to OpenAI's API reference,
 /// `whisper-1` does, and the `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` models do not.
+/// OpenAI plans to shut these models down on February 26, 2027.
 /// For a model identifier whose last path component starts with one of those two names,
 /// such as `gpt-4o-transcribe-diarize` or `openai/gpt-4o-mini-transcribe`,
 /// ``capabilities`` excludes `audioTimeRange`,

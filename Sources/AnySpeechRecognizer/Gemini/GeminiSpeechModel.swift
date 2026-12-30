@@ -78,8 +78,10 @@ public struct GeminiSpeechModel: SpeechRecognitionModel, HostedSpeechModel {
         /// The longest segment that the model sends by default: 60 seconds.
         public static let defaultMaximumSegmentDuration = Duration.seconds(60)
         /// The values of ``maximumSegmentDuration`` that the model accepts: 10 to 1,800 seconds.
-        /// The request for an 1,800-second segment is about 77 MB,
-        /// and Google accepts inline data of up to 100 MB.
+        /// The request for an 1,800-second segment is about 77 MB.
+        /// Google's page about file input allows 100 MB of inline data,
+        /// but its audio guide allows 20 MB, or about 460 seconds.
+        /// The model has not been run against Google's server, so try a long segment before you rely on it.
         public static let supportedSegmentDurations = Duration.seconds(10) ... .seconds(1_800)
 
         /// The longest segment of audio that one request sends.

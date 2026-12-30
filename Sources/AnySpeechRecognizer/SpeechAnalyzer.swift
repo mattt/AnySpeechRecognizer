@@ -554,6 +554,9 @@ public final actor SpeechAnalyzer {
     /// Starts analyzing an input sequence autonomously and returns immediately.
     ///
     /// Keep a reference to the analyzer: releasing it ends the input.
+    /// If the sequence throws an error, the session fails with it.
+    /// If the sequence throws `CancellationError`, the session is cancelled,
+    /// and results that are not final yet are lost. To keep them, end the sequence without an error.
     /// - Parameter inputSequence: Audio with optional explicit start times.
     /// - Throws: An error if the session cannot accept input,
     ///   or ``SpeechRecognitionError`` when a module that is not prepared requests an option
@@ -1326,6 +1329,7 @@ public final actor SpeechAnalyzer {
     /// If you add an Apple-backed module to a running session,
     /// audio that arrives during the change can produce no results for that module
     /// when no more audio follows.
+    /// Apple's framework can end the process when a change adds or replaces a ``SpeechDetector-88d0e``.
     /// If the analyzer is preparing its modules, the change waits for that preparation.
     /// Changes apply one at a time, in the order of the calls:
     /// a change waits until the change before it has prepared and installed its modules.
