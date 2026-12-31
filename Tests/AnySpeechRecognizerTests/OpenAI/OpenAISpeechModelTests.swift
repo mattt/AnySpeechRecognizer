@@ -13,13 +13,14 @@ struct OpenAISpeechModelTests: HostedModelTests {
     func model(
         _ server: StubServer,
         apiKey: String? = nil,
+        model: String = "whisper-1",
         language: Locale.Language? = nil,
         options: OpenAISpeechModel.Options = .init()
     ) -> OpenAISpeechModel {
         OpenAISpeechModel(
             baseURL: server.baseURL,
             apiKey: apiKey,
-            model: "whisper-1",
+            model: model,
             language: language,
             options: options,
             session: server.session
@@ -62,6 +63,46 @@ struct OpenAISpeechModelTests: HostedModelTests {
         #expect(integer(UInt32.self, at: 40) == 2 * 32_000)
         // The input's Int16 value 8192 is a quarter of full scale.
         #expect(abs(Int(integer(Int16.self, at: 44)) - 8_192) <= 1)
+    }
+
+    /// The whole body of a request, up to the audio, for a model that is not OpenAI's `gpt-transcribe`:
+    /// the fields' names, order, values, and line breaks do not change.
+    /// `languages[]` and `keywords[]` are extra fields for these models.
+    @Test(arguments: [
+        ("whisper-1", true), ("gpt-4o-transcribe", false), ("microsoft/mai-transcribe-2.5", true),
+        ("gpt-transcribe/other", true), ("my-gpt-transcribe", true), ("openai/gpt-transcribe", false),
+    ])
+    func keepsTheBodyForOtherModels(identifier: String, timesWords: Bool) async throws {
+        let server = StubServer()
+        let model = OpenAISpeechModel(
+            baseURL: server.baseURL,
+            model: identifier,
+            language: Locale.Language(identifier: "zh-Hant-HK"),
+            options: .init(temperature: 0.2, extraFields: ["languages[]": "fr", "keywords[]": "<k>"]),
+            session: server.session
+        )
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = ["a<b>", "", "c\r\nd"]
+        _ = try await transcribe(
+            model,
+            attributeOptions: timesWords ? [.audioTimeRange] : [],
+            context: context,
+            [input(frames: 16_000)]
+        )
+        let request = try #require(server.requests.first)
+        let boundary = try #require(request.headers["Content-Type"]?.split(separator: "=").last)
+        var fields = [
+            ("model", identifier), ("language", "zh"), ("prompt", "a<b>, c\r\nd"),
+            ("response_format", timesWords ? "verbose_json" : "json"),
+        ]
+        if timesWords { fields.append(("timestamp_granularities[]", "word")) }
+        fields += [("temperature", "0.2"), ("keywords[]", "<k>"), ("languages[]", "fr")]
+        var expected = fields.map { name, value in
+            "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n"
+        }.joined()
+        expected += "--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
+        expected += "Content-Type: audio/wav\r\n\r\nRIFF"
+        #expect(request.body.starts(with: Data(expected.utf8)))
     }
 
     /// A base URL with or without a trailing slash reaches the same endpoint.
@@ -186,6 +227,157 @@ struct OpenAISpeechModelTests: HostedModelTests {
             #expect(body.contains("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n"))
             #expect(request.fields.filter { $0.name == name }.count == 1)
             #expect(request.field(name) == "value of \(name)")
+        }
+    }
+
+    // MARK: - gpt-transcribe
+
+    /// `gpt-transcribe` takes `languages[]` and a `keywords[]` field for each contextual string,
+    /// and an extra field can add a `prompt`.
+    @Test(arguments: ["gpt-transcribe", "gpt-transcribe-2027-01-15"])
+    func sendsTheFieldsOfGPTTranscribe(identifier: String) async throws {
+        let server = StubServer()
+        server.enqueueJSON(#"{"text":"Bonjour.","languages":[{"code":"fr"}]}"#)
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = ["AC-42", "premium plan, billing"]
+        let results = try await transcribe(
+            model(
+                server,
+                model: identifier,
+                language: Locale.Language(identifier: "fr-CA"),
+                options: .init(temperature: 0.2, extraFields: ["prompt": "A support call."])
+            ),
+            context: context,
+            [input(frames: 16_000)]
+        )
+        #expect(texts(results) == ["Bonjour."])
+        let request = try #require(server.requests.first)
+        #expect(
+            request.fields.dropLast().map { [$0.name, String(decoding: $0.data, as: UTF8.self)] } == [
+                ["model", identifier], ["languages[]", "fr"], ["keywords[]", "AC-42"],
+                ["keywords[]", "premium plan, billing"], ["response_format", "json"],
+                ["temperature", "0.2"], ["prompt", "A support call."],
+            ]
+        )
+        #expect(request.fields.last?.name == "file")
+    }
+
+    /// Without a language and contextual strings, `gpt-transcribe` gets no field for them.
+    @Test func omitsTheContextOfGPTTranscribe() async throws {
+        let server = StubServer()
+        _ = try await transcribe(model(server, model: "gpt-transcribe"), [input(frames: 16_000)])
+        #expect(server.requests.first?.fields.map(\.name) == ["model", "response_format", "file"])
+    }
+
+    /// `gpt-transcribe` takes ISO 639-1 codes, some ISO 639-3 codes such as `yue`,
+    /// and `zh-cn`, `zh-tw`, and `zh-hk`, but no code with a script.
+    @Test(arguments: [
+        ("en-US", "en"), ("deu", "de"), ("yue", "yue"), ("yue-Hant-HK", "yue"), ("zh-yue", "yue"),
+        ("zh", "zh"), ("cmn", "cmn"), ("zh-Latn", "zh"),
+        ("zh-min-nan", "zh"), ("zh-cmn-Hant", "zh"),
+        ("zh-CN", "zh-cn"), ("zh-Hans", "zh-cn"), ("zh-SG", "zh-cn"), ("zh-Hans-HK", "zh-cn"),
+        ("cmn-Hans-CN", "zh-cn"),
+        ("zh-TW", "zh-tw"), ("zh-Hant", "zh-tw"), ("zh_Hant_TW", "zh-tw"), ("cmn-TW", "zh-tw"),
+        ("zh-HK", "zh-hk"), ("zh-Hant-HK", "zh-hk"), ("zh-MO", "zh-hk"),
+    ])
+    func sendsTheLanguageCodeOfGPTTranscribe(identifier: String, code: String) async throws {
+        let server = StubServer()
+        let model = model(
+            server,
+            model: "gpt-transcribe",
+            language: Locale.Language(identifier: identifier)
+        )
+        _ = try await transcribe(model, [input(frames: 16_000)])
+        let request = try #require(server.requests.first)
+        #expect(request.field("languages[]") == code)
+        #expect(request.field("language") == nil)
+        #expect(await model.diagnostics().effectiveLocale == code)
+    }
+
+    /// OpenAI rejects a request with `<`, `>`, or a line break in a keyword,
+    /// so a space takes their place, and a string without anything else is not sent.
+    @Test(arguments: [
+        ("a<b", "a b"), ("vector<int>", "vector int"), ("<name>", "name"), ("two\r\nlines", "two lines"),
+        ("a\rb\nc", "a b c"), ("a\u{2028}b", "a b"), ("Zoë & Søn, \"x\"", "Zoë & Søn, \"x\""),
+        ("two  spaces", "two  spaces"), ("", nil), ("<>\r\n", nil), (" ", nil), ("< >", nil),
+    ])
+    func correctsKeywords(string: String, keyword: String?) async throws {
+        let server = StubServer()
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = [string, "last"]
+        _ = try await transcribe(
+            model(server, model: "gpt-transcribe"),
+            context: context,
+            [input(frames: 16_000)]
+        )
+        let keywords = server.requests.first?.fields.filter { $0.name == "keywords[]" }
+            .map { String(decoding: $0.data, as: UTF8.self) }
+        #expect(keywords == [keyword, "last"].compactMap(\.self))
+        #expect(server.requests.first?.field("prompt") == nil)
+    }
+
+    /// An extra `languages[]` or `keywords[]` field adds a value to the list, exactly as written,
+    /// and it is the only value without a language or contextual strings.
+    @Test func addsExtraValuesToTheListsOfGPTTranscribe() async throws {
+        let server = StubServer()
+        let options = OpenAISpeechModel.Options(
+            extraFields: ["languages[]": "zh-Hant", "keywords[]": "a<b>"]
+        )
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = ["AC-42"]
+        _ = try await transcribe(
+            model(
+                server,
+                model: "gpt-transcribe",
+                language: Locale.Language(identifier: "fr"),
+                options: options
+            ),
+            context: context,
+            [input(frames: 16_000)]
+        )
+        _ = try await transcribe(
+            model(server, model: "gpt-transcribe", options: options),
+            [input(frames: 16_000)]
+        )
+        let values = server.requests.map { request in
+            ["languages[]", "keywords[]"].map { name in
+                request.fields.filter { $0.name == name }.map { String(decoding: $0.data, as: UTF8.self) }
+            }
+        }
+        #expect(values == [[["fr", "zh-Hant"], ["AC-42", "a<b>"]], [["zh-Hant"], ["a<b>"]]])
+    }
+
+    /// Only `gpt-transcribe` leaves `prompt` to the caller.
+    /// Every model takes `languages[]` and `keywords[]` as extra fields, and none takes `language`.
+    @Test func reservesTheFieldsOfEachModel() async throws {
+        let server = StubServer()
+        let shared = ["file", "model", "language", "response_format", "timestamp_granularities[]", "temperature"]
+        let lists = ["languages[]", "keywords[]"]
+        for (identifier, reserved, free) in [
+            ("gpt-transcribe", shared, lists + ["prompt"]),
+            ("openai/gpt-transcribe", shared + ["prompt"], lists),
+            ("gpt-4o-transcribe", shared + ["prompt"], lists),
+            ("whisper-1", shared + ["prompt"], lists),
+        ] {
+            for name in reserved {
+                let model = model(server, model: identifier, options: .init(extraFields: [name: "value"]))
+                let error = await #expect(throws: SpeechRecognitionError.self, "\(identifier) \(name)") {
+                    try await transcribe(model, [input(frames: 16_000)])
+                }
+                #expect(error?.kind == .unsupportedConfiguration)
+                let message =
+                    identifier == "gpt-transcribe" && name == "language"
+                    ? "Set the model's `language` instead of the extra field `language`."
+                    : "Extra fields cannot replace the fields that the model sends: \(name)."
+                #expect(error?.localizedDescription.contains(message) == true, "\(identifier) \(name)")
+            }
+            #expect(server.requests.isEmpty)
+            for name in free {
+                let server = StubServer()
+                let model = model(server, model: identifier, options: .init(extraFields: [name: "value"]))
+                _ = try await transcribe(model, [input(frames: 16_000)])
+                #expect(server.requests.first?.field(name) == "value", "\(identifier) \(name)")
+            }
         }
     }
 
@@ -661,7 +853,7 @@ struct OpenAISpeechModelTests: HostedModelTests {
         #expect(results.count == 1)
     }
 
-    /// OpenAI's `gpt-4o-transcribe` models answer `json` only,
+    /// OpenAI's `gpt-transcribe` and `gpt-4o-transcribe` models answer `json` only,
     /// so a request for word times from one fails at preparation and sends nothing.
     @Test func excludesWordTimesForModelsThatDoNotReturnThem() async throws {
         let server = StubServer()
@@ -672,6 +864,7 @@ struct OpenAISpeechModelTests: HostedModelTests {
         for identifier in [
             "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-mini-transcribe-2025-12-15",
             "gpt-4o-transcribe-diarize", "openai/gpt-4o-transcribe",
+            "gpt-transcribe", "openai/gpt-transcribe",
         ] {
             let model = model(identifier)
             #expect(model.capabilities.transcription?.attributeOptions == [], "\(identifier)")

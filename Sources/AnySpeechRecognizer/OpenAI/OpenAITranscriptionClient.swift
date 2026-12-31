@@ -43,16 +43,11 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
         }
     }
 
-    /// The names of the fields that the client sends, which extra fields cannot replace.
-    static let fieldNames: Set<String> = [
-        "file", "model", "language", "prompt", "response_format", "timestamp_granularities[]",
-        "temperature",
-    ]
-
     let url: URL
     let apiKey: @Sendable () -> String?
     let session: URLSession
     let model: String
+    let family: OpenAIModelFamily
     let language: String?
     let options: OpenAISpeechModel.Options
     /// How long a request waits for data, in seconds.
@@ -62,7 +57,7 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
     ///
     /// - Parameters:
     ///   - samples: The segment's samples.
-    ///   - contextualStrings: The strings that the request's prompt lists.
+    ///   - contextualStrings: The strings that the request's prompt or keywords contain.
     ///   - timesWords: Whether to ask for `verbose_json` with word times instead of `json`.
     /// - Throws: `URLError` for a request that fails on the way, `CancellationError`,
     ///   or ``OpenAISpeechModelError``.
@@ -75,7 +70,7 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
         let key = trimmed.flatMap { $0.isEmpty ? nil : $0 }
         let request = makeRequest(
             samples,
-            prompt: Self.prompt(from: contextualStrings),
+            contextualStrings: contextualStrings,
             timesWords: timesWords,
             key: key
         )
@@ -94,19 +89,19 @@ struct OpenAITranscriptionClient: HostedTranscriptionClient {
         }
     }
 
-    /// The contextual strings, separated by commas, or `nil` when there are none.
-    static func prompt(from contextualStrings: [String]) -> String? {
-        contextualStrings.isEmpty ? nil : contextualStrings.joined(separator: ", ")
-    }
-
     /// The multipart request for one segment.
-    func makeRequest(_ samples: [Float], prompt: String?, timesWords: Bool, key: String?)
-        -> URLRequest
-    {
+    func makeRequest(
+        _ samples: [Float],
+        contextualStrings: [String],
+        timesWords: Bool,
+        key: String?
+    ) -> URLRequest {
         var form = MultipartForm()
         form.append("model", model)
-        if let language { form.append("language", language) }
-        if let prompt, !prompt.isEmpty { form.append("prompt", prompt) }
+        if let language { form.append(family.languageFieldName, language) }
+        for (name, value) in family.contextFields(for: contextualStrings) {
+            form.append(name, value)
+        }
         if timesWords {
             form.append("response_format", "verbose_json")
             form.append("timestamp_granularities[]", "word")

@@ -277,7 +277,7 @@ The package does not provide the OS 27 capture and asset input providers.
 | Alternatives, etiquette replacement | Yes | No | No | No | No | No | No |
 | Word timing | Yes | Yes, in 80 ms frames | No; each result has its segment's range | Yes, in 10 ms frames | Yes, in 40 ms frames | The server's word times, when it returns them | Yes, the server's word times |
 | Confidence | Yes | Yes, the geometric mean of token probabilities | No | No | No | No | No |
-| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt` | Yes, up to 1,000, as the request's `custom_vocabulary` |
+| Contextual strings | Passed to Apple's Speech framework | No; ignored | No; ignored | No; ignored | No; ignored | Yes, as the request's `prompt`, or as `keywords[]` for `gpt-transcribe` | Yes, up to 1,000, as the request's `custom_vocabulary` |
 | Language | Selected by locale | Detected automatically, not reported; English only for `.unified` | Detected automatically, not reported, or forced | Detected automatically, not reported, or set | Required; it selects the pack | Detected by the server, not reported, or set | Detected by the server, not reported; a language you give is a hint |
 | Assets | Apple's inventory | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache | Pinned files in the Hugging Face cache; only the pack of the language | None; audio goes to the server | None; audio goes to Google |
 
@@ -551,7 +551,7 @@ The server decides what the requests cost and how it handles and keeps the audio
 let transcriber = SpeechTranscriber(
     model: OpenAISpeechModel(
         apiKey: ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
-        model: "gpt-4o-transcribe",
+        model: "gpt-transcribe",
         language: Locale.Language(identifier: "en")  // or nil to let the server detect it
     ),
     transcriptionOptions: [],
@@ -575,15 +575,17 @@ let timed = SpeechTranscriber(
 )
 ```
 
-OpenAI's API reference lists `verbose_json` and word times for `whisper-1` only.
-OpenAI [plans to shut down](https://developers.openai.com/api/docs/deprecations)
-`whisper-1` and the `gpt-4o` transcription models on February 26, 2027.
-OpenAI's replacement for files, `gpt-transcribe`, gives no word times,
-and `OpenAISpeechModel` has not been run with it.
+Of OpenAI's models, only `whisper-1` gives word times.
+OpenAI [shuts it down](https://developers.openai.com/api/docs/deprecations)
+on February 26, 2027, with the `gpt-4o` transcription models,
+and has no replacement with word times:
+`gpt-transcribe`, which replaces these models for files, gives none.
+After that date, use another server or an on-device backend for word times.
 A request for `.audioTimeRange` fails
 with `SpeechRecognitionError.unsupportedConfiguration` before the model sends audio
 when the last path component of the model ID starts with
-`gpt-4o-transcribe` or `gpt-4o-mini-transcribe`, such as `openai/gpt-4o-transcribe`.
+`gpt-transcribe`, `gpt-4o-transcribe`, or `gpt-4o-mini-transcribe`,
+such as `openai/gpt-transcribe`.
 This check applies to every server, also one that you pass as `baseURL`.
 
 The default base URL is OpenAI's, `https://api.openai.com/v1/`.
@@ -616,10 +618,27 @@ and extra form fields for parameters that the model does not send.
 An extra field's name is one or more ASCII letters, digits, and the characters
 `_`, `-`, `.`, `[`, and `]`, which the request sends exactly as written.
 Options outside these limits fail before the model processes audio.
-The model sends a language's ISO 639-1 code, which OpenAI requires.
-For a language without one, such as Cantonese,
-it sends the locale's code, such as `yue`, which OpenAI rejects
-but other servers can accept.
+The model sends a language's ISO 639-1 code,
+or the locale's code for a language without one, such as `yue` for Cantonese.
+`gpt-transcribe` accepts `yue` and some other codes of this kind;
+OpenAI's older models reject them.
+
+OpenAI's `gpt-transcribe` takes other fields than the older models:
+the language is in `languages[]`, and each contextual string is one `keywords[]` field.
+Each model ID that starts with `gpt-transcribe` and has no path gets these fields,
+on every server, also one that you pass as `baseURL`.
+A model ID with a path, such as `openai/gpt-transcribe`, belongs to a router such as OpenRouter,
+whose own API takes `language` and `prompt`, so the model sends those.
+For `gpt-transcribe` without a path:
+
+- Chinese with a region or a script has the code `zh-cn`, `zh-tw`, or `zh-hk`:
+  `zh-Hans` gives `zh-cn`, and `zh-Hant` gives `zh-tw`.
+- A space replaces `<`, `>`, and line breaks in a contextual string,
+  because OpenAI rejects a request that has them in a keyword.
+- The extra field `prompt` can describe the recording,
+  and `languages[]` or `keywords[]` adds one more value, such as a second language,
+  which the request sends as written:
+  `options: .init(extraFields: ["prompt": "A support call.", "languages[]": "fr"])`.
 
 The model cuts the input at quiet points into segments of up to 60 seconds,
 because OpenRouter advises splitting recordings longer than about a minute,
@@ -651,7 +670,8 @@ so a long file takes one round trip per segment.
 A segment shorter than 0.1 seconds is not sent,
 and a segment without text gives no result.
 The analysis context's contextual strings become the request's `prompt`,
-and a new context changes the prompt of later requests.
+or its `keywords[]` for `gpt-transcribe`,
+and a new context changes them in later requests.
 
 With `.audioTimeRange`, the model asks for `verbose_json` with word times;
 otherwise it asks for `json`.
@@ -1338,7 +1358,7 @@ was 25.73% for v2 and 23.42% for v2.1.
   Error rates were measured for the languages in the table above;
   the packs of the other languages were only compared with TinyASR's own runtime.
 - `OpenAISpeechModel` has been run against OpenAI
-  with only two short recordings of synthetic speech.
+  with only two short recordings of synthetic speech, and not with `gpt-transcribe`.
   It has not been run against OpenRouter, Groq, or a local server,
   and the opt-in integration tests have not been run.
 - `GeminiSpeechModel` has not been run against Google's server.
